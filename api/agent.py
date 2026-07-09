@@ -22,6 +22,9 @@ from flask import Blueprint, request, jsonify, Response, stream_with_context
 from flask_login import login_required, current_user
 
 from models.db import db
+from services.agent_harness.contracts import AgentEvent, ServiceKey, event_to_sse_payload
+from services.agent_harness.problem_analyzer import ProblemAnalyzer
+from services.agent_harness.session_store import get_agent_session_store
 
 log = logging.getLogger(__name__)
 
@@ -66,6 +69,13 @@ def send_message():
 
     # 获取异常事件上下文
     anomaly_context = _fetch_anomaly_context(connection_id)
+    analysis = ProblemAnalyzer().analyze(message, {
+        "connection_id": connection_id,
+        "service_name": d.get("service_name", ""),
+        "cluster_name": d.get("cluster_name", ""),
+        "namespace": d.get("namespace", ""),
+        "preferred_pod_name": d.get("preferred_pod_name", ""),
+    })
 
     # 将用户消息加入会话历史
     with _sessions_lock:
@@ -109,7 +119,7 @@ def send_message():
         anomaly_events = _fetch_anomaly_events_list(connection_id)
 
         # 包装响应以捕获 AI 回复并存入会话历史
-        return _wrap_stream_response(resp, session, session_id, anomaly_events)
+        return _wrap_stream_response(resp, session, session_id, anomaly_events, analysis)
     else:
         # 非流式：直接调用
         result = _sync_chat(config, messages_for_llm, connection_id)
@@ -136,6 +146,74 @@ def _get_or_create_session(session_id: str, user_id: int) -> dict:
             'created_at': datetime.now().isoformat(),
         }
     return _sessions[session_id]
+
+
+@agent_bp.route('/api/agent/sessions', methods=['POST'])
+@login_required
+def create_agent_session():
+    d = request.json or {}
+    problem = (d.get('problem') or d.get('message') or '').strip()
+    service_name = (d.get('service_name') or '').strip()
+    cluster_name = (d.get('cluster_name') or '').strip()
+    namespace = (d.get('namespace') or '').strip()
+    if not problem:
+        return jsonify({"success": False, "error": "问题描述不能为空"}), 400
+
+    context = {
+        "service_name": service_name,
+        "cluster_name": cluster_name,
+        "namespace": namespace,
+        "connection_id": d.get("connection_id", ""),
+        "preferred_pod_name": d.get("preferred_pod_name", ""),
+    }
+    analysis = ProblemAnalyzer().analyze(problem, context)
+    service_data = analysis["problem"]["service_key"]
+    service_key = ServiceKey(
+        service_name=service_data.get("service_name", ""),
+        cluster_name=service_data.get("cluster_name", ""),
+        namespace=service_data.get("namespace", ""),
+    )
+    store = get_agent_session_store()
+    session = store.create_session(current_user.id, service_key, problem, context)
+    store.append_event(session["session_id"], AgentEvent("analysis", analysis))
+    return jsonify({"success": True, "session": session, "analysis": analysis})
+
+
+@agent_bp.route('/api/agent/sessions/<session_id>/analyze', methods=['POST'])
+@login_required
+def analyze_agent_session(session_id: str):
+    d = request.json or {}
+    store = get_agent_session_store()
+    session = store.get_session(session_id)
+    if not session or session.get("user_id") != current_user.id:
+        return jsonify({"success": False, "error": "会话不存在"}), 404
+
+    problem = (d.get("problem") or session.get("problem") or "").strip()
+    context = dict(session.get("context") or {})
+    analysis = ProblemAnalyzer().analyze(problem, context)
+    store.append_event(session_id, AgentEvent("analysis", analysis))
+    return jsonify({"success": True, "analysis": analysis})
+
+
+@agent_bp.route('/api/agent/sessions/<session_id>/events', methods=['GET'])
+@login_required
+def stream_agent_session_events(session_id: str):
+    store = get_agent_session_store()
+    session = store.get_session(session_id)
+    if not session or session.get("user_id") != current_user.id:
+        return jsonify({"success": False, "error": "会话不存在"}), 404
+
+    def generate():
+        for event in store.list_events(session_id):
+            yield event_to_sse_payload(
+                AgentEvent(
+                    event.get("type", "message"),
+                    event.get("payload", {}),
+                    session_id=session_id,
+                )
+            )
+
+    return Response(stream_with_context(generate()), content_type='text/event-stream')
 
 
 def _fetch_anomaly_context(connection_id: str) -> str:
@@ -229,7 +307,7 @@ def _fetch_anomaly_events_list(connection_id: str) -> list:
         return []
 
 
-def _wrap_stream_response(resp, session: dict, session_id: str, anomaly_events: list = None):
+def _wrap_stream_response(resp, session: dict, session_id: str, anomaly_events: list = None, analysis: dict = None):
     """包装流式响应，捕获 AI 回复并存入会话历史
 
     如果有异常事件，在流开始前先发送 anomaly_events SSE 事件。
@@ -242,6 +320,13 @@ def _wrap_stream_response(resp, session: dict, session_id: str, anomaly_events: 
             evt_data = json.dumps({
                 'type': 'anomaly_events',
                 'events': anomaly_events,
+            }, ensure_ascii=False)
+            yield f"data: {evt_data}\n\n"
+
+        if analysis:
+            evt_data = json.dumps({
+                'type': 'analysis',
+                'payload': analysis,
             }, ensure_ascii=False)
             yield f"data: {evt_data}\n\n"
 
