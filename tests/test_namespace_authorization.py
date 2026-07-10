@@ -7,6 +7,8 @@ CLUSTERS = (ROOT / 'api' / 'clusters.py').read_text(encoding='utf-8')
 POD_APIS = (ROOT / 'api' / 'pod_apis.py').read_text(encoding='utf-8')
 TASK_CENTER = (ROOT / 'api' / 'task_center.py').read_text(encoding='utf-8')
 SERVER = (ROOT / 'server.py').read_text(encoding='utf-8')
+USER_MANAGEMENT_HTML = (ROOT / 'static' / 'user-management.html').read_text(encoding='utf-8')
+USER_MANAGEMENT_JS = (ROOT / 'static' / 'js' / 'user-management.js').read_text(encoding='utf-8')
 AUTHZ_PATH = ROOT / 'services' / 'authorization_service.py'
 
 
@@ -46,3 +48,14 @@ def test_namespace_authorization_is_integrated_with_cluster_and_pod_entrypoints(
 def test_namespace_permission_error_message_is_consistent():
     combined = '\n'.join([CLUSTERS, POD_APIS, TASK_CENTER, SERVER])
     assert '无权访问该 namespace' in combined
+
+
+def test_admin_namespace_listing_is_not_filtered_by_user_namespace_grants():
+    source = AUTHZ_PATH.read_text(encoding='utf-8')
+    assert 'if AuthorizationService._is_admin(user):\n            return ns_list' in source
+
+
+def test_namespace_authorization_uses_visible_namespace_select():
+    assert 'id="namespaceSelect"' in USER_MANAGEMENT_HTML
+    assert 'const namespaceSelect = document.getElementById(\'namespaceSelect\');' in USER_MANAGEMENT_JS
+    assert 'namespaceSelect.innerHTML = namespaces.map' in USER_MANAGEMENT_JS

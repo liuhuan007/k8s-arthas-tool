@@ -27,3 +27,11 @@ def test_phase0_agent_api_has_no_sql_schema_changes():
 def test_send_message_emits_analysis_before_llm_stream():
     assert "analysis = ProblemAnalyzer().analyze" in SOURCE
     assert "'type': 'analysis'" in SOURCE or '"type": "analysis"' in SOURCE
+
+
+def test_send_message_has_deterministic_fallback_when_ai_unavailable():
+    assert "DeterministicDiagnosisReporter" in SOURCE
+    assert "_fallback_diagnosis_response" in SOURCE
+    assert "_iter_fallback_diagnosis_events" in SOURCE
+    assert "deterministic_fallback" in SOURCE
+    assert "未配置 AI 模型" in SOURCE

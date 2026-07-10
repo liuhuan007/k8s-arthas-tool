@@ -235,6 +235,57 @@ Agent 行为：
 }
 ```
 
+### 3.3 诊断本体模型
+
+Agent 诊断必须先把用户自然语言问题落到稳定的诊断本体上，再决定调用 Skill、MCP、Arthas 或 K8s 工具。P0 不追求复杂知识图谱，先把诊断过程约束成可审计、可回放、可沉淀的对象链。
+
+| 本体对象 | 说明 | P0 落地 |
+|---|---|---|
+| `JavaService` | 长期诊断对象，按 `service_name + cluster_name + namespace` 唯一定位。 | `data/memory/services/.../PROFILE.yaml` |
+| `ProblemStatement` | 用户原始问题，保留原文、时间、操作者和当前页面上下文。 | Agent session 输入 |
+| `Symptom` | 问题表象，如 CPU 高、慢接口、GC 异常、线程阻塞、内存上涨。 | Agent 结构化分析结果 |
+| `DiagnosisIntent` | 用户想达成的诊断目标，如定位根因、快速止血、采样证据、生成报告。 | 计划前置字段 |
+| `Hypothesis` | Agent 对可能原因的候选判断，必须标注置信度和所需证据。 | 诊断计划中的假设列表 |
+| `DiagnosisPlan` | 面向假设的执行计划，包含步骤、工具、风险、前置条件和回滚策略。 | Agent 返回并前端展示 |
+| `Action` | 一次受控工具调用，必须经过 Tool Gateway。 | `task_logs` / `step_logs` |
+| `Evidence` | 命令输出、采样文件、指标快照、案例命中和用户反馈。 | `task_logs` + `evidence/{run_id}.json` |
+| `DiagnosisReport` | 证据驱动的结论、置信度、建议和下一步动作。 | 报告 JSON / Markdown |
+| `MemoryCandidate` | 可沉淀的经验候选，不直接进入稳定记忆。 | `CANDIDATES.md` |
+
+### 3.4 本体驱动的 Agent 决策循环
+
+新的 AI 助手不是“用户问一句就直接调工具”的聊天抽屉，而是一个领域受限的诊断工作台。它的最小决策循环如下：
+
+```text
+用户问题
+  ↓
+ProblemAnalyzer：抽取 service / symptom / intent / constraints
+  ↓
+ContextAssembler：加载 PROFILE.yaml、MEMORY.md、PLAYBOOKS.md、历史案例和当前连接状态
+  ↓
+OntologyClassifier：归类症状、生成 Hypothesis
+  ↓
+DiagnosisPlanner：选择 Skill / MCP / CLI / Arthas 能力，生成 DiagnosisPlan
+  ↓
+SafetyGate：校验权限、风险等级、参数和用户确认
+  ↓
+ExecutionHarness：通过 Tool Gateway 执行 Action
+  ↓
+EvidenceRecorder：记录 step_logs、task_logs、evidence 文件
+  ↓
+ReportWriter：生成 DiagnosisReport
+  ↓
+MemoryCandidateExtractor：提取候选记忆，等待审核
+```
+
+关键约束：
+
+- 在完成 `ProblemAnalyzer + ContextAssembler + DiagnosisPlanner` 前，不允许直接执行中高风险工具。
+- 每个 `Hypothesis` 都必须说明“需要什么证据验证”，避免 Agent 先入为主。
+- 所有工具选择必须能追溯到 `Symptom`、`Hypothesis` 或 `Playbook`。
+- 用户看到的第一层输出应是“问题理解、诊断假设、执行计划”，而不是马上刷工具日志。
+- 如果服务、连接或权限缺失，Agent 先补齐上下文，不让用户手动在 Arthas / K8s / MCP 分组里猜入口。
+
 ---
 
 ## 4. 服务诊断记忆设计（文件优先简化版）
@@ -685,7 +736,48 @@ data/
 | `PLAYBOOKS.md` | 服务 | 针对该服务验证过的诊断路径 |
 | `FEEDBACK.md` | 服务 | 用户确认、否定、修正记录 |
 
-### 7.4 文件与数据库关系
+### 7.4 Agent 工作台与专家团模型
+
+可以参考 WorkBuddy 的“项目工作台”形态，但本平台的项目不是通用项目，而是 **Java Service Diagnosis Workspace**。一个工作台围绕一个服务组织上下文、能力和专家协同。
+
+| 工作台对象 | JVM 诊断平台含义 | P0 设计 |
+|---|---|---|
+| Project / Workspace | 一个 Java 服务的诊断工作台。 | `service_name + cluster_name + namespace` |
+| Agent | 面向该服务运行的 JVM 诊断专家。 | 默认 `jvm-diagnosis-agent` |
+| Expert Team | 内部专家角色，不要求用户手动选择。 | `Arthas Expert`、`K8s Observer`、`Memory Curator`、`Report Writer` |
+| Skill | 可复用诊断路径和命令模板。 | `skill_registry` + `diagnosis_capabilities` |
+| MCP | 服务级受控工具边界。 | `scope_type='service'` 规划 |
+| CLI | kubectl / Arthas / profiler 的平台受控适配器。 | 只能通过 Tool Gateway |
+| Prompt | 平台、Agent、服务三级提示词配置。 | `config/agents/**` + 服务文件 |
+| Context Engineering | 服务画像、记忆、案例、证据的上下文拼装。 | `ContextAssembler` |
+
+P0 不做“任意创建数字人”，而是提供一个预制专家工作台：
+
+1. 用户选择或识别 Java 服务后，系统自动进入该服务工作台。
+2. 工作台自动挂载服务记忆、推荐 Skill、服务级 MCP 绑定和当前连接状态。
+3. 用户只描述问题，Agent 内部选择专家角色和能力。
+4. 专家团是编排策略，不是多个独立聊天入口；最终仍由一个诊断会话输出统一计划和报告。
+5. 后续如果要创建自定义 Agent，也必须从平台预置模板派生，继承 JVM 诊断安全边界。
+
+建议为工作台增加一个可导入/导出的清单文件：
+
+```yaml
+workspace_type: java_service_diagnosis
+service_name: order-service
+cluster_name: prod-k8s
+namespace: order
+agent: jvm-diagnosis-agent
+attached_skills:
+  - cpu-high-thread-stack-trace
+  - slow-request-trace
+attached_mcp_tools:
+  - jvm.get_dashboard
+  - jvm.get_top_threads
+memory_root: data/memory/services/prod-k8s/order/order-service
+risk_policy: platform-default
+```
+
+### 7.5 文件与数据库关系
 
 P0 采用“文件保存长期记忆，数据库保存运行事实”的关系：
 
@@ -715,7 +807,7 @@ data/memory 服务级文件
 - 文件可读、可评审、可导入导出、可版本控制。
 - Agent 自动生成内容只能追加到 `CANDIDATES.md`，不能直接覆盖 `MEMORY.md`。
 
-### 7.5 自进化闭环
+### 7.6 自进化闭环
 
 系统自进化不是让 Agent 自由修改自身，而是通过受控循环不断优化服务诊断能力。
 
@@ -745,7 +837,7 @@ Agent 生成诊断报告
 | Prompt 片段 | 根据用户反馈生成修订建议 | 只生成建议，不自动改平台 Prompt |
 | 通用案例 | 多服务反复验证后提升为 `diagnosis_cases` | 需要人工审核 |
 
-### 7.6 记忆审核与回滚
+### 7.7 记忆审核与回滚
 
 每条自进化结果必须保留证据链：
 
@@ -771,7 +863,7 @@ candidate → confirmed → expired
 - `MEMORY.md` 只包含 confirmed 记忆。
 - `FEEDBACK.md` 保留用户修正历史。
 
-### 7.7 配置文件示例
+### 7.8 配置文件示例
 
 `config/agents/jvm-diagnosis/IDENTITY.md`：
 
@@ -897,6 +989,47 @@ Agent 必须遵守：
   ]
 }
 ```
+
+### 8.4 与现有 AI 助手实现的差距
+
+当前系统已经具备 AI 对话、流式输出、工具调用、Agent SDK 抽象、Skill Registry、Workflow Engine 和 Agent Tool Gateway 的基础，但还没有形成“本体分析 → 计划 → 执行 → 证据 → 报告 → 记忆”的闭环。
+
+| 现有实现 | 当前能力 | 差距 | 补齐方向 |
+|---|---|---|---|
+| `api/ai_chat.py` | OpenAI-compatible 对话、Function Calling、部分 Arthas/K8s 工具调用。 | 偏聊天和直接工具调用，没有显式诊断本体、假设和计划。 | 在工具调用前增加问题分析、症状分类、计划生成和风险确认。 |
+| `api/agent.py` | `/api/agent/send_message` 会话包装、SSE 流、异常上下文注入。 | 会话上下文仍围绕 `connection_id`，缺少 `service_name`、服务记忆和证据链。 | 会话主键升级为服务优先，输入输出携带 ontology/session envelope。 |
+| `api/agent_framework.py` | 简单多 Agent 注册与路由。 | 更像关键词路由，不是服务诊断工作台和专家团编排。 | 作为内部 Expert Router，按本体对象选择专家角色，不暴露给用户手选。 |
+| `services/agent_tool_gateway.py` | 工具白名单、权限检查、审计、Arthas/JVM/Profiler 工具。 | 工具执行结果未统一沉淀为 Evidence 对象。 | 所有工具返回结构化 `Evidence`，并关联 `Hypothesis`、`Action`、`step_logs`。 |
+| `services/skill_registry.py` | Skill 导入、校验、发布、版本和能力创建。 | Skill 未明确声明适用症状、本体输入输出和证据类型。 | 扩展 JVM Diagnosis Skill 元数据：`symptom_types`、`evidence_schema`、`risk_level`、`memory_policy`。 |
+| `services/workflow_engine.py` | 执行 Skill DSL 并写运行/步骤状态。 | 执行层存在，但计划层和报告层不完整。 | 由 `DiagnosisPlanner` 生成计划，再交给 Workflow Engine 执行。 |
+| `static/js/components/agent-chat.js` | 聊天气泡、流式响应、tool_start/tool_result、异常卡片。 | UI 仍是聊天抽屉，没有展示问题理解、假设、计划、证据和记忆候选。 | 改为“诊断时间线 + 证据面板 + 报告 + 记忆审核”。 |
+
+### 8.5 Agent Harness 目标组件
+
+P0 建议不要把逻辑继续堆进 `ai_chat.py`，而是补一个领域 Agent Harness，保持白盒可控。
+
+| 组件 | 职责 | 输入 | 输出 |
+|---|---|---|---|
+| `ProblemAnalyzer` | 解析用户问题、当前页面上下文和服务线索。 | user message、current connection、selected service | `ProblemStatement` |
+| `OntologyClassifier` | 识别症状、意图、约束和初始假设。 | `ProblemStatement`、service profile | `Symptom`、`DiagnosisIntent`、`Hypothesis[]` |
+| `ContextAssembler` | 组装服务画像、记忆、案例、Skill、MCP 和连接状态。 | service key | context bundle |
+| `CapabilityRegistry` | 统一查询 Skill、MCP、CLI、Arthas 能力和风险。 | context bundle、symptom | available capabilities |
+| `DiagnosisPlanner` | 生成诊断计划、步骤、工具、风险和确认点。 | hypothesis、capabilities | `DiagnosisPlan` |
+| `SafetyGate` | 权限、参数、风险、用户确认和超时控制。 | action request | allow / deny / need_confirm |
+| `ExecutionHarness` | 通过 Tool Gateway 执行动作。 | approved action | raw result |
+| `EvidenceRecorder` | 把工具结果转成证据并写入日志/文件。 | raw result、action | `Evidence` |
+| `ReportWriter` | 生成结构化诊断报告。 | evidence、hypothesis | `DiagnosisReport` |
+| `MemoryCandidateExtractor` | 从报告提取候选记忆。 | report、feedback | `MemoryCandidate[]` |
+
+### 8.6 P0 落地顺序
+
+1. 定义 Agent 诊断会话 envelope：`service_key`、`problem`、`symptom`、`intent`、`hypotheses`、`plan`、`actions`、`evidence`、`report`、`memory_candidates`。
+2. 在 `/api/agent/send_message` 前增加 `ProblemAnalyzer + ContextAssembler`，先服务化上下文，再调用模型。
+3. 把现有 Function Calling 改成计划驱动：模型先产出 `DiagnosisPlan`，低风险步骤可执行，中高风险步骤先确认。
+4. Tool Gateway 返回统一 `Evidence`，并写 `task_logs`、`step_logs` 和 `data/memory/.../evidence/{run_id}.json`。
+5. 前端从聊天气泡升级为诊断时间线：问题理解、假设、计划、执行、证据、报告、记忆候选。
+6. 记忆候选只写入 `CANDIDATES.md`，用户确认后再合并 `MEMORY.md`。
+7. Skill/MCP/CLI 能力全部挂到服务工作台，不再要求用户先选择 Arthas、K8s 或 MCP 分组。
 
 ---
 
@@ -1259,4 +1392,6 @@ P0 完成后应满足：
 | `docs/specs/11-agent-integration-architecture.md` | 本文限定 Agent 集成服务于 JVM 诊断，不做泛 Agent 平台 |
 | `docs/specs/12-skill-registry-workflow-engine-gateway.md` | 本文限定 Skill Registry 聚焦 JVM Diagnosis Skill |
 | `docs/specs/06-data-model.md` | 后续只需补充 `data/memory` 文件索引和可选 `memory_file_index`，不在 P0 新增复杂记忆表 |
-| `docs/specs/07-api-design.md` | 后续需要补充服务画像文件、记忆文件、Agent 诊断 API |
+| `docs/specs/07-api-design.md` | 已补充服务级 Agent 工作台 API 契约 |
+| `docs/specs/08-frontend-design.md` | 已补充服务诊断 Agent 工作台、诊断时间线和证据卡片交互 |
+| `docs/plans/11-agent-integration-plan.md` | 本文对应的 AI 助手与 Agent Harness 实施计划 |

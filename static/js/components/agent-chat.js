@@ -59,6 +59,7 @@
     } else if (window._currentConnId) {
       connId = window._currentConnId;
     }
+    var serviceContext = _getAgentServiceContext(connId);
 
     try {
       _abortController = new AbortController();
@@ -74,6 +75,10 @@
           message: message,
           session_id: _sessionId,
           connection_id: connId,
+          service_name: serviceContext.service_name,
+          cluster_name: serviceContext.cluster_name,
+          namespace: serviceContext.namespace,
+          preferred_pod_name: serviceContext.preferred_pod_name,
           stream: true,
         }),
         signal: _abortController.signal,
@@ -111,6 +116,8 @@
               _updateMessage(assistantEl, fullContent, true);
             } else if (data.type === 'anomaly_events') {
               _renderAnomalyCards(assistantEl, data.events || []);
+            } else if (data.type === 'analysis') {
+              _renderAnalysisCard(assistantEl, data.payload || {});
             } else if (data.type === 'tool_start') {
               fullContent += '\n\n🔧 执行工具: **' + (data.name || '') + '**\n';
               if (data.args && data.args.command) {
@@ -266,6 +273,94 @@
   // 消息渲染
   // ════════════════════════════════════════════════════════════════════════
 
+  function _renderAnalysisCard (assistantEl, analysis) {
+    if (!assistantEl || !analysis) return;
+
+    var problem = analysis.problem || {};
+    var service_key = problem.service_key || {};
+    var symptom = analysis.symptom || {};
+    var intent = analysis.intent || {};
+    var hypotheses = Array.isArray(analysis.hypotheses) ? analysis.hypotheses : [];
+    var missing = Array.isArray(analysis.missing_context) ? analysis.missing_context : [];
+
+    var serviceName = service_key.service_name || '未识别服务';
+    var clusterName = service_key.cluster_name || '未知集群';
+    var namespace = service_key.namespace || 'default';
+    var symptomText = _formatAnalysisType(symptom.type, {
+      cpu_high: 'CPU 飙高',
+      slow_request: '接口慢',
+      memory: '内存异常',
+      gc: 'GC 异常',
+      thread: '线程异常',
+      unknown: '待确认',
+    });
+    var intentText = _formatAnalysisType(intent.type, {
+      root_cause_analysis: '根因定位',
+    });
+    var firstHypothesis = hypotheses[0] || {};
+    var evidence = Array.isArray(firstHypothesis.required_evidence)
+      ? firstHypothesis.required_evidence.join(' · ')
+      : '';
+
+    var card = document.createElement('div');
+    card.className = 'dc-agent-analysis-card';
+    card.setAttribute('role', 'status');
+    card.setAttribute('aria-label', 'AI 已完成问题识别');
+    card.style.cssText = 'margin-bottom:10px;padding:10px 12px;border-radius:10px;'
+      + 'border:1px solid rgba(21,128,61,0.38);background:linear-gradient(135deg,rgba(21,128,61,0.18),rgba(15,23,42,0.86));'
+      + 'box-shadow:0 0 0 1px rgba(255,255,255,0.03),0 8px 22px rgba(0,0,0,0.22);color:#e5f7ea;';
+
+    card.innerHTML = ''
+      + '<div style="display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:8px;">'
+      + '<div style="font-size:12px;font-weight:700;letter-spacing:.08em;color:#86efac;text-transform:uppercase;">Analysis</div>'
+      + '<div style="font-size:11px;color:#bbf7d0;">' + _esc(String(symptom.confidence || intent.confidence || 0)) + '% confidence</div>'
+      + '</div>'
+      + '<div style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin-bottom:8px;">'
+      + _analysisMetric('服务', serviceName)
+      + _analysisMetric('症状', symptomText)
+      + _analysisMetric('意图', intentText)
+      + '</div>'
+      + '<div style="font-size:12px;color:#cbd5e1;margin-bottom:6px;">'
+      + '<span style="color:#94a3b8;">范围</span> '
+      + '<code style="color:#fbbf24;background:rgba(217,119,6,0.12);border:1px solid rgba(217,119,6,0.22);border-radius:5px;padding:1px 5px;">'
+      + _esc(clusterName + ' / ' + namespace)
+      + '</code>'
+      + '</div>'
+      + (firstHypothesis.title
+        ? '<div style="font-size:12px;color:#dbeafe;margin-bottom:4px;"><span style="color:#94a3b8;">假设</span> ' + _esc(firstHypothesis.title) + '</div>'
+        : '')
+      + (evidence
+        ? '<div style="font-size:11px;color:#93c5fd;"><span style="color:#64748b;">证据</span> ' + _esc(evidence) + '</div>'
+        : '')
+      + (missing.length
+        ? '<div style="margin-top:7px;font-size:11px;color:#fcd34d;">缺少上下文：' + _esc(missing.join('、')) + '</div>'
+        : '');
+
+    var bubble = assistantEl.querySelector('.dc-chat-bubble');
+    if (bubble) {
+      var oldCard = bubble.querySelector('.dc-agent-analysis-card');
+      if (oldCard) oldCard.remove();
+      var contentDiv = bubble.querySelector('.dc-chat-content');
+      if (contentDiv) {
+        bubble.insertBefore(card, contentDiv);
+      } else {
+        bubble.insertBefore(card, bubble.firstChild);
+      }
+    }
+  }
+
+  function _analysisMetric (label, value) {
+    return '<div style="min-width:0;padding:7px 8px;border-radius:8px;background:rgba(15,31,43,0.78);border:1px solid rgba(255,255,255,0.06);">'
+      + '<div style="font-size:10px;color:#94a3b8;margin-bottom:3px;">' + _esc(label) + '</div>'
+      + '<div style="font-size:12px;font-weight:650;color:#f8fafc;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;" title="' + _esc(value) + '">' + _esc(value) + '</div>'
+      + '</div>';
+  }
+
+  function _formatAnalysisType (type, labels) {
+    if (!type) return '待确认';
+    return labels[type] || String(type).replace(/_/g, ' ');
+  }
+
   function _addMessage (role, content, streaming) {
     var container = document.getElementById('dcChatMessages');
     if (!container) return null;
@@ -362,6 +457,44 @@
   // ════════════════════════════════════════════════════════════════════════
   // 工具
   // ════════════════════════════════════════════════════════════════════════
+
+  function _getAgentServiceContext (connId) {
+    var conn = null;
+    if (window.ConnectionStore) {
+      if (typeof ConnectionStore.getFocusConnection === 'function') {
+        conn = ConnectionStore.getFocusConnection();
+      }
+      if (!conn && typeof ConnectionStore.getCurrentConnection === 'function') {
+        conn = ConnectionStore.getCurrentConnection();
+      }
+      if (!conn && connId && typeof ConnectionStore.getConnection === 'function') {
+        conn = ConnectionStore.getConnection(connId);
+      }
+    }
+    if (!conn && typeof window.getCurrentConnection === 'function') {
+      conn = window.getCurrentConnection();
+    }
+
+    var podName = (conn && (conn.pod_name || conn.pod)) || '';
+    return {
+      service_name: (conn && (conn.service_name || conn.app_name || conn.workload_name)) || _inferServiceNameFromPod(podName),
+      cluster_name: (conn && (conn.cluster_name || conn.cluster)) || '',
+      namespace: (conn && conn.namespace) || '',
+      preferred_pod_name: podName,
+    };
+  }
+
+  function _inferServiceNameFromPod (podName) {
+    if (!podName) return '';
+    var name = String(podName);
+    if (/^(.+)-[a-f0-9]{8,10}-[a-z0-9]{5}$/.test(name)) {
+      return name.replace(/-[a-f0-9]{8,10}-[a-z0-9]{5}$/, '');
+    }
+    if (/^(.+)-[0-9]+$/.test(name)) {
+      return name.replace(/-[0-9]+$/, '');
+    }
+    return name;
+  }
 
   function _esc (text) {
     if (text === null || text === undefined) return '';

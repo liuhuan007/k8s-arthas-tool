@@ -701,6 +701,29 @@ class TestAgentChatJs:
         content = self._read()
         assert 'tool_result' in content
 
+    def test_has_analysis_event_handling(self):
+        """处理 analysis 事件"""
+        content = self._read()
+        assert "data.type === 'analysis'" in content
+        assert '_renderAnalysisCard' in content
+
+    def test_analysis_card_shows_service_symptom_intent(self):
+        """analysis 卡片展示服务、症状和意图"""
+        content = self._read()
+        assert 'dc-agent-analysis-card' in content
+        assert 'service_key' in content
+        assert 'symptom' in content
+        assert 'intent' in content
+        assert 'hypotheses' in content
+
+    def test_send_message_passes_service_context(self):
+        """发送消息时传递服务上下文"""
+        content = self._read()
+        assert '_getAgentServiceContext' in content
+        assert 'service_name' in content
+        assert 'cluster_name' in content
+        assert 'namespace' in content
+
     def test_has_welcome_page(self):
         """包含欢迎页"""
         content = self._read()

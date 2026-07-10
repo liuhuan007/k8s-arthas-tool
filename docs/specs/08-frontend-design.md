@@ -31,6 +31,7 @@
 <div class="side-nav-group">
   <div class="side-nav-group-title">🧠 诊断</div>
   <button class="side-nav-item" data-tab="diagnosis-center">诊断中心</button>
+  <button class="side-nav-item" data-tab="service-agent-workbench">服务诊断 Agent</button>
 </div>
 
 <div class="side-nav-group">
@@ -44,10 +45,8 @@
   <button class="side-nav-item" data-tab="tunnel-server">Tunnel Server</button>
 </div>
 
-<div class="side-nav-group">
-  <div class="side-nav-group-title">🤖 AI</div>
-  <button class="side-nav-item" data-tab="ai">AI 助手</button>
-</div>
+<!-- AI 助手不再作为独立工具分组入口，而是作为当前 Java 服务的诊断 Agent 工作台。
+     旧 AI 助手入口可保留跳转兼容，但不再要求用户手动选择 Arthas / K8s / MCP 分组。 -->
 
 <div class="side-nav-group admin-only">
   <div class="side-nav-group-title">⚙️ 系统</div>
@@ -74,7 +73,7 @@
 │  │ ⚡ 快捷工具       │       │  [选中快捷工具时]             │
 │  │ 🔍 诊断模板       │  ←─── │  ┌──────────────────────┐   │
 │  │ 📋 场景方案       │       │  │ JVM Dashboard        │   │
-│  │ 🤖 AI 诊断       │       │  │ [执行] [查看帮助]     │   │
+│  │ 🤖 服务诊断 Agent │       │  │ [执行] [查看帮助]     │   │
 │  │ 🔔 异常告警       │       │  └──────────────────────┘   │
 │  │ 📊 执行历史       │       │                              │
 │  │ ⚙️ 能力管理       │       │  [选中场景方案时]             │
@@ -88,11 +87,41 @@
 └────────────────────────────────────────────────────────────┘
 ```
 
+### 2.1 服务诊断 Agent 工作台布局
+
+Agent 工作台是诊断中心的主智能入口，按 Java 服务组织，不按工具分组组织。
+
+```text
+┌────────────────────────────────────────────────────────────────────┐
+│ 服务：order-service  集群：prod-k8s  命名空间：order  Pod：已解析    │
+│ Arthas：Ready  MCP：服务级可用  Memory：已加载  Skill：12 个可用      │
+├────────────────────────────────────────────────────────────────────┤
+│ 问题输入：CPU 又高了，帮我定位                                      │
+│ [分析问题] [生成计划] [开始诊断]                                    │
+├───────────────────────────────┬────────────────────────────────────┤
+│ 诊断时间线                     │ 能力与上下文                         │
+│ 1. 问题理解 analysis           │ - 服务画像 PROFILE.yaml              │
+│ 2. 假设 hypothesis             │ - 稳定记忆 MEMORY.md                 │
+│ 3. 诊断计划 plan               │ - 已挂载 Skill                       │
+│ 4. 工具执行 evidence           │ - MCP Tool / CLI Adapter             │
+│ 5. 报告 report                 │ - 历史案例命中                       │
+│ 6. 候选记忆 memory_candidate   │ - 当前连接健康                       │
+└───────────────────────────────┴────────────────────────────────────┘
+```
+
+交互原则：
+
+- 用户只描述问题，不先选择 Arthas / K8s / MCP / Skill。
+- 首次响应必须展示问题理解、症状、本体对象和诊断假设。
+- 工具执行前必须展示计划；中高风险步骤展示确认卡。
+- 所有结果以证据卡片呈现，并能展开查看 run、step、pod、command、case 来源。
+- 报告生成后展示候选记忆，用户可确认、拒绝或编辑。
+
 ---
 
 ## 3. 连接选择器
 
-诊断中心支持多连接，但一次诊断执行绑定一个明确目标。
+诊断中心支持多连接，但 Agent 工作台的首要目标是 Java Service。`connection_id` 只是本次诊断的加速线索，长期上下文以 `service_name + cluster_name + namespace` 为主键。
 
 | 能力类型 | 连接要求 | 选择器行为 |
 |---------|---------|-----------|
@@ -108,6 +137,8 @@
 - 无连接时展示快捷入口
 - 执行开始后生成 `run_id` 并固化 `connection_snapshot_json`
 - 页面顶部增加"运行中诊断"区域
+- Agent 工作台优先调用服务解析：从 `PROFILE.yaml`、Pod labels、workload 和当前连接推断服务。
+- Pod 重启或副本切换时，前端展示“服务已重新解析到新 Pod”，不要求用户重新配置 MCP。
 
 ---
 
@@ -118,7 +149,11 @@
 ```javascript
 const DiagnosisContext = {
   currentConnection: null,
+  currentService: null,
+  currentWorkspace: null,
   activeExecutions: new Map(),  // executionId → {status, capabilityId, startTime}
+  activeAgentSession: null,
+  diagnosisTimeline: [],
   listeners: new Set(),
 
   onConnectionChange(newConn) {
@@ -132,22 +167,48 @@ const DiagnosisContext = {
 };
 ```
 
+Agent 工作台新增状态：
+
+| 状态 | 说明 |
+|---|---|
+| `currentService` | 当前服务键：`cluster/namespace/service` |
+| `currentWorkspace` | 服务画像、记忆、Skill、MCP、CLI、连接健康状态 |
+| `activeAgentSession` | 当前 Agent 诊断会话 |
+| `diagnosisTimeline` | analysis、hypothesis、plan、evidence、report、memory_candidate 事件 |
+| `pendingConfirmations` | 中高风险动作确认队列 |
+
 ---
 
 ## 5. 交互式诊断对话
 
-AI 诊断助手以对话形式引导用户：
+AI 诊断助手不再只是聊天气泡，而是诊断时间线。它必须先分析问题本质，再执行工具。
 
 ```
-🤖 AI: 检测到 CPU 使用率异常升高到 95%，是否开始诊断？
-👤 用户: 是的
-🤖 AI: 正在执行诊断...
-     ✅ Step 1: 采集 Dashboard
-     ✅ Step 2: 分析线程状态
-     ✅ Step 3: Trace 慢方法
-     🔍 根因: OrderService.createOrder() 方法慢，置信度 87%
-     [查看完整报告] [深入分析] [执行修复]
+👤 用户: order-service CPU 又高了，帮我定位
+🤖 Analysis: 识别为 cpu_high，目标服务 order-service，意图为 root_cause_analysis
+🤖 Hypothesis: 可能是热点线程消耗 CPU，需要 dashboard + thread top 证据验证
+🤖 Plan:
+   1. 执行 cpu-high-thread-stack-trace Skill（low）
+   2. 如命中业务方法，再建议 trace 指定方法（medium，需要确认）
+🤖 Evidence:
+   - thread -n 5 显示 worker-17 CPU 86%
+   - stack 命中 OrderCalculateService.calculate()
+🤖 Report: 根因候选为规则计算热点，置信度 82%
+🤖 Memory Candidate: 是否把该经验加入 order-service 候选记忆？
 ```
+
+前端事件渲染：
+
+| SSE 事件 | 组件 |
+|---|---|
+| `analysis` | `AgentAnalysisCard` |
+| `hypothesis` | `HypothesisCard` |
+| `plan` | `DiagnosisPlanCard` |
+| `need_confirm` | `RiskConfirmCard` |
+| `tool_start` | `ToolRunCard` |
+| `evidence` | `EvidenceCard` |
+| `report` | `DiagnosisReportCard` |
+| `memory_candidate` | `MemoryCandidateCard` |
 
 ---
 
@@ -175,6 +236,11 @@ static/
 │   ├── websocket.js              # WebSocket管理
 │   ├── components/               # 通用组件
 │   │   ├── DiagnosisCard.js      # 诊断卡片
+│   │   ├── AgentWorkbench.js     # 服务诊断 Agent 工作台
+│   │   ├── AgentTimeline.js      # 诊断时间线
+│   │   ├── EvidenceCard.js       # 证据卡片
+│   │   ├── RiskConfirmCard.js    # 风险确认卡片
+│   │   ├── MemoryReviewCard.js   # 候选记忆审核
 │   │   ├── CommandConsole.js     # 命令控制台
 │   │   ├── AnalysisPanel.js      # 分析面板
 │   │   ├── ProgressBar.js        # 进度条

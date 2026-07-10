@@ -16,7 +16,9 @@
 5. [连接中心 API](#5-连接中心-api)
 6. [工具箱 API](#6-工具箱-api)
 7. [外部链接 API](#7-外部链接-api)
-8. [WebSocket 演进](#8-websocket-演进)
+8. [Agent 工作台 API](#8-agent-工作台-api)
+9. [WebSocket 演进](#9-websocket-演进)
+10. [统一错误码体系](#10-统一错误码体系)
 
 ---
 
@@ -272,7 +274,165 @@ POST /api/admin/external-menu/links/{id}/toggle  # 启停
 
 ---
 
-## 8. WebSocket 演进（P2 目标态）
+## 8. Agent 工作台 API
+
+> Agent/Skill/MCP/Memory 相关接口以 `docs/specs/15-jvm-diagnosis-agent-platform.md` 为权威语义。本文补充 API 契约，确保前后端不再按 Arthas / K8s / MCP 分组暴露 AI 助手，而是以 Java Service Diagnosis Workspace 组织诊断。
+
+### 8.1 创建服务诊断会话
+
+```
+POST /api/agent/sessions
+```
+
+**请求体**：
+
+```json
+{
+  "service_name": "order-service",
+  "cluster_name": "prod-k8s",
+  "namespace": "order",
+  "problem": "CPU 又高了，帮我定位",
+  "connection_id": "optional-current-connection",
+  "preferred_pod_name": "optional-current-pod"
+}
+```
+
+**响应示例**：
+
+```json
+{
+  "session_id": "agent-session-xxx",
+  "service_key": "prod-k8s/order/order-service",
+  "workspace_status": {
+    "profile": "ready",
+    "memory": "ready",
+    "mcp": "service_scope_available",
+    "arthas": "connected"
+  }
+}
+```
+
+### 8.2 问题分析与本体识别
+
+```
+POST /api/agent/sessions/{session_id}/analyze
+```
+
+此接口只做问题理解，不执行工具。
+
+**响应示例**：
+
+```json
+{
+  "problem": {
+    "raw_text": "CPU 又高了，帮我定位",
+    "service_name": "order-service"
+  },
+  "symptom": {
+    "type": "cpu_high",
+    "confidence": 85
+  },
+  "intent": "root_cause_analysis",
+  "hypotheses": [
+    {
+      "id": "h1",
+      "title": "热点线程消耗 CPU",
+      "confidence": 70,
+      "required_evidence": ["jvm.dashboard", "thread.top"]
+    }
+  ],
+  "missing_context": []
+}
+```
+
+### 8.3 生成诊断计划
+
+```
+POST /api/agent/sessions/{session_id}/plan
+```
+
+**响应示例**：
+
+```json
+{
+  "plan_id": "plan-xxx",
+  "steps": [
+    {
+      "id": "s1",
+      "hypothesis_id": "h1",
+      "capability_type": "skill",
+      "capability_name": "cpu-high-thread-stack-trace",
+      "risk_level": "low",
+      "requires_confirmation": false
+    },
+    {
+      "id": "s2",
+      "capability_type": "arthas",
+      "capability_name": "trace",
+      "risk_level": "medium",
+      "requires_confirmation": true
+    }
+  ]
+}
+```
+
+### 8.4 执行与确认
+
+```
+POST /api/agent/sessions/{session_id}/confirm-action
+POST /api/agent/sessions/{session_id}/execute
+```
+
+执行约束：
+
+- 低风险动作可由计划自动执行。
+- 中高风险动作必须先通过 `confirm-action`。
+- 所有动作必须通过 Agent Tool Gateway。
+- 执行结果必须返回 Evidence，并写入 `task_logs` / `step_logs`。
+
+### 8.5 服务工作台
+
+```
+GET /api/services/{service_name}/workspace?cluster_name=prod-k8s&namespace=order
+PUT /api/services/{service_name}/workspace
+POST /api/services/{service_name}/resolve-connection
+```
+
+工作台响应需要包含：
+
+- 服务画像状态。
+- 已挂载 Skill。
+- 可用 MCP Tool。
+- CLI Adapter 状态。
+- 当前解析 Pod 和 Arthas 连接状态。
+- 服务记忆摘要。
+- 历史案例命中摘要。
+
+### 8.6 诊断流事件
+
+P0 使用 SSE：
+
+```
+GET /api/agent/sessions/{session_id}/events
+```
+
+事件类型：
+
+| 事件 | 说明 |
+|---|---|
+| `analysis` | 问题理解、服务上下文、症状和意图 |
+| `hypothesis` | 诊断假设和待验证证据 |
+| `plan` | 计划步骤、能力类型、风险等级 |
+| `need_confirm` | 中高风险动作确认 |
+| `tool_start` | 工具开始执行 |
+| `evidence` | 结构化证据 |
+| `report` | 诊断报告 |
+| `memory_candidate` | 候选记忆 |
+| `error` | 受控错误 |
+
+---
+
+## 9. WebSocket 演进（P2 目标态）
 
 > **注意**：WebSocket 作为 P2 目标态，P0 阶段统一使用 HTTP 轮询。
 
@@ -297,9 +457,9 @@ POST /api/admin/external-menu/links/{id}/toggle  # 启停
 
 ---
 
-## 9. 统一错误码体系
+## 10. 统一错误码体系
 
-### 9.1 错误码格式
+### 10.1 错误码格式
 
 ```json
 {
@@ -312,7 +472,7 @@ POST /api/admin/external-menu/links/{id}/toggle  # 启停
 }
 ```
 
-### 9.2 错误码分类
+### 10.2 错误码分类
 
 | 范围 | 类别 | 说明 |
 |------|------|------|
@@ -321,7 +481,7 @@ POST /api/admin/external-menu/links/{id}/toggle  # 启停
 | 3xxx | 外部依赖错误 | K8s API、kubectl、Arthas |
 | 4xxx | 系统内部错误 | 数据库、文件系统、网络 |
 
-### 9.3 错误码明细
+### 10.3 错误码明细
 
 #### 1xxx 认证/授权
 

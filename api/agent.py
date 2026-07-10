@@ -23,6 +23,7 @@ from flask_login import login_required, current_user
 
 from models.db import db
 from services.agent_harness.contracts import AgentEvent, ServiceKey, event_to_sse_payload
+from services.agent_harness.diagnostic_reporter import DeterministicDiagnosisReporter
 from services.agent_harness.problem_analyzer import ProblemAnalyzer
 from services.agent_harness.session_store import get_agent_session_store
 
@@ -76,6 +77,7 @@ def send_message():
         "namespace": d.get("namespace", ""),
         "preferred_pod_name": d.get("preferred_pod_name", ""),
     })
+    anomaly_events = _fetch_anomaly_events_list(connection_id) if stream else []
 
     # 将用户消息加入会话历史
     with _sessions_lock:
@@ -94,11 +96,17 @@ def send_message():
     # 获取 AI 配置
     config = db.fetch_one('SELECT * FROM ai_config WHERE user_id = ?', (current_user.id,))
     if not config:
-        return jsonify({"success": False, "error": "请先配置 AI 模型（点击设置图标）"}), 400
+        reason = "未配置 AI 模型，已使用本地规则生成可执行的智能诊断建议。"
+        if stream:
+            return _fallback_diagnosis_response(session, session_id, analysis, reason, anomaly_events)
+        return _fallback_diagnosis_json(session, analysis, reason)
 
     is_ollama = config.get('provider') == 'ollama' or 'ollama' in (config.get('base_url') or '').lower() or 'localhost:11434' in (config.get('base_url') or '')
     if not config.get('api_key') and not is_ollama:
-        return jsonify({"success": False, "error": "请先配置 AI 模型 API Key（点击设置图标）"}), 400
+        reason = "AI 模型缺少 API Key，已使用本地规则生成可执行的智能诊断建议。"
+        if stream:
+            return _fallback_diagnosis_response(session, session_id, analysis, reason, anomaly_events)
+        return _fallback_diagnosis_json(session, analysis, reason)
 
     # 构建系统提示词
     conn_info = _get_connection_info(connection_id)
@@ -113,16 +121,30 @@ def send_message():
 
     # 调用流式对话
     if stream:
-        resp = _stream_chat(config, messages_for_llm, connection_id)
+        try:
+            resp = _stream_chat(config, messages_for_llm, connection_id)
+        except Exception as e:
+            log.exception("AI stream failed, fallback to deterministic diagnosis: %s", e)
+            return _fallback_diagnosis_response(
+                session,
+                session_id,
+                analysis,
+                f"AI 模型调用失败，已使用本地规则生成诊断建议：{e}",
+                anomaly_events,
+            )
 
-        # 获取原始异常事件数据（用于前端渲染可点击卡片）
-        anomaly_events = _fetch_anomaly_events_list(connection_id)
-
-        # 包装响应以捕获 AI 回复并存入会话历史
         return _wrap_stream_response(resp, session, session_id, anomaly_events, analysis)
     else:
         # 非流式：直接调用
-        result = _sync_chat(config, messages_for_llm, connection_id)
+        try:
+            result = _sync_chat(config, messages_for_llm, connection_id)
+        except Exception as e:
+            log.exception("AI sync failed, fallback to deterministic diagnosis: %s", e)
+            return _fallback_diagnosis_json(
+                session,
+                analysis,
+                f"AI 模型调用失败，已使用本地规则生成诊断建议：{e}",
+            )
         # 尝试从结果中提取 AI 回复
         try:
             data = result.get_json() if hasattr(result, 'get_json') else None
@@ -305,6 +327,63 @@ def _fetch_anomaly_events_list(connection_id: str) -> list:
     except Exception as e:
         log.debug("获取异常事件列表失败: %s", e)
         return []
+
+
+def _fallback_diagnosis_json(session: dict, analysis: dict, reason: str):
+    content = DeterministicDiagnosisReporter().build_content(analysis, reason)
+    with _sessions_lock:
+        session['messages'].append({
+            'role': 'assistant',
+            'content': content,
+        })
+    return jsonify({
+        "success": True,
+        "mode": "deterministic_fallback",
+        "analysis": analysis,
+        "message": {
+            "role": "assistant",
+            "content": content,
+        },
+    })
+
+
+def _fallback_diagnosis_response(session: dict, session_id: str, analysis: dict, reason: str, anomaly_events: list = None):
+    content = DeterministicDiagnosisReporter().build_content(analysis, reason)
+    return Response(
+        stream_with_context(_iter_fallback_diagnosis_events(session, analysis, content, anomaly_events)),
+        content_type='text/event-stream',
+        headers={'Cache-Control': 'no-cache'},
+    )
+
+
+def _iter_fallback_diagnosis_events(session: dict, analysis: dict, content: str, anomaly_events: list = None):
+    if anomaly_events:
+        yield "data: " + json.dumps({
+            'type': 'anomaly_events',
+            'events': anomaly_events,
+        }, ensure_ascii=False) + "\n\n"
+
+    yield "data: " + json.dumps({
+        'type': 'analysis',
+        'payload': analysis,
+    }, ensure_ascii=False) + "\n\n"
+
+    yield "data: " + json.dumps({
+        'type': 'content',
+        'content': content,
+        'mode': 'deterministic_fallback',
+    }, ensure_ascii=False) + "\n\n"
+
+    with _sessions_lock:
+        session['messages'].append({
+            'role': 'assistant',
+            'content': content,
+        })
+
+    yield "data: " + json.dumps({
+        'type': 'done',
+        'mode': 'deterministic_fallback',
+    }, ensure_ascii=False) + "\n\n"
 
 
 def _wrap_stream_response(resp, session: dict, session_id: str, anomaly_events: list = None, analysis: dict = None):

@@ -1,639 +1,233 @@
-# Agent 集成实施计划
+# AI 助手与 Agent Harness 实施计划
 
-> **For Claude:** REQUIRED SUB-SKILL: Use superpowers:executing-plans to implement this plan task-by-task.
+> 当前权威设计见 `docs/specs/15-jvm-diagnosis-agent-platform.md`。本文只规划实现路径，不改变平台定位。
 
-**Goal:** 实现 Agent SDK 集成，包括 Agent 抽象接口、适配器、工厂、网关、会话管理、资源控制等。
+**目标**：把现有 AI 助手从“聊天 + Function Calling”升级为面向 Java 服务的 JVM 诊断 Agent 工作台。Agent 必须先按诊断本体分析问题、搞清楚问题本质，再通过受控 Harness 调用 Skill、MCP、CLI、Arthas 和 K8s 能力，最终产出证据驱动的诊断报告与候选记忆。
 
-**Architecture:** Agent 集成作为系统核心层，提供智能诊断能力。采用抽象接口设计，支持多 SDK 切换，具备自动降级能力。
+**核心原则**：
 
-**Tech Stack:** Python, Agent SDK, 异步编程, 会话管理
+1. 服务优先：长期上下文以 `service_name + cluster_name + namespace` 组织，不以 Pod/connection 作为记忆主键。
+2. 本体优先：先形成 `ProblemStatement → Symptom → Hypothesis → DiagnosisPlan`，再执行工具。
+3. 能力挂载：Skill、MCP、CLI、Prompt、Memory 都挂到 Java Service Diagnosis Workspace。
+4. Harness 可控：所有动作经过权限、参数、风险、审计、证据记录和超时控制。
+5. 自进化受控：Agent 只能生成候选记忆和配置修订建议，不能直接覆盖稳定记忆。
 
 ---
 
-## 1. 目标
+## 1. 当前实现基线
 
-实现 Agent SDK 集成，包括 Agent 抽象接口、适配器、工厂、网关、会话管理、资源控制等。
+| 现有模块 | 已有能力 | 主要不足 |
+|---|---|---|
+| `api/ai_chat.py` | AI 配置、OpenAI-compatible 调用、Function Calling、部分 Arthas/K8s 工具 | 直接聊天式调用工具，缺少本体分析、计划、证据链和服务记忆 |
+| `api/agent.py` | `/api/agent/send_message`、SSE 流、会话缓存、异常上下文注入 | 会话仍围绕 `connection_id`，没有服务工作台和诊断计划 |
+| `api/agent_framework.py` | 简单 Agent 注册和路由 | 偏关键词路由，不是专家团/工作台编排 |
+| `services/agent_tool_gateway.py` | 工具白名单、权限检查、审计、Arthas/JVM/Profiler 工具 | 工具结果未统一转成 Evidence，本体对象不可追溯 |
+| `services/skill_registry.py` | Skill 导入、校验、发布、版本 | Skill 元数据还不足以表达症状、本体输入输出、证据类型 |
+| `services/workflow_engine.py` | Skill DSL 执行、运行状态、步骤日志 | 执行层存在，但缺少计划层和报告层 |
+| `static/js/components/agent-chat.js` | 聊天气泡、流式响应、工具事件、异常卡片 | UI 没有“问题理解 → 假设 → 计划 → 证据 → 报告 → 记忆审核”工作台形态 |
 
-## 2. 架构
+---
 
-Agent 集成作为系统核心层，提供智能诊断能力。采用抽象接口设计，支持多 SDK 切换，具备自动降级能力。
+## 2. 目标架构
 
-## 3. 核心模块
-
-### 3.1 Agent 抽象接口
-
-```python
-from abc import ABC, abstractmethod
-from typing import Dict, Any, List, Optional
-
-class AgentInterface(ABC):
-    """Agent 抽象接口"""
-    
-    @abstractmethod
-    async def initialize(self, config: Dict[str, Any]) -> bool:
-        """初始化 Agent"""
-        pass
-    
-    @abstractmethod
-    async def start_session(self, context: Dict[str, Any]) -> str:
-        """开始会话"""
-        pass
-    
-    @abstractmethod
-    async def send_message(self, session_id: str, message: str) -> Dict[str, Any]:
-        """发送消息"""
-        pass
-    
-    @abstractmethod
-    async def get_response(self, session_id: str) -> Dict[str, Any]:
-        """获取响应"""
-        pass
-    
-    @abstractmethod
-    async def end_session(self, session_id: str) -> bool:
-        """结束会话"""
-        pass
-    
-    @abstractmethod
-    async def cleanup(self) -> bool:
-        """清理资源"""
-        pass
+```text
+诊断中心 / 服务工作台 UI
+  ↓
+Agent Session API
+  ↓
+Agent Harness
+  ├── ProblemAnalyzer
+  ├── ContextAssembler
+  ├── OntologyClassifier
+  ├── CapabilityRegistry
+  ├── DiagnosisPlanner
+  ├── SafetyGate
+  ├── ExecutionHarness
+  ├── EvidenceRecorder
+  ├── ReportWriter
+  └── MemoryCandidateExtractor
+  ↓
+Agent Tool Gateway
+  ├── Skill / Workflow Engine
+  ├── MCP Tools
+  ├── CLI Adapters
+  ├── Arthas Executor
+  └── K8s / Pod Context
+  ↓
+task_logs / step_logs / data/memory
 ```
 
-### 3.2 Agent 适配器
+---
 
-#### 3.2.1 CodeBuddyAgent
+## 3. 数据与文件模型
 
-```python
-class CodeBuddyAgent(AgentInterface):
-    """CodeBuddy Agent 适配器"""
-    
-    def __init__(self):
-        self.sdk = None
-        self.sessions = {}
-    
-    async def initialize(self, config: Dict[str, Any]) -> bool:
-        """初始化 CodeBuddy SDK"""
-        try:
-            # 初始化 CodeBuddy SDK
-            self.sdk = await self._init_sdk(config)
-            return True
-        except Exception as e:
-            logger.error(f"Initialize CodeBuddy failed: {e}")
-            return False
-    
-    async def start_session(self, context: Dict[str, Any]) -> str:
-        """开始 CodeBuddy 会话"""
-        session_id = str(uuid.uuid4())
-        session = await self.sdk.create_session(context)
-        self.sessions[session_id] = session
-        return session_id
-    
-    async def send_message(self, session_id: str, message: str) -> Dict[str, Any]:
-        """发送消息到 CodeBuddy"""
-        session = self.sessions.get(session_id)
-        if not session:
-            raise ValueError(f"Session {session_id} not found")
-        
-        response = await session.send_message(message)
-        return {"content": response.content, "tools": response.tools}
-    
-    async def get_response(self, session_id: str) -> Dict[str, Any]:
-        """获取 CodeBuddy 响应"""
-        session = self.sessions.get(session_id)
-        if not session:
-            raise ValueError(f"Session {session_id} not found")
-        
-        response = await session.get_response()
-        return {"content": response.content, "tools": response.tools}
-    
-    async def end_session(self, session_id: str) -> bool:
-        """结束 CodeBuddy 会话"""
-        session = self.sessions.pop(session_id, None)
-        if session:
-            await session.end()
-            return True
-        return False
-    
-    async def cleanup(self) -> bool:
-        """清理 CodeBuddy 资源"""
-        try:
-            for session in self.sessions.values():
-                await session.end()
-            self.sessions.clear()
-            if self.sdk:
-                await self.sdk.cleanup()
-            return True
-        except Exception as e:
-            logger.error(f"Cleanup CodeBuddy failed: {e}")
-            return False
-```
+P0 以文件保存长期上下文，数据库保存运行事实。
 
-#### 3.2.2 FallbackAgent
+| 对象 | P0 存储 | 说明 |
+|---|---|---|
+| 服务画像 | `data/memory/services/{cluster}/{namespace}/{service}/PROFILE.yaml` | 服务级上下文权威 |
+| 稳定记忆 | `MEMORY.md` | 用户确认后的服务记忆 |
+| 候选记忆 | `CANDIDATES.md` | Agent 自动生成，默认不进入推荐 |
+| Playbook | `PLAYBOOKS.md` | 服务验证过的诊断路径 |
+| 诊断证据 | `task_logs`、`step_logs`、`evidence/{run_id}.json` | 运行事实与证据索引 |
+| 通用案例 | `diagnosis_cases` | 跨服务通用案例，不直接替代服务记忆 |
+| 工作台清单 | `WORKSPACE.yaml` | 服务绑定的 Agent、Skill、MCP、CLI、风险策略 |
 
-```python
-class FallbackAgent(AgentInterface):
-    """Fallback Agent 适配器（直接 LLM 调用）"""
-    
-    def __init__(self):
-        self.llm_client = None
-        self.sessions = {}
-    
-    async def initialize(self, config: Dict[str, Any]) -> bool:
-        """初始化 LLM 客户端"""
-        try:
-            self.llm_client = await self._init_llm(config)
-            return True
-        except Exception as e:
-            logger.error(f"Initialize FallbackAgent failed: {e}")
-            return False
-    
-    async def start_session(self, context: Dict[str, Any]) -> str:
-        """开始 LLM 会话"""
-        session_id = str(uuid.uuid4())
-        self.sessions[session_id] = {"context": context, "history": []}
-        return session_id
-    
-    async def send_message(self, session_id: str, message: str) -> Dict[str, Any]:
-        """发送消息到 LLM"""
-        session = self.sessions.get(session_id)
-        if not session:
-            raise ValueError(f"Session {session_id} not found")
-        
-        session["history"].append({"role": "user", "content": message})
-        
-        # 调用 LLM
-        response = await self.llm_client.chat(
-            messages=session["history"],
-            tools=self._get_available_tools()
-        )
-        
-        session["history"].append({"role": "assistant", "content": response.content})
-        
-        return {"content": response.content, "tools": response.tools}
-    
-    async def get_response(self, session_id: str) -> Dict[str, Any]:
-        """获取 LLM 响应"""
-        session = self.sessions.get(session_id)
-        if not session:
-            raise ValueError(f"Session {session_id} not found")
-        
-        # 获取最后一条消息
-        if session["history"]:
-            last_message = session["history"][-1]
-            return {"content": last_message["content"], "tools": []}
-        
-        return {"content": "", "tools": []}
-    
-    async def end_session(self, session_id: str) -> bool:
-        """结束 LLM 会话"""
-        return self.sessions.pop(session_id, None) is not None
-    
-    async def cleanup(self) -> bool:
-        """清理 LLM 资源"""
-        try:
-            self.sessions.clear()
-            if self.llm_client:
-                await self.llm_client.cleanup()
-            return True
-        except Exception as e:
-            logger.error(f"Cleanup FallbackAgent failed: {e}")
-            return False
-    
-    def _get_available_tools(self) -> List[Dict[str, Any]]:
-        """获取可用工具列表"""
-        return [
-            {
-                "name": "execute_capability",
-                "description": "执行诊断能力",
-                "parameters": {
-                    "capability_id": {"type": "integer", "description": "能力ID"},
-                    "params": {"type": "object", "description": "参数"}
-                }
-            },
-            {
-                "name": "get_pod_status",
-                "description": "获取Pod状态",
-                "parameters": {
-                    "pod_name": {"type": "string", "description": "Pod名称"}
-                }
-            }
-        ]
-```
+P0 不新增 `service_memory_items`。如果后续需要搜索和统计，再增加 `memory_file_index` 这类可重建索引表。
 
-### 3.3 Agent 工厂
+---
 
-```python
-class AgentFactory:
-    """Agent 工厂 - 自动降级"""
-    
-    def __init__(self):
-        self.agents = {
-            "codebuddy": CodeBuddyAgent,
-            "fallback": FallbackAgent
-        }
-        self.current_agent = None
-        self.agent_type = None
-    
-    async def create_agent(self, config: Dict[str, Any]) -> AgentInterface:
-        """创建 Agent（自动降级）"""
-        agent_type = config.get("agent_type", "codebuddy")
-        
-        # 尝试创建指定类型的 Agent
-        for try_type in [agent_type, "fallback"]:
-            try:
-                agent_class = self.agents.get(try_type)
-                if not agent_class:
-                    continue
-                
-                agent = agent_class()
-                success = await agent.initialize(config)
-                
-                if success:
-                    self.current_agent = agent
-                    self.agent_type = try_type
-                    logger.info(f"Created agent: {try_type}")
-                    return agent
-                else:
-                    logger.warning(f"Failed to create agent: {try_type}")
-            except Exception as e:
-                logger.error(f"Error creating agent {try_type}: {e}")
-        
-        raise RuntimeError("Failed to create any agent")
-    
-    async def get_agent(self) -> AgentInterface:
-        """获取当前 Agent"""
-        if not self.current_agent:
-            raise RuntimeError("No agent created")
-        return self.current_agent
-    
-    async def cleanup(self):
-        """清理所有 Agent"""
-        if self.current_agent:
-            await self.current_agent.cleanup()
-            self.current_agent = None
-            self.agent_type = None
-```
+## 4. API 实施计划
 
-### 3.4 Agent Tool Gateway
+### 4.1 Agent Session API
 
-```python
-class AgentToolGateway:
-    """Agent 工具网关 - 受控工具暴露"""
-    
-    def __init__(self):
-        self.tools = {}
-        self.permissions = {}
-    
-    def register_tool(self, name: str, handler: callable, 
-                      description: str, parameters: Dict[str, Any],
-                      risk_level: str = "low"):
-        """注册工具"""
-        self.tools[name] = {
-            "handler": handler,
-            "description": description,
-            "parameters": parameters,
-            "risk_level": risk_level
-        }
-        
-        # 设置权限
-        self.permissions[name] = {
-            "require_confirmation": risk_level in ["medium", "high"],
-            "require_audit": risk_level == "high"
-        }
-    
-    async def execute_tool(self, tool_name: str, params: Dict[str, Any],
-                           user_id: int, context: Dict[str, Any]) -> Dict[str, Any]:
-        """执行工具"""
-        tool = self.tools.get(tool_name)
-        if not tool:
-            raise ValueError(f"Tool {tool_name} not found")
-        
-        # 检查权限
-        permission = self.permissions.get(tool_name, {})
-        if permission.get("require_confirmation"):
-            # 需要确认
-            confirmed = await self._request_confirmation(tool_name, params, user_id)
-            if not confirmed:
-                return {"error": "用户取消执行"}
-        
-        if permission.get("require_audit"):
-            # 记录审计日志
-            self._log_audit(tool_name, params, user_id, context)
-        
-        # 执行工具
-        try:
-            result = await tool["handler"](params, context)
-            return {"success": True, "result": result}
-        except Exception as e:
-            return {"success": False, "error": str(e)}
-    
-    def get_tool_definitions(self) -> List[Dict[str, Any]]:
-        """获取工具定义（供 Agent 使用）"""
-        definitions = []
-        for name, tool in self.tools.items():
-            definitions.append({
-                "name": name,
-                "description": tool["description"],
-                "parameters": tool["parameters"]
-            })
-        return definitions
-    
-    async def _request_confirmation(self, tool_name: str, params: Dict[str, Any],
-                                    user_id: int) -> bool:
-        """请求确认"""
-        # 实现确认逻辑
-        return True
-    
-    def _log_audit(self, tool_name: str, params: Dict[str, Any],
-                   user_id: int, context: Dict[str, Any]):
-        """记录审计日志"""
-        # 实现审计日志记录
-        pass
-```
+| API | 用途 |
+|---|---|
+| `POST /api/agent/sessions` | 创建服务诊断会话，输入 `service_name`、`cluster_name`、`namespace`、`problem` |
+| `POST /api/agent/sessions/{session_id}/analyze` | 只做问题理解和本体分析，不执行工具 |
+| `POST /api/agent/sessions/{session_id}/plan` | 生成 `DiagnosisPlan` 和风险确认点 |
+| `POST /api/agent/sessions/{session_id}/confirm-action` | 用户确认中高风险动作 |
+| `POST /api/agent/sessions/{session_id}/execute` | 执行低风险或已确认动作 |
+| `GET /api/agent/sessions/{session_id}/events` | SSE 输出 analysis、plan、tool_start、evidence、report、memory_candidate |
+| `GET /api/agent/sessions/{session_id}/report` | 获取结构化诊断报告 |
 
-## 4. 会话管理
+### 4.2 Service Workspace API
 
-### 4.1 SessionManager
+| API | 用途 |
+|---|---|
+| `GET /api/services/{service_name}/workspace` | 获取服务工作台清单、能力状态和记忆摘要 |
+| `PUT /api/services/{service_name}/workspace` | 更新挂载 Skill、MCP、CLI、Prompt 策略 |
+| `POST /api/services/{service_name}/resolve-connection` | 基于服务画像解析当前 Ready Pod 并建立或复用连接 |
+| `GET /api/services/{service_name}/memory/files` | 读取 `PROFILE.yaml`、`MEMORY.md`、`PLAYBOOKS.md` 等文件摘要 |
+| `POST /api/services/{service_name}/memory/candidates/confirm` | 确认候选记忆并合并到 `MEMORY.md` |
 
-```python
-class SessionManager:
-    """会话管理器 - 持久化"""
-    
-    def __init__(self, db_path: str):
-        self.db_path = db_path
-        self.sessions = {}
-    
-    async def create_session(self, user_id: int, agent_type: str,
-                             context: Dict[str, Any]) -> str:
-        """创建会话"""
-        session_id = str(uuid.uuid4())
-        
-        # 持久化到数据库
-        db = sqlite3.connect(self.db_path)
-        db.execute(
-            """INSERT INTO agent_sessions 
-               (id, user_id, agent_type, context, status)
-               VALUES (?, ?, ?, ?, ?)""",
-            (session_id, user_id, agent_type, json.dumps(context), "active")
-        )
-        db.commit()
-        db.close()
-        
-        # 内存缓存
-        self.sessions[session_id] = {
-            "user_id": user_id,
-            "agent_type": agent_type,
-            "context": context,
-            "status": "active",
-            "created_at": datetime.now()
-        }
-        
-        return session_id
-    
-    async def get_session(self, session_id: str) -> Optional[Dict[str, Any]]:
-        """获取会话"""
-        # 先查内存
-        if session_id in self.sessions:
-            return self.sessions[session_id]
-        
-        # 再查数据库
-        db = sqlite3.connect(self.db_path)
-        row = db.execute(
-            "SELECT * FROM agent_sessions WHERE id = ?", (session_id,)
-        ).fetchone()
-        db.close()
-        
-        if row:
-            session = {
-                "id": row[0],
-                "user_id": row[1],
-                "agent_type": row[2],
-                "context": json.loads(row[3]),
-                "status": row[4],
-                "created_at": row[5]
-            }
-            self.sessions[session_id] = session
-            return session
-        
-        return None
-    
-    async def end_session(self, session_id: str) -> bool:
-        """结束会话"""
-        # 更新数据库
-        db = sqlite3.connect(self.db_path)
-        db.execute(
-            "UPDATE agent_sessions SET status = 'ended' WHERE id = ?",
-            (session_id,)
-        )
-        db.commit()
-        db.close()
-        
-        # 更新内存
-        if session_id in self.sessions:
-            self.sessions[session_id]["status"] = "ended"
-            return True
-        
-        return False
-    
-    async def cleanup_expired(self, ttl_seconds: int = 3600):
-        """清理过期会话"""
-        cutoff = datetime.now() - timedelta(seconds=ttl_seconds)
-        
-        # 清理内存
-        expired = [sid for sid, s in self.sessions.items() 
-                   if s["created_at"] < cutoff and s["status"] == "active"]
-        for sid in expired:
-            await self.end_session(sid)
-        
-        # 清理数据库
-        db = sqlite3.connect(self.db_path)
-        db.execute(
-            """UPDATE agent_sessions 
-               SET status = 'expired' 
-               WHERE status = 'active' AND created_at < ?""",
-            (cutoff.isoformat(),)
-        )
-        db.commit()
-        db.close()
-```
+### 4.3 兼容策略
 
-## 5. 资源控制
+- 保留 `/api/agent/send_message`，但内部逐步转发到新 Session API。
+- 保留现有 `connection_id` 参数作为加速线索，不再作为长期上下文主键。
+- 现有 Function Calling 工具保留，但只能由 `DiagnosisPlan` 驱动执行。
 
-### 5.1 AsyncTaskManager
+---
 
-```python
-class AsyncTaskManager:
-    """异步任务管理器 - 超时、取消、并发限制"""
-    
-    def __init__(self, max_concurrent: int = 5, default_timeout: int = 60):
-        self.max_concurrent = max_concurrent
-        self.default_timeout = default_timeout
-        self.tasks = {}
-        self.semaphore = asyncio.Semaphore(max_concurrent)
-    
-    async def execute_with_limit(self, coro, task_id: str, 
-                                 timeout: int = None) -> Any:
-        """带限制执行任务"""
-        timeout = timeout or self.default_timeout
-        
-        async with self.semaphore:
-            task = asyncio.create_task(coro)
-            self.tasks[task_id] = task
-            
-            try:
-                result = await asyncio.wait_for(task, timeout=timeout)
-                return result
-            except asyncio.TimeoutError:
-                task.cancel()
-                raise TimeoutError(f"Task {task_id} timed out after {timeout}s")
-            finally:
-                self.tasks.pop(task_id, None)
-    
-    async def cancel_task(self, task_id: str) -> bool:
-        """取消任务"""
-        task = self.tasks.get(task_id)
-        if task and not task.done():
-            task.cancel()
-            return True
-        return False
-    
-    async def cleanup(self):
-        """清理所有任务"""
-        for task in self.tasks.values():
-            if not task.done():
-                task.cancel()
-        self.tasks.clear()
-```
+## 5. 前端实施计划
 
-## 6. 任务分解
+### 5.1 诊断中心入口
 
-### 任务 1：实现 Agent 抽象接口
+把当前 AI 抽屉升级为服务诊断工作台：
 
-**文件：**
-- 创建：`services/agent_interface.py`
+1. 顶部显示当前服务、namespace、cluster、当前解析 Pod、Arthas 连接状态。
+2. 输入框只让用户描述问题，不要求选择 Arthas / K8s / MCP 分组。
+3. 首屏输出“问题理解、症状归类、初始假设、缺失上下文”。
+4. 用户确认计划后进入执行时间线。
 
-**步骤：**
-1. 定义 AgentInterface 抽象类
-2. 定义方法签名
-3. 编写接口文档
-4. 编写单元测试
+### 5.2 诊断时间线
 
-### 任务 2：实现 CodeBuddyAgent
+事件类型统一为：
 
-**文件：**
-- 创建：`services/agents/codebuddy_agent.py`
+| 事件 | 展示方式 |
+|---|---|
+| `analysis` | 问题本质、症状、意图、服务上下文 |
+| `hypothesis` | 假设卡片，显示置信度和所需证据 |
+| `plan` | 步骤列表，标注 Skill/MCP/CLI/Arthas、风险等级 |
+| `need_confirm` | 中高风险确认卡片 |
+| `tool_start` | 工具执行开始 |
+| `evidence` | 证据卡片，引用 run/step/case |
+| `report` | 诊断报告 |
+| `memory_candidate` | 候选记忆审核卡片 |
 
-**步骤：**
-1. 实现初始化方法
-2. 实现会话管理
-3. 实现消息发送
-4. 实现资源清理
-5. 编写单元测试
+### 5.3 能力面板
 
-### 任务 3：实现 FallbackAgent
+服务工作台右侧显示：
 
-**文件：**
-- 创建：`services/agents/fallback_agent.py`
+- 已挂载 Skill。
+- 可用 MCP Tool。
+- CLI Adapter 状态。
+- 服务记忆摘要。
+- 历史案例命中。
+- 当前连接健康状态。
 
-**步骤：**
-1. 实现初始化方法
-2. 实现会话管理
-3. 实现 LLM 调用
-4. 实现工具定义
-5. 编写单元测试
+---
 
-### 任务 4：实现 Agent 工厂
+## 6. 后端实施阶段
 
-**文件：**
-- 创建：`services/agent_factory.py`
+### Phase 0：契约与兼容层
 
-**步骤：**
-1. 实现 Agent 创建
-2. 实现自动降级
-3. 实现资源清理
-4. 编写单元测试
+执行计划：`docs/superpowers/plans/2026-07-09-agent-harness-phase0-contract-plan.md`
 
-### 任务 5：实现 Agent Tool Gateway
+- 定义 Agent 诊断会话 envelope。
+- 定义 SSE 事件枚举。
+- 定义 Evidence 结构。
+- 为 `/api/agent/send_message` 增加兼容适配层。
 
-**文件：**
-- 创建：`services/agent_tool_gateway.py`
+### Phase 1：服务上下文与工作台
 
-**步骤：**
-1. 实现工具注册
-2. 实现权限控制
-3. 实现工具执行
-4. 实现审计日志
-5. 编写单元测试
+- 实现 `ServiceWorkspaceService`，读取/写入 `WORKSPACE.yaml`。
+- 实现 `ServiceProfileResolver`，从连接、Pod labels、workload 推断 `service_name`。
+- 实现 `ContextAssembler`，加载服务画像、记忆、Playbook、案例、能力状态。
 
-### 任务 6：实现会话管理
+### Phase 2：本体分析与计划
 
-**文件：**
-- 创建：`services/session_manager.py`
+- 实现 `ProblemAnalyzer`。
+- 实现 `OntologyClassifier`。
+- 实现 `DiagnosisPlanner`。
+- 输出 `analysis`、`hypothesis`、`plan` SSE 事件。
 
-**步骤：**
-1. 实现会话创建
-2. 实现会话查询
-3. 实现会话持久化
-4. 实现会话清理
-5. 编写单元测试
+### Phase 3：能力注册与安全执行
 
-### 任务 7：实现资源控制
+- 实现 `CapabilityRegistry`，统一 Skill、MCP、CLI、Arthas 能力视图。
+- 扩展 Skill 元数据：`symptom_types`、`risk_level`、`evidence_schema`、`memory_policy`。
+- 扩展 Tool Gateway，所有工具结果统一返回 Evidence。
+- 实现 `SafetyGate`，中高风险动作必须确认。
 
-**文件：**
-- 创建：`services/async_task_manager.py`
+### Phase 4：报告与记忆闭环
 
-**步骤：**
-1. 实现并发限制
-2. 实现超时控制
-3. 实现任务取消
-4. 编写单元测试
+- 实现 `ReportWriter`。
+- 实现 `MemoryCandidateExtractor`。
+- 写入 `CANDIDATES.md`，提供确认/拒绝 API。
+- 将证据索引写入 `data/memory/.../evidence/{run_id}.json`。
 
-### 任务 8：实现 Agent API
+### Phase 5：前端工作台
 
-**文件：**
-- 创建：`api/agent.py`
-- 修改：`server.py`
+- 将 `agent-chat.js` 升级为诊断时间线组件。
+- 新增服务工作台状态栏和能力面板。
+- 增加风险确认、证据查看、报告查看、记忆审核交互。
 
-**步骤：**
-1. 实现开始会话 API
-2. 实现发送消息 API
-3. 实现获取响应 API
-4. 实现结束会话 API
-5. 编写单元测试
+---
 
-## 7. 验收标准
+## 7. 测试计划
 
-- [ ] Agent 抽象接口实现完成
-- [ ] CodeBuddyAgent 实现完成
-- [ ] FallbackAgent 实现完成
-- [ ] Agent 工厂实现完成
-- [ ] Agent Tool Gateway 实现完成
-- [ ] 会话管理实现完成
-- [ ] 资源控制实现完成
-- [ ] Agent API 实现完成
-- [ ] 单元测试覆盖率 > 80%
-- [ ] 集成测试通过
+| 测试 | 验证点 |
+|---|---|
+| 单元测试：ProblemAnalyzer | 能从用户问题中抽取服务、症状、意图 |
+| 单元测试：ContextAssembler | 能加载服务画像、记忆、Playbook、能力状态 |
+| 单元测试：DiagnosisPlanner | 未分析前不产生工具执行动作；中高风险步骤标注确认 |
+| 单元测试：SafetyGate | 权限不足、参数非法、高风险未确认时拒绝执行 |
+| 单元测试：EvidenceRecorder | 工具结果能关联 run、step、hypothesis、action |
+| API 测试：Agent Session | analyze → plan → execute → report 链路完整 |
+| 前端测试：诊断时间线 | 能渲染 analysis、plan、evidence、report、memory_candidate |
+| 回归测试：旧入口 | `/api/agent/send_message` 仍可使用，并返回兼容流事件 |
 
-## 8. 风险与缓解措施
+---
 
-| 风险 | 影响 | 缓解措施 |
-|------|------|---------|
-| Agent SDK 不稳定 | 高 | 自动降级到 FallbackAgent |
-| 会话状态丢失 | 中 | 持久化到数据库 |
-| 并发资源耗尽 | 中 | 信号量限制 |
-| LLM 调用超时 | 中 | 超时控制 + 重试 |
+## 8. 验收标准
 
-## 9. 后续演进
+- [ ] 用户只描述问题，系统先输出问题理解、症状、本体对象和诊断假设。
+- [ ] Agent 在生成诊断计划前不直接执行中高风险工具。
+- [ ] Skill、MCP、CLI、Arthas 能力都通过服务工作台挂载和 Tool Gateway 执行。
+- [ ] 诊断会话以 `service_name + cluster_name + namespace` 作为长期上下文主键。
+- [ ] Pod 重启后，服务级 MCP/连接能重新解析当前 Ready Pod。
+- [ ] 每个工具执行结果都形成 Evidence，并能追溯到 hypothesis/action/step。
+- [ ] 报告必须引用证据，包含根因、置信度、建议和下一步动作。
+- [ ] 记忆只能先进入 `CANDIDATES.md`，用户确认后才能合并到 `MEMORY.md`。
+- [ ] 前端不再要求用户手动选择 Arthas / K8s / MCP 分组。
+- [ ] 旧 AI 助手入口仍兼容，不阻断现有使用。
 
-### P1 阶段
+---
 
-- 实现 Agent 自主诊断
-- 实现多 Agent 协作
-- 实现 Agent 学习
+## 9. 不做事项
 
-### P2 阶段
-
-- 实现分布式 Agent
-- 实现 Agent 市场
-- 实现 Agent 编排
+- P0 不做泛 Agent 市场。
+- P0 不允许任意 CLI/shell 执行。
+- P0 不新增复杂记忆表 `service_memory_items`。
+- P0 不让 Agent 自动覆盖稳定记忆、Prompt 或服务画像。
+- P0 不把专家团暴露成多个聊天入口；专家角色只作为 Harness 内部编排策略。

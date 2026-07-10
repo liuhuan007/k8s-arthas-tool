@@ -112,6 +112,16 @@ def test_init_capabilities_table():
         assert 'ai' in category_names
 
 
+def test_init_capabilities_table_creates_permission_tables():
+    """普通用户能力过滤依赖的权限表应随诊断能力初始化创建"""
+    with db.connection() as conn:
+        init_capabilities_table(conn)
+
+        conn.execute("SELECT 1 FROM capability_user_groups LIMIT 1")
+        conn.execute("SELECT 1 FROM user_group_members LIMIT 1")
+
+
+
 def test_capability_api_list():
     """API 列表接口测试"""
     # 确保数据已初始化

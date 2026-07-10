@@ -14,6 +14,7 @@ from .contracts import (
     Symptom,
     event_to_sse_payload,
 )
+from .diagnostic_reporter import DeterministicDiagnosisReporter
 from .problem_analyzer import ProblemAnalyzer
 from .session_store import AgentSessionStore, get_agent_session_store
 
@@ -24,6 +25,7 @@ __all__ = [
     "DiagnosisPlan",
     "DiagnosisReport",
     "DiagnosisStep",
+    "DeterministicDiagnosisReporter",
     "Evidence",
     "Hypothesis",
     "MemoryCandidate",

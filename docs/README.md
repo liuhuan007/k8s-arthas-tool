@@ -1,123 +1,71 @@
-# docs/ 目录结构
+# docs/ 目录维护说明
 
-按 superpowers 技能开发流程组织：**specs → plans → review → references**
-
----
-
-## 目录概览
-
-| 目录 | 用途 | 文件数 |
-|------|------|--------|
-| `specs/` | 设计文档（架构 source of truth） | 15 |
-| `plans/` | 实施计划（分阶段开发计划、里程碑） | 15 |
-| `review/` | 历史评审（不作为 source of truth） | 5 |
-| `references/` | 参考资料（Phase 设计、迁移规范、速查） | 10 |
+本文档说明当前设计文档的权威关系。仓库中仍保留部分历史设计、评审和 demo，用于追溯；新实现应优先读取“当前权威文档”。
 
 ---
 
-## specs/ — 设计文档（Source of Truth）
+## 1. 当前系统定位
 
-| 文件 | 说明 | 状态 |
-|------|------|------|
-| `01-system-overview.md` | 系统总览与背景目标 | P0 |
-| `02-connection-center.md` | 连接中心设计 | P0 |
-| `03-diagnosis-center.md` | 诊断中心与 Skill 概念 | P0 |
-| `04-task-center.md` | 任务中心与执行日志 | P0 |
-| `05-toolbox.md` | 工具箱设计 | P1 |
-| `06-data-model.md` | 数据模型设计（唯一权威） | P0 |
-| `07-api-design.md` | API 边界设计（含错误码体系） | P0 |
-| `08-frontend-design.md` | 前端交互设计 | P0 |
-| `08b-frontend-design-detail.md` | 前端界面详细设计 | P0 |
-| `09-security-audit.md` | 安全与审计 | P0 |
-| `11-agent-integration-architecture.md` | Agent 集成架构 | P0 |
-| `12-skill-registry-workflow-engine-gateway.md` | Skill Registry/Workflow Engine/Gateway | P0 |
-| `13-maintainability-design.md` | 可维护性设计（编码规范、运维支持） | P0 |
-| `14-performance-design.md` | 性能设计（SLA、优化策略） | P0 |
-| `16b-tunnel-portforward-conflict-resolution.md` | Tunnel vs Port-Forward 冲突分析（未采纳） | 对比 |
+系统定位为：
+
+> 面向 Java 服务的 Kubernetes 在线 JVM 诊断平台，通过 Arthas 能力、诊断 Skill、MCP 工具边界和专家 Agent，完成从问题描述到诊断报告的闭环。
+
+这意味着文档整理的核心原则是：**Agent、Skill、MCP、记忆、配置包和前端工作台都服务于 Arthas/JVM 诊断，不扩散成泛智能体平台。**
 
 ---
 
-## plans/ — 实施计划
+## 2. 当前权威文档
 
-| 文件 | 说明 |
-|------|------|
-| `00-implementation-master-plan.md` | 总体实施计划 |
-| `01-connection-center-plan.md` | 连接中心实施计划 |
-| `02-diagnosis-center-plan.md` | 诊断中心实施计划 |
-| `03-task-center-plan.md` | 任务中心实施计划 |
-| `04-toolbox-plan.md` | 工具箱实施计划 |
-| `05-milestones.md` | 里程碑与路线图 |
-| `06-data-model-plan.md` | 数据模型实施计划 |
-| `07-api-design-plan.md` | API 设计实施计划 |
-| `08-frontend-design-plan.md` | 前端设计实施计划 |
-| `09-security-audit-plan.md` | 安全审计实施计划 |
-| `10-implementation-plan.md` | 实施计划（详细版） |
-| `11-agent-integration-plan.md` | Agent 集成实施计划 |
-| `12-skill-registry-plan.md` | Skill Registry 实施计划 |
-| `13-maintainability-plan.md` | 可维护性实施计划 |
-| `14-performance-plan.md` | 性能设计实施计划 |
+| 文档 | 权威范围 | 使用说明 |
+|---|---|---|
+| `docs/specs/01-system-overview.md` | 系统总览、目标用户、模块边界 | 作为理解全局背景的入口 |
+| `docs/specs/15-jvm-diagnosis-agent-platform.md` | JVM 诊断 Agent 平台、服务级记忆、Skill/MCP/CLI 工作台、本体驱动诊断闭环 | 当前 Agent/Skill/MCP/Memory/AI 助手方向的最高优先级文档 |
+| `docs/specs/06-data-model.md` | 数据模型、表设计、字段清理原则 | 数据库变更以此为准；记忆 P0 采用文件优先 |
+| `docs/specs/07-api-design.md` | REST API、错误码、兼容边界 | 新的服务级 Agent API 先以 15 号文档为准，后续同步回本文 |
+| `docs/specs/08-frontend-design.md` | 前端整体交互原则 | 新的 Agent 工作台交互先以 15 号文档第 9 节为准 |
+| `docs/specs/09-security-audit.md` | 权限、安全、审计和高风险操作约束 | Agent / MCP / Arthas 工具执行必须遵守 |
+| `docs/specs/13-maintainability-design.md` | 编码规范、日志、配置、可维护性 | 作为开发质量约束 |
+| `docs/specs/14-performance-design.md` | 性能目标、压测、优化策略 | 作为非功能约束 |
+| `docs/plans/11-agent-integration-plan.md` | AI 助手与 Agent Harness 实施计划 | 当前 Agent 工作台落地路线 |
 
 ---
 
-## review/ — 历史评审
+## 3. 重叠内容归属
 
-> **注意**：review/ 目录下的文档是历史评审记录，不作为 source of truth。
-
-| 文件 | 说明 | 状态 |
-|------|------|------|
-| `architecture-review.md` | 架构评审汇总 | 部分结论已 superseded |
-| `data-model-review.md` | 数据模型评审 | 参考用 |
-| `review-checklist.md` | 评审检查清单 | 参考用 |
-| `pydantic-ai-design-inspiration.md` | Pydantic AI 设计灵感 | 参考用 |
-| `review-sync-status.md` | 评审同步状态 | 参考用 |
-
----
-
-## references/ — 参考资料
-
-| 文件 | 说明 |
-|------|------|
-| `database-schema.md` | 数据库表结构设计 |
-| `database-migration-guide.md` | 数据库迁移规范（P0 新增） |
-| `arthas-commands.md` | Arthas 命令速查 |
-| `deployment-guide.md` | 部署指南 |
-| `system_design.md` | 系统设计（早期版本） |
-| `03-diagnosis-center-agent-sdk.md` | Agent SDK 调研 |
-| `15-phase2-architecture-design.md` | Phase 2 架构设计 |
-| `16-phase3-architecture-design.md` | Phase 3 架构设计 |
-| `17-phase4-frontend-design.md` | Phase 4 前端设计 |
-| `phase7-architecture.md` | Phase 7 架构设计 |
+| 主题 | 当前归属 | 被覆盖的旧口径 |
+|---|---|---|
+| AI 助手 / Agent 形态 | `15-jvm-diagnosis-agent-platform.md` | `11-agent-integration-architecture.md` 中泛 Agent SDK 入口口径 |
+| Skill / Workflow / Tool Gateway | `15-jvm-diagnosis-agent-platform.md` + `12-skill-registry-workflow-engine-gateway.md` | 泛 Skill 市场和工具箱化表述 |
+| MCP 能力 | `15-jvm-diagnosis-agent-platform.md` 第 6 节 | 仅基于 Pod / connection 的长期绑定口径 |
+| 服务记忆 | `15-jvm-diagnosis-agent-platform.md` 第 4 节 | 新增 `service_memory_items` 复杂表模型 |
+| 诊断案例 | `06-data-model.md` + `15-jvm-diagnosis-agent-platform.md` | 案例直接绑定具体服务的口径；P0 保持通用案例，服务差异进入文件记忆 |
+| 前端 AI 工作台 | `15-jvm-diagnosis-agent-platform.md` 第 9 节 | 让用户手动选择 Arthas / K8s / MCP 分组的 AI 助手口径 |
+| 表设计清理 | `06-data-model.md` | 各模块旧文档中重复、过时的字段说明 |
 
 ---
 
-## 文档依赖关系
+## 4. 归档与压缩规则
 
-```
-01-system-overview.md (总纲)
-    ├── 02-connection-center.md
-    ├── 03-diagnosis-center.md ──→ 引用 12
-    ├── 04-task-center.md
-    ├── 05-toolbox.md
-    ├── 06-data-model.md ← 所有模块引用
-    ├── 07-api-design.md ← 所有模块引用
-    ├── 08-frontend-design.md
-    ├── 09-security-audit.md
-    ├── 11-agent-integration-*.md ──→ 引用 12
-    ├── 12-skill-registry-*.md
-    ├── 13-maintainability-design.md
-    └── 14-performance-design.md
-```
+1. `docs/specs/15-jvm-diagnosis-agent-platform.md` 是当前新增理念的承载文档，不再为同一方向新增碎片化设计文档。
+2. 历史模块设计如仍有细节价值，先抽取到当前权威文档，再移入 `docs/archive/`。
+3. `docs/archive/` 只用于追溯，不作为实现依据。
+4. `docs/compose/`、`docs/review/`、旧 `docs/references/phase*`、旧模块级计划优先作为归档候选。
+5. 物理删除前必须确认内容已经进入权威文档或 `docs/archive/`，避免丢失历史信息。
+
+详细压缩记录和可删除候选见 `docs/DOCS_COMPRESSION.md`。
 
 ---
 
-## 文档维护规则
+## 5. 阅读顺序
 
-1. **specs/** 是权威设计口径，其他文档引用
-2. **plans/** 按模块编号，与 specs 一一对应
-3. **review/** 是历史评审，不作为 source of truth
-4. **references/** 放参考资料（速查、部署指南、Phase 设计等）
-5. 新增文档遵循数字前缀命名规范
-6. **数据模型**以 `06-data-model.md` 为唯一权威来源
-7. **Skill 定义格式**以 `12-skill-registry-*.md` §2.2 为准
-8. **错误码体系**定义在 `07-api-design.md` §9
-9. **数据库迁移规范**见 `references/database-migration-guide.md`
+新需求或实现前建议按以下顺序阅读：
+
+1. `docs/specs/01-system-overview.md`
+2. `docs/specs/15-jvm-diagnosis-agent-platform.md`
+3. `docs/specs/06-data-model.md`
+4. `docs/specs/07-api-design.md`
+5. `docs/specs/09-security-audit.md`
+6. `docs/plans/11-agent-integration-plan.md`
+7. 需要前端时再读 `docs/specs/08-frontend-design.md`
+
+如果文档之间冲突，以编号更新、定位更聚焦的权威文档为准；当前 Agent/Skill/MCP/Memory 相关冲突均以 15 号文档为准。
