@@ -10,7 +10,9 @@ M1 范围：
 from __future__ import annotations
 
 import base64
+import csv
 import hashlib
+import io
 import json
 import logging
 import os
@@ -19,6 +21,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import tarfile
 import threading
 import time
 import urllib.error
@@ -536,9 +539,10 @@ _REFERENCE_TOOL_CATALOG = [
             },
             {
                 'system': 'linux-arm64',
-                'source_url': 'https://github.com/jattach/jattach/releases/download/v2.2/jattach-aarch64',
+                'source_url': 'https://github.com/jattach/jattach/releases/download/v2.2/jattach-linux-arm64.tgz',
                 'file_name': 'jattach-linux-arm64',
                 'install_path': '/tmp/arthas/jattach',
+                'archive_member': 'jattach',
             },
         ],
         'usage_markdown': '1. 分发到 /tmp/arthas/jattach 并 chmod +x。\n2. 执行 /tmp/arthas/jattach <pid> properties 或 load instrument false <agent>。\n3. 与 Arthas/async-profiler 组合用于 attach 场景兜底。',
@@ -648,6 +652,7 @@ def _normalize_tool_artifacts(entry: Dict[str, Any], supported_systems: Optional
             'source_url': (artifact.get('source_url') or '').strip(),
             'file_name': file_name,
             'install_path': (artifact.get('install_path') or entry.get('install_path') or '').strip(),
+            'archive_member': (artifact.get('archive_member') or '').strip(),
         })
     return result
 
@@ -680,6 +685,120 @@ def _catalog_entry_to_package(entry: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
+def _first_value(data: Dict[str, Any], *keys: str) -> Any:
+    for key in keys:
+        if key in data and data.get(key) not in (None, ''):
+            return data.get(key)
+    return ''
+
+
+def _normalize_catalog_import_entry(entry: Dict[str, Any]) -> Dict[str, Any]:
+    """兼容飞书表格导出字段和后端参考目录字段。"""
+    if not isinstance(entry, dict):
+        raise ValueError('工具目录条目必须是对象')
+    artifacts = _first_value(entry, 'artifacts', 'Artifacts', '文件清单', '多系统文件')
+    if isinstance(artifacts, str):
+        artifacts = _json_loads(artifacts, [])
+    normalized_artifacts = []
+    if isinstance(artifacts, list):
+        for artifact in artifacts:
+            if not isinstance(artifact, dict):
+                continue
+            normalized_artifacts.append({
+                'system': _first_value(artifact, 'system', '系统', '支持系统', 'arch', '架构') or 'universal',
+                'source_url': _first_value(artifact, 'source_url', 'url', 'URL', '下载地址', 'download_url'),
+                'file_name': _first_value(artifact, 'file_name', '文件名', 'name', 'filename'),
+                'install_path': _first_value(artifact, 'install_path', '安装路径', 'path'),
+                'archive_member': _first_value(artifact, 'archive_member', '归档文件名', '解压文件'),
+            })
+    return {
+        'name': _first_value(entry, 'name', '工具名称', '名称', 'tool_name'),
+        'description': _first_value(entry, 'description', '工具说明', '说明', 'desc'),
+        'tool_type': _first_value(entry, 'tool_type', '工具类型', '类型', 'type') or 'generic',
+        'version': _first_value(entry, 'version', '版本'),
+        'source_url': _first_value(entry, 'source_url', 'url', 'URL', '下载地址', 'download_url'),
+        'file_name': _first_value(entry, 'file_name', '文件名', 'filename'),
+        'install_path': _first_value(entry, 'install_path', '安装路径', 'path'),
+        'supported_systems': _first_value(entry, 'supported_systems', '支持系统', '支持环境', 'systems'),
+        'artifacts': normalized_artifacts,
+        'usage_markdown': _first_value(entry, 'usage_markdown', '使用方法', '使用说明', 'runbook'),
+        'launch_command': _first_value(entry, 'launch_command', '启动命令', '执行命令', 'command'),
+    }
+
+
+def _parse_catalog_import_payload(data: Any) -> tuple[list, bool]:
+    """解析参考工具导入 payload，支持 JSON 数组、{tools}、{csv}/{content}。"""
+    if isinstance(data, list):
+        return data, True
+    if not isinstance(data, dict):
+        raise ValueError('导入内容必须是 JSON 对象或数组')
+    download = data.get('download', True) is not False
+    raw_entries = data.get('tools') or data.get('entries') or data.get('rows')
+    if raw_entries is None:
+        csv_text = data.get('csv') or data.get('content') or ''
+        if isinstance(csv_text, str) and csv_text.strip():
+            raw_entries = _parse_catalog_csv(csv_text)
+        else:
+            raw_entries = []
+    if isinstance(raw_entries, dict):
+        raw_entries = [raw_entries]
+    if not isinstance(raw_entries, list) or not raw_entries:
+        raise ValueError('请提供 tools/entries/rows 工具目录数组或 csv/content 文本')
+    return raw_entries, download
+
+
+def _parse_catalog_csv(text: str) -> list:
+    """解析飞书/表格导出的 CSV 为工具目录条目。"""
+    reader = csv.DictReader(io.StringIO(text.strip('\ufeff\r\n ')))
+    rows = []
+    for row in reader:
+        cleaned = {
+            str(key or '').strip(): (value or '').strip()
+            for key, value in row.items()
+            if str(key or '').strip()
+        }
+        if any(cleaned.values()):
+            rows.append(cleaned)
+    return rows
+
+
+def _upsert_tool_package_from_catalog(package: Dict[str, Any]) -> Dict[str, Any]:
+    existing = db.fetch_one('SELECT * FROM tool_packages WHERE name = ?', (package['name'],))
+    payload = {
+        'description': package.get('description', ''),
+        'source_type': package.get('source_type', _TOOL_CATALOG_SOURCE),
+        'source_url': package.get('source_url', ''),
+        'version': package.get('version', ''),
+        'tool_type': package.get('tool_type', 'generic'),
+        'file_path': package.get('file_path', ''),
+        'file_name': package.get('file_name', ''),
+        'file_size': int(package.get('file_size') or 0),
+        'sha256': package.get('sha256', ''),
+        'install_path': package.get('install_path', ''),
+        'supported_systems_json': package.get('supported_systems_json', '[]'),
+        'artifacts_json': package.get('artifacts_json', '[]'),
+        'usage_markdown': package.get('usage_markdown', ''),
+        'launch_command': package.get('launch_command', ''),
+        'source_manifest_json': package.get('source_manifest_json', '{}'),
+        'downloaded_at': package.get('downloaded_at', ''),
+        'last_verified_at': package.get('last_verified_at', ''),
+        'status': package.get('status', 'inactive'),
+        'updated_at': _now_text(),
+    }
+    if existing:
+        db.update('tool_packages', payload, 'id = ?', (existing['id'],))
+        package_id = existing['id']
+    else:
+        package_id = db.insert('tool_packages', {
+            'name': package['name'],
+            **payload,
+            'is_builtin': 0,
+            'created_by': current_user.id,
+        })
+    row = db.fetch_one('SELECT * FROM tool_packages WHERE id = ?', (package_id,))
+    return _row_to_tool_package(row)
+
+
 def _download_catalog_tool(entry: Dict[str, Any]) -> Dict[str, Any]:
     package = _catalog_entry_to_package(entry)
     if not package['name']:
@@ -702,14 +821,25 @@ def _download_catalog_tool(entry: Dict[str, Any]) -> Dict[str, Any]:
             artifact.get('install_path') or package['install_path'] or _DEFAULT_ARTHAS_INSTALL_PATH
         )
         system = artifact.get('system') or 'universal'
-        target_dir = _TOOL_PACKAGE_ROOT / 'catalog' / _normalize_tool_type(package['tool_type']) / package['name'] / system
-        target_dir.mkdir(parents=True, exist_ok=True)
-        target_path = target_dir / (artifact.get('file_name') or package['file_name'])
+        target_path = _catalog_artifact_path(package, artifact)
+        target_path.parent.mkdir(parents=True, exist_ok=True)
+        archive_member = (artifact.get('archive_member') or '').strip()
+        download_path = target_path.with_name(target_path.name + '.download') if archive_member else target_path
         try:
-            with urllib.request.urlopen(source_url, timeout=60) as response:
-                with target_path.open('wb') as f:
-                    shutil.copyfileobj(response, f)
-        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            if target_path.exists() and target_path.stat().st_size > 0:
+                cache_hit = True
+            else:
+                cache_hit = False
+                with urllib.request.urlopen(source_url, timeout=60) as response:
+                    with download_path.open('wb') as f:
+                        shutil.copyfileobj(response, f)
+                if archive_member:
+                    _extract_archive_member(download_path, archive_member, target_path)
+                    download_path.unlink(missing_ok=True)
+        except (urllib.error.URLError, TimeoutError, OSError, ValueError, tarfile.TarError) as exc:
+            if archive_member:
+                download_path.unlink(missing_ok=True)
+                target_path.unlink(missing_ok=True)
             errors.append(f"{system}: {exc}")
             continue
         item = {
@@ -720,6 +850,7 @@ def _download_catalog_tool(entry: Dict[str, Any]) -> Dict[str, Any]:
             'file_size': target_path.stat().st_size,
             'sha256': _sha256_file(target_path),
             'downloaded_at': _now_text(),
+            'cache_hit': cache_hit,
         }
         downloaded.append(item)
 
@@ -744,6 +875,36 @@ def _download_catalog_tool(entry: Dict[str, Any]) -> Dict[str, Any]:
         manifest['download_errors'] = errors
         package['source_manifest_json'] = _json_dumps(manifest)
     return package
+
+
+def _catalog_artifact_path(package: Dict[str, Any], artifact: Dict[str, Any]) -> Path:
+    """返回参考目录 artifact 在本机缓存中的稳定路径。"""
+    system = artifact.get('system') or 'universal'
+    target_dir = _TOOL_PACKAGE_ROOT / 'catalog' / _normalize_tool_type(package['tool_type']) / package['name'] / system
+    return target_dir / (artifact.get('file_name') or package['file_name'])
+
+
+def _extract_archive_member(archive_path: Path, member_name: str, target_path: Path) -> None:
+    """从参考工具归档中抽取单个文件，避免把 tgz/zip 直接分发到 Pod。"""
+    if not tarfile.is_tarfile(archive_path):
+        raise ValueError(f'不支持的归档格式: {archive_path.name}')
+    wanted = member_name.strip().replace('\\', '/').lstrip('/')
+    with tarfile.open(archive_path, 'r:*') as archive:
+        for member in archive.getmembers():
+            member_basename = Path(member.name).name
+            member_path = member.name.replace('\\', '/').lstrip('/')
+            if member.isfile() and (member_path == wanted or member_basename == wanted):
+                extracted = archive.extractfile(member)
+                if not extracted:
+                    break
+                with target_path.open('wb') as out:
+                    shutil.copyfileobj(extracted, out)
+                try:
+                    target_path.chmod(0o755)
+                except OSError:
+                    pass
+                return
+    raise ValueError(f'归档中未找到文件: {member_name}')
 
 
 def _sha256_file(path: Path) -> str:
@@ -779,13 +940,15 @@ def _select_tool_artifact(tool_row: Dict[str, Any], artifact_system: str = '') -
     if not isinstance(artifacts, list) or not artifacts:
         return None
     requested = (artifact_system or '').strip().lower()
-    preferred_systems = [x for x in (requested, 'linux-x64', 'universal') if x]
+    preferred_systems = [requested] if requested else ['linux-x64', 'universal']
     for system in preferred_systems:
         for artifact in artifacts:
             if (artifact.get('system') or '').lower() == system and artifact.get('file_path'):
                 path = Path(artifact.get('file_path'))
                 if path.exists():
                     return artifact
+    if requested:
+        return None
     for artifact in artifacts:
         file_path = artifact.get('file_path')
         if file_path and Path(file_path).exists():
@@ -797,6 +960,8 @@ def _resolve_distribution_file_path(tool_row: Dict[str, Any], artifact_system: s
     artifact = _select_tool_artifact(tool_row, artifact_system)
     if artifact and artifact.get('file_path'):
         return Path(artifact['file_path'])
+    if artifact_system and _json_loads(tool_row.get('artifacts_json'), []):
+        return None
     return _resolve_tool_file_path(tool_row)
 
 
@@ -1627,45 +1792,51 @@ def sync_tool_package_catalog():
     for entry in entries:
         try:
             package = _download_catalog_tool(entry)
-            existing = db.fetch_one('SELECT * FROM tool_packages WHERE name = ?', (package['name'],))
-            payload = {
-                'description': package['description'],
-                'source_type': package['source_type'],
-                'source_url': package['source_url'],
-                'version': package['version'],
-                'tool_type': package['tool_type'],
-                'file_path': package['file_path'],
-                'file_name': package['file_name'],
-                'file_size': package['file_size'],
-                'sha256': package['sha256'],
-                'install_path': package['install_path'],
-                'supported_systems_json': package['supported_systems_json'],
-                'artifacts_json': package['artifacts_json'],
-                'usage_markdown': package['usage_markdown'],
-                'launch_command': package['launch_command'],
-                'source_manifest_json': package['source_manifest_json'],
-                'downloaded_at': package['downloaded_at'],
-                'last_verified_at': package['last_verified_at'],
-                'status': package['status'],
-                'updated_at': _now_text(),
-            }
-            if existing:
-                db.update('tool_packages', payload, 'id = ?', (existing['id'],))
-                package_id = existing['id']
-            else:
-                package_id = db.insert('tool_packages', {
-                    'name': package['name'],
-                    **payload,
-                    'is_builtin': 0,
-                    'created_by': current_user.id,
-                })
-            row = db.fetch_one('SELECT * FROM tool_packages WHERE id = ?', (package_id,))
-            results.append({'ok': True, 'package': _row_to_tool_package(row)})
+            results.append({'ok': True, 'package': _upsert_tool_package_from_catalog(package)})
         except Exception as exc:
             log.warning('同步工具目录失败: %s', exc)
             results.append({'ok': False, 'name': entry.get('name', ''), 'error': str(exc)})
     return jsonify({
         'ok': all(item.get('ok') for item in results),
+        'local_root': str(_TOOL_PACKAGE_ROOT / 'catalog'),
+        'results': results,
+    })
+
+
+@task_bp.route('/tool-packages/catalog/import', methods=['POST'])
+@login_required
+def import_tool_package_catalog():
+    """导入飞书表格导出的工具目录 JSON，并可立即下载/登记。"""
+    data = request.get_json(force=True)
+    try:
+        raw_entries, download = _parse_catalog_import_payload(data)
+    except ValueError as exc:
+        return _error(str(exc))
+    results = []
+    for raw in raw_entries:
+        name = ''
+        try:
+            entry = _normalize_catalog_import_entry(raw)
+            name = entry.get('name', '')
+            if not name:
+                raise ValueError('工具名称不能为空')
+            package = _download_catalog_tool(entry) if download else _catalog_entry_to_package(entry)
+            if not download:
+                package.update({
+                    'file_path': '',
+                    'file_size': 0,
+                    'sha256': '',
+                    'status': 'inactive',
+                    'downloaded_at': '',
+                    'last_verified_at': '',
+                })
+            results.append({'ok': True, 'package': _upsert_tool_package_from_catalog(package)})
+        except Exception as exc:
+            log.warning('导入工具目录失败: %s', exc)
+            results.append({'ok': False, 'name': name, 'error': str(exc)})
+    return jsonify({
+        'ok': all(item.get('ok') for item in results),
+        'download': download,
         'local_root': str(_TOOL_PACKAGE_ROOT / 'catalog'),
         'results': results,
     })

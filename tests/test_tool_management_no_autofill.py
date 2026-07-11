@@ -74,7 +74,18 @@ def test_toolbox_reference_catalog_frontend_entry_exists():
     html = read_text("static/index.html")
     js = read_text("static/js/components/toolbox.js")
     assert "toolboxSyncReferenceCatalog()" in html
+    assert "toolboxImportReferenceCatalog()" in html
     assert "toolboxSyncReferenceCatalog" in js
+    assert "toolboxImportReferenceCatalog" in js
     assert "/tasks/tool-packages/catalog/sync" in js
+    assert "/tasks/tool-packages/catalog/import" in js
+    assert "payload = { csv: trimmed, download }" in js
     assert "renderSupportedSystems" in js
     assert "renderUsageBlock" in js
+    assert "_distributionArtifacts" in js
+    assert "dist-artifact-${toolId}" in js
+    assert "distOnArtifactChange" in js
+    assert "artifact_system: artifactSystem" in js
+    assert "editBinArtifactSystem-${toolId}" in js
+    assert "safeUploadToolPackage('/tasks/tool-packages/upload'" in js
+    assert "value=\"${esc(tool.name || tool.file_name)}\"" in js

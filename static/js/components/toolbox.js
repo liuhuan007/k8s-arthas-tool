@@ -67,6 +67,27 @@
     `;
   }
 
+  function _findTool(toolId, toolType) {
+    return (_allTools[toolType] || []).find(t => String(t.id) === String(toolId)) || null;
+  }
+
+  function _distributionArtifacts(tool) {
+    const artifacts = Array.isArray(tool?.artifacts) ? tool.artifacts : [];
+    if (artifacts.length) return artifacts;
+    return (tool?.supported_systems || []).map(system => ({
+      system,
+      file_name: tool.file_name || tool.name || '',
+      install_path: tool.install_path || '',
+    }));
+  }
+
+  function _artifactLabel(artifact) {
+    const system = artifact.system || 'universal';
+    const fileName = artifact.file_name ? ` · ${artifact.file_name}` : '';
+    const status = artifact.file_path ? '' : ' · 未下载';
+    return `${system}${fileName}${status}`;
+  }
+
   function renderUsageBlock(tool) {
     const usage = tool.usage_markdown || tool.launch_command || tool.description || '';
     if (!usage) return '';
@@ -699,6 +720,7 @@
   window.openEditBinaryModal = function(toolId) {
     const tool = _allTools.binary.find(t => t.id === toolId);
     if (!tool) { toast('工具不存在', 'warn'); return; }
+    const firstSystem = (tool.supported_systems || [])[0] || '';
 
     const modal = document.createElement('div');
     modal.className = 'dist-modal-overlay';
@@ -706,14 +728,14 @@
     modal.innerHTML = `
       <div class="dist-modal" style="width:560px">
         <div class="dist-modal-header">
-          <h3>编辑工具: ${esc(tool.file_name || tool.name)}</h3>
+          <h3>编辑工具: ${esc(tool.name || tool.file_name)}</h3>
           <button class="btn-close" onclick="closeModal('editBinaryModal-${toolId}')">✕</button>
         </div>
         <div class="dist-modal-body">
           <div style="display:flex;flex-direction:column;gap:14px">
             <div>
               <label style="font-size:12px;font-weight:600;color:var(--tx2);display:block;margin-bottom:6px">工具名称 *</label>
-              <input id="editBinName-${toolId}" class="inp" value="${esc(tool.file_name || tool.name)}">
+              <input id="editBinName-${toolId}" class="inp" value="${esc(tool.name || tool.file_name)}">
             </div>
             <div style="display:flex;gap:12px">
               <div style="flex:1">
@@ -735,6 +757,10 @@
               <div style="margin-top:10px">
                 <label style="font-size:12px;font-weight:600;color:var(--tx2);display:block;margin-bottom:6px">Supported systems</label>
                 <input id="editBinSystems-${toolId}" class="inp" value="${esc((tool.supported_systems || []).join(', '))}" placeholder="linux-x64, linux-arm64, darwin-arm64">
+              </div>
+              <div style="margin-top:10px">
+                <label style="font-size:12px;font-weight:600;color:var(--tx2);display:block;margin-bottom:6px">替换文件系统版本</label>
+                <input id="editBinArtifactSystem-${toolId}" class="inp" value="${esc(firstSystem)}" placeholder="当前替换文件对应系统，如 linux-arm64">
               </div>
               <div style="margin-top:10px">
                 <label style="font-size:12px;font-weight:600;color:var(--tx2);display:block;margin-bottom:6px">Usage / runbook</label>
@@ -780,19 +806,36 @@
     const installPath = document.getElementById(`editBinPath-${toolId}`)?.value;
     const supportedSystems = (document.getElementById(`editBinSystems-${toolId}`)?.value || '')
       .split(',').map(s => s.trim()).filter(Boolean);
+    const artifactSystem = document.getElementById(`editBinArtifactSystem-${toolId}`)?.value?.trim() || '';
     const usageMarkdown = document.getElementById(`editBinUsage-${toolId}`)?.value || '';
     const launchCommand = document.getElementById(`editBinLaunch-${toolId}`)?.value || '';
+    const fileEl = document.getElementById(`editBinFile-${toolId}`);
+    const file = fileEl?.files?.[0];
 
     if (!name) { toast('请输入工具名称', 'warn'); return; }
     if (!installPath) { toast('请输入安装路径', 'warn'); return; }
 
     try {
-      await safePut(`/tasks/tool-packages/${toolId}`, {
-        name, tool_type: toolType, version, install_path: installPath,
-        supported_systems: supportedSystems,
-        usage_markdown: usageMarkdown,
-        launch_command: launchCommand,
-      });
+      if (file) {
+        const form = new FormData();
+        form.append('file', file);
+        form.append('name', name);
+        form.append('tool_type', toolType);
+        form.append('version', version || '');
+        form.append('install_path', installPath);
+        form.append('supported_systems', supportedSystems.join(','));
+        form.append('artifact_system', artifactSystem);
+        form.append('usage_markdown', usageMarkdown);
+        form.append('launch_command', launchCommand);
+        await safeUploadToolPackage('/tasks/tool-packages/upload', form, 300000);
+      } else {
+        await safePut(`/tasks/tool-packages/${toolId}`, {
+          name, tool_type: toolType, version, install_path: installPath,
+          supported_systems: supportedSystems,
+          usage_markdown: usageMarkdown,
+          launch_command: launchCommand,
+        });
+      }
       toast('保存成功', 'ok');
       closeModal(`editBinaryModal-${toolId}`);
       loadBinaryTools();
@@ -826,6 +869,77 @@
     } catch (e) {
       toast(`同步参考工具失败：${e.message}`, 'err');
     }
+  };
+
+  window.toolboxImportReferenceCatalog = function() {
+    const sample = JSON.stringify([{
+      name: 'arthas-boot',
+      tool_type: 'arthas',
+      version: '3.x',
+      supported_systems: ['linux-x64', 'linux-arm64'],
+      install_path: '/tmp/arthas/arthas-boot.jar',
+      usage_markdown: '1. 分发到 Pod。\\n2. java -jar /tmp/arthas/arthas-boot.jar',
+      launch_command: 'java -jar /tmp/arthas/arthas-boot.jar',
+      artifacts: [{
+        system: 'universal',
+        source_url: 'https://arthas.aliyun.com/arthas-boot.jar',
+        file_name: 'arthas-boot.jar',
+        install_path: '/tmp/arthas/arthas-boot.jar'
+      }]
+    }], null, 2);
+    const body = `
+      <div style="display:flex;flex-direction:column;gap:12px">
+        <div style="font-size:12px;color:var(--tx2);line-height:1.6">
+        从飞书表格导出 JSON 或 CSV 后粘贴到这里。字段支持中文别名：工具名称、工具类型、下载地址、支持系统、使用方法、启动命令。
+        </div>
+        <textarea id="tbImportCatalogJson" class="inp" rows="12" style="font-family:monospace;font-size:12px;resize:vertical" spellcheck="false">${esc(sample)}</textarea>
+        <label style="display:flex;align-items:center;gap:8px;font-size:12px;color:var(--tx2)">
+          <input id="tbImportCatalogDownload" type="checkbox" checked>
+          导入后立即下载/登记到本地工具目录
+        </label>
+      </div>
+    `;
+    const footer = `
+      <button class="btn btn-g" onclick="this.closest('.capability-modal-overlay').remove()">取消</button>
+      <button class="btn btn-p" id="tbImportCatalogBtn">导入目录</button>
+    `;
+    const modal = _openModal('导入参考工具目录', body, footer);
+    modal.querySelector('#tbImportCatalogBtn').onclick = async () => {
+      const text = modal.querySelector('#tbImportCatalogJson')?.value || '';
+      const download = !!modal.querySelector('#tbImportCatalogDownload')?.checked;
+      let payload;
+      try {
+        const trimmed = text.trim();
+        if (!trimmed) {
+          toast('请粘贴 JSON 或 CSV 内容', 'warn');
+          return;
+        }
+        if (trimmed.startsWith('[') || trimmed.startsWith('{')) {
+          const parsed = JSON.parse(trimmed);
+          const tools = Array.isArray(parsed) ? parsed : (parsed.tools || parsed.entries || parsed.rows || []);
+          if (!Array.isArray(tools) || !tools.length) {
+            toast('请提供工具目录数组', 'warn');
+            return;
+          }
+          payload = { tools, download };
+        } else {
+          payload = { csv: trimmed, download };
+        }
+      } catch (e) {
+        toast(`导入内容解析失败：${e.message}`, 'err');
+        return;
+      }
+      try {
+        const result = await safePost('/tasks/tool-packages/catalog/import', payload, 300000);
+        const okCount = (result.results || []).filter(r => r.ok).length;
+        const failCount = (result.results || []).filter(r => !r.ok).length;
+        toast(`导入完成：成功 ${okCount}，失败 ${failCount}`, failCount ? 'warn' : 'ok');
+        modal.remove();
+        loadBinaryTools();
+      } catch (e) {
+        toast(`导入失败：${e.message}`, 'err');
+      }
+    };
   };
 
   function renderBinaryToolCards(packages) {
@@ -1266,8 +1380,26 @@
     if (existing) existing.remove();
 
     // Get tool info from card
+    const tool = _findTool(toolId, toolType) || {};
+    const artifacts = _distributionArtifacts(tool);
+    const primaryArtifact = artifacts[0] || {};
     const card = document.querySelector(`.toolbox-card[data-id="${toolId}"]`);
-    const toolName = card?.querySelector('.toolbox-card-name')?.textContent || `Tool #${toolId}`;
+    const toolName = tool.name || card?.querySelector('.toolbox-card-name')?.textContent || `Tool #${toolId}`;
+    const initialInstallPath = primaryArtifact.install_path || defaultPath || tool.install_path || '/tmp/arthas/arthas-boot.jar';
+    const artifactSelector = artifacts.length ? `
+            <div class="dist-form-row" style="display:flex;align-items:flex-start;gap:10px">
+              <label style="font-size:12px;color:var(--tx2);min-width:70px;font-weight:600;padding-top:8px">系统版本</label>
+              <div style="flex:1;display:flex;flex-direction:column;gap:5px">
+                <select id="dist-artifact-${toolId}" class="inp" onchange="distOnArtifactChange(${toolId})">
+                  ${artifacts.map((a, index) => `
+                    <option value="${esc(a.system || '')}" data-install-path="${esc(a.install_path || '')}" data-file-name="${esc(a.file_name || '')}" ${index === 0 ? 'selected' : ''}>
+                      ${esc(_artifactLabel(a))}
+                    </option>
+                  `).join('')}
+                </select>
+                <div style="font-size:11px;color:var(--tx3)">按目标 Pod 架构选择对应工具包，避免 x64/arm64 混发。</div>
+              </div>
+            </div>` : '';
 
     // Load clusters
     const clusters = await _loadDistClusters();
@@ -1292,6 +1424,7 @@
           </div>
           <div class="dist-divider">或手动选择目标</div>
           <div class="dist-form" style="display:flex;flex-direction:column;gap:12px">
+            ${artifactSelector}
             <div class="dist-form-row" style="display:flex;align-items:center;gap:10px">
               <label style="font-size:12px;color:var(--tx2);min-width:70px;font-weight:600">集群</label>
               <select id="dist-cluster-${toolId}" class="inp" onchange="distOnClusterChange(${toolId})">
@@ -1322,7 +1455,7 @@
             </div>
             <div class="dist-form-row" style="display:flex;align-items:center;gap:10px">
               <label style="font-size:12px;color:var(--tx2);min-width:70px;font-weight:600">安装路径</label>
-              <input id="dist-path-${toolId}" class="inp" value="${esc(defaultPath || '/tmp/arthas/arthas-boot.jar')}">
+              <input id="dist-path-${toolId}" class="inp" value="${esc(initialInstallPath)}">
             </div>
           </div>
         </div>
@@ -1350,6 +1483,13 @@
         }
       };
     });
+  };
+
+  window.distOnArtifactChange = function(toolId) {
+    const artifactSelect = document.getElementById(`dist-artifact-${toolId}`);
+    const pathInput = document.getElementById(`dist-path-${toolId}`);
+    const installPath = artifactSelect?.selectedOptions?.[0]?.dataset?.installPath || '';
+    if (pathInput && installPath) pathInput.value = installPath;
   };
 
   window.distOnClusterChange = async function(toolId) {
@@ -1431,7 +1571,9 @@
     const nsEl = document.getElementById(`dist-ns-${toolId}`);
     const podEl = document.getElementById(`dist-pod-${toolId}`);
     const ctrEl = document.getElementById(`dist-ctr-${toolId}`);
+    const artifactEl = document.getElementById(`dist-artifact-${toolId}`);
 
+    if (artifactEl && target.artifact_system) artifactEl.value = target.artifact_system;
     if (clusterEl) {
       clusterEl.value = target.cluster;
       distOnClusterChange(toolId).then(() => {
@@ -1458,11 +1600,12 @@
     const pod = document.getElementById(`dist-pod-${toolId}`)?.value || '';
     const ctr = document.getElementById(`dist-ctr-${toolId}`)?.value || '';
     const path = document.getElementById(`dist-path-${toolId}`)?.value || '/tmp/arthas/arthas-boot.jar';
+    const artifactSystem = document.getElementById(`dist-artifact-${toolId}`)?.value || '';
 
     if (!cluster) { toast('请选择集群', 'warn'); return; }
     if (!pod) { toast('请选择 Pod', 'warn'); return; }
 
-    const payload = { tool_id: toolId, cluster, namespace: ns, pod, container: ctr, install_path: path };
+    const payload = { tool_id: toolId, cluster, namespace: ns, pod, container: ctr, install_path: path, artifact_system: artifactSystem };
 
     // Show progress modal
     const progressModal = document.createElement('div');
@@ -1497,7 +1640,7 @@
       await safePost('/tasks/distribute', payload);
       const duration = ((Date.now() - startTime) / 1000).toFixed(1);
 
-      _saveRecentTarget({ cluster, namespace: ns, pod, container: ctr });
+      _saveRecentTarget({ cluster, namespace: ns, pod, container: ctr, artifact_system: artifactSystem });
 
       // Update progress
       const progressBar = document.getElementById('distProgressBar');
