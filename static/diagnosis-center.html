@@ -276,8 +276,8 @@
                 <button class="dc-filter-btn active" onclick="dcFilterCategory(this, '')">全部</button>
                 <button class="dc-filter-btn" onclick="dcFilterCategory(this, 'quick')">⚡ 快速</button>
                 <button class="dc-filter-btn" onclick="dcFilterCategory(this, 'tool')">🔍 工具</button>
-                <input type="text" class="dc-search-input" id="dcSearchInput-quick"
-                    placeholder="搜索诊断能力..." oninput="dcOnSearch(this.value)">
+                <input type="search" class="dc-search-input" id="dcSearchInput-quick" name=""
+                    placeholder="搜索诊断能力..." oninput="dcOnSearch(this.value)" inputmode="search" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" data-lpignore="true" data-1p-ignore="true" data-bwignore="true" data-form-type="other">
             </div>
             <div class="dc-result-container" id="dcResultContainer-quick"></div>
             <div id="dcCapabilityGrid-quick"></div>
@@ -285,8 +285,8 @@
             <!-- 场景方案 -->
             <div class="dc-panel" id="dc-panel-scenario">
             <div class="dc-filter-bar">
-                <input type="text" class="dc-search-input" id="dcSearchInput-scenario"
-                    placeholder="搜索场景方案..." oninput="dcOnSearch(this.value)">
+                <input type="search" class="dc-search-input" id="dcSearchInput-scenario" name=""
+                    placeholder="搜索场景方案..." oninput="dcOnSearch(this.value)" inputmode="search" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" data-lpignore="true" data-1p-ignore="true" data-bwignore="true" data-form-type="other">
             </div>
             <div class="dc-result-container" id="dcResultContainer-scenario"></div>
             <div id="dcCapabilityGrid-scenario"></div>
@@ -294,8 +294,8 @@
             <!-- AI 诊断 -->
             <div class="dc-panel" id="dc-panel-ai">
             <div class="dc-filter-bar">
-                <input type="text" class="dc-search-input" id="dcSearchInput-ai"
-                    placeholder="搜索 AI 诊断..." oninput="dcOnSearch(this.value)">
+                <input type="search" class="dc-search-input" id="dcSearchInput-ai" name=""
+                    placeholder="搜索 AI 诊断..." oninput="dcOnSearch(this.value)" inputmode="search" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" data-lpignore="true" data-1p-ignore="true" data-bwignore="true" data-form-type="other">
             </div>
             <div class="dc-result-container" id="dcResultContainer-ai"></div>
             <div id="dcCapabilityGrid-ai"></div>

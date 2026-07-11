@@ -22,6 +22,7 @@
   // ── 公开入口 ──────────────────────────────────────────────────────────
   window.dcInit = async function () {
     dcShowLoading('加载诊断能力...');
+    _hardenDiagnosisSearchInputs();
     try {
       await _loadCapabilities();
       _renderCurrentSectionCards();
@@ -67,6 +68,28 @@
     _searchText = (text || '').toLowerCase().trim();
     _renderCurrentSectionCards();
   }, 250);
+
+  function _hardenDiagnosisSearchInputs() {
+    document.querySelectorAll('.dc-search-input').forEach(function (input) {
+      if (window.ConnectionPool && typeof ConnectionPool.hardenSearchInput === 'function') {
+        ConnectionPool.hardenSearchInput(input);
+      }
+      input.setAttribute('type', 'search');
+      input.setAttribute('name', '');
+      input.setAttribute('inputmode', 'search');
+      input.setAttribute('autocomplete', 'off');
+      input.setAttribute('autocorrect', 'off');
+      input.setAttribute('autocapitalize', 'off');
+      input.setAttribute('spellcheck', 'false');
+      input.setAttribute('data-lpignore', 'true');
+      input.setAttribute('data-1p-ignore', 'true');
+      input.setAttribute('data-bwignore', 'true');
+      input.setAttribute('data-form-type', 'other');
+      if (/^(admin|administrator)$/i.test((input.value || '').trim()) || (input.value || '').indexOf('@') >= 0) {
+        input.value = '';
+      }
+    });
+  }
 
   // ── 返回主站 ──────────────────────────────────────────────────────────
   window.dcBackToMain = function () {

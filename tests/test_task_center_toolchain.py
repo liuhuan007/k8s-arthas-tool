@@ -24,6 +24,17 @@ def test_tool_package_upload_and_distribute_routes_exist():
     assert "@task_bp.route('/tool-packages/<int:package_id>/verify'" in TASK_CENTER
 
 
+def test_tool_package_catalog_sync_routes_and_metadata_exist():
+    assert "@task_bp.route('/tool-packages/catalog'" in TASK_CENTER
+    assert "@task_bp.route('/tool-packages/catalog/sync'" in TASK_CENTER
+    assert '_REFERENCE_TOOL_CATALOG' in TASK_CENTER
+    assert 'supported_systems_json' in TASK_CENTER
+    assert 'usage_markdown' in TASK_CENTER
+    assert 'launch_command' in TASK_CENTER
+    assert 'downloaded_at' in TASK_CENTER
+    assert "data/tool_packages" in TASK_CENTER
+
+
 def test_validate_tool_install_path_rejects_unsafe_paths():
     invalid_paths = ['../arthas.jar', 'tmp/arthas.jar', '/etc/passwd', '/bin/arthas.jar', '/usr/bin/arthas.jar', '/tmp/a\nb.jar']
     for path in invalid_paths:

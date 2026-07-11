@@ -38,11 +38,47 @@
     const filtered = _allTools.binary.filter(t =>
       !query || t.name?.toLowerCase().includes(query) ||
       t.file_name?.toLowerCase().includes(query) ||
-      t.tool_type?.toLowerCase().includes(query)
+      t.tool_type?.toLowerCase().includes(query) ||
+      t.description?.toLowerCase().includes(query) ||
+      t.usage_markdown?.toLowerCase().includes(query) ||
+      (t.supported_systems || []).join(' ').toLowerCase().includes(query)
     );
     renderBinaryToolCards(filtered);
     document.getElementById('countBinary').textContent = _allTools.binary.length;
   };
+
+  function renderSupportedSystems(tool) {
+    const systems = tool.supported_systems || [];
+    if (!systems.length) return '<span class="badge badge-low">system: auto</span>';
+    return systems.slice(0, 5).map(s => `<span class="badge badge-low">${esc(s)}</span>`).join('');
+  }
+
+  function renderArtifactSummary(tool) {
+    const artifacts = tool.artifacts || [];
+    if (!artifacts.length) return '';
+    return `
+      <div class="toolbox-artifacts">
+        ${artifacts.map(a => `
+          <span class="toolbox-artifact-chip" title="${esc(a.file_path || a.source_url || '')}">
+            ${esc(a.system || 'universal')} · ${esc(a.file_name || '-')}
+          </span>
+        `).join('')}
+      </div>
+    `;
+  }
+
+  function renderUsageBlock(tool) {
+    const usage = tool.usage_markdown || tool.launch_command || tool.description || '';
+    if (!usage) return '';
+    const firstLine = usage.split('\n').find(Boolean) || usage;
+    return `
+      <div class="toolbox-card-usage">
+        <div class="toolbox-card-usage-title">Usage</div>
+        <div class="toolbox-card-usage-text">${esc(firstLine)}</div>
+        ${tool.launch_command ? `<code>${esc(tool.launch_command)}</code>` : ''}
+      </div>
+    `;
+  }
 
   window.filterScriptTools = function(query) {
     query = query.toLowerCase();
@@ -696,6 +732,18 @@
             <div>
               <label style="font-size:12px;font-weight:600;color:var(--tx2);display:block;margin-bottom:6px">安装路径 *</label>
               <input id="editBinPath-${toolId}" class="inp" value="${esc(tool.install_path || '')}">
+              <div style="margin-top:10px">
+                <label style="font-size:12px;font-weight:600;color:var(--tx2);display:block;margin-bottom:6px">Supported systems</label>
+                <input id="editBinSystems-${toolId}" class="inp" value="${esc((tool.supported_systems || []).join(', '))}" placeholder="linux-x64, linux-arm64, darwin-arm64">
+              </div>
+              <div style="margin-top:10px">
+                <label style="font-size:12px;font-weight:600;color:var(--tx2);display:block;margin-bottom:6px">Usage / runbook</label>
+                <textarea id="editBinUsage-${toolId}" class="inp" rows="4" style="font-family:monospace;font-size:12px;resize:vertical">${esc(tool.usage_markdown || '')}</textarea>
+              </div>
+              <div style="margin-top:10px">
+                <label style="font-size:12px;font-weight:600;color:var(--tx2);display:block;margin-bottom:6px">Launch command</label>
+                <input id="editBinLaunch-${toolId}" class="inp" value="${esc(tool.launch_command || '')}" placeholder="/tmp/arthas/tool --help">
+              </div>
               <div style="font-size:11px;color:var(--tx3);margin-top:4px">分发到 Pod 时的默认安装路径</div>
             </div>
             <div>
@@ -730,13 +778,20 @@
     const toolType = document.getElementById(`editBinType-${toolId}`)?.value;
     const version = document.getElementById(`editBinVersion-${toolId}`)?.value;
     const installPath = document.getElementById(`editBinPath-${toolId}`)?.value;
+    const supportedSystems = (document.getElementById(`editBinSystems-${toolId}`)?.value || '')
+      .split(',').map(s => s.trim()).filter(Boolean);
+    const usageMarkdown = document.getElementById(`editBinUsage-${toolId}`)?.value || '';
+    const launchCommand = document.getElementById(`editBinLaunch-${toolId}`)?.value || '';
 
     if (!name) { toast('请输入工具名称', 'warn'); return; }
     if (!installPath) { toast('请输入安装路径', 'warn'); return; }
 
     try {
       await safePut(`/tasks/tool-packages/${toolId}`, {
-        name, tool_type: toolType, version, install_path: installPath
+        name, tool_type: toolType, version, install_path: installPath,
+        supported_systems: supportedSystems,
+        usage_markdown: usageMarkdown,
+        launch_command: launchCommand,
       });
       toast('保存成功', 'ok');
       closeModal(`editBinaryModal-${toolId}`);
@@ -760,6 +815,18 @@
       console.error('加载二进制工具失败:', e);
     }
   }
+
+  window.toolboxSyncReferenceCatalog = async function() {
+    try {
+      const result = await safePost('/tasks/tool-packages/catalog/sync', {}, 300000);
+      const okCount = (result.results || []).filter(r => r.ok).length;
+      const failCount = (result.results || []).filter(r => !r.ok).length;
+      toast(`参考工具同步完成：成功 ${okCount}，失败 ${failCount}`, failCount ? 'warn' : 'ok');
+      loadBinaryTools();
+    } catch (e) {
+      toast(`同步参考工具失败：${e.message}`, 'err');
+    }
+  };
 
   function renderBinaryToolCards(packages) {
     const container = document.getElementById('toolboxBinaryTools');
@@ -788,7 +855,10 @@
             <span>版本 ${esc(p.version || '-')}</span>
             <span>SHA ${sha}</span>
           </div>
+          <div class="toolbox-card-systems">${renderSupportedSystems(p)}</div>
+          ${renderArtifactSummary(p)}
           <div class="toolbox-card-path">${esc(p.install_path || '-')}</div>
+          ${renderUsageBlock(p)}
           <div class="toolbox-card-actions">
             <button class="btn btn-g btn-sm" onclick="openEditBinaryModal(${p.id})">编辑</button>
             <button class="btn btn-g btn-sm" onclick="toolboxVerify(${p.id})">
@@ -1059,6 +1129,10 @@
         <div><label class="fl">工具类型</label><select id="tbUpType" class="inp"><option value="arthas">Arthas</option><option value="async-profiler">async-profiler</option><option value="generic">通用</option></select></div>
         <div><label class="fl">版本</label><input id="tbUpVer" class="inp" placeholder="可选"></div>
         <div><label class="fl">安装路径</label><input id="tbUpPath" class="inp" value="/tmp/arthas/arthas-boot.jar"></div>
+        <div><label class="fl">Supported systems</label><input id="tbUpSystems" class="inp" placeholder="linux-x64, linux-arm64"></div>
+        <div><label class="fl">Artifact system</label><input id="tbUpArtifactSystem" class="inp" placeholder="当前文件对应系统，如 linux-x64"></div>
+        <div><label class="fl">Usage / runbook</label><textarea id="tbUpUsage" class="inp" rows="4" style="font-family:monospace;font-size:12px;resize:vertical"></textarea></div>
+        <div><label class="fl">Launch command</label><input id="tbUpLaunch" class="inp" placeholder="/tmp/arthas/tool --help"></div>
         <div><label class="fl">说明</label><input id="tbUpDesc" class="inp" placeholder="可选"></div>
         <div>
           <label class="fl">二进制文件</label>
@@ -1086,6 +1160,10 @@
       form.append('version', modal.querySelector('#tbUpVer')?.value?.trim() || '');
       form.append('install_path', modal.querySelector('#tbUpPath')?.value?.trim() || '/tmp/arthas/arthas-boot.jar');
       form.append('description', modal.querySelector('#tbUpDesc')?.value?.trim() || '');
+      form.append('supported_systems', modal.querySelector('#tbUpSystems')?.value?.trim() || '');
+      form.append('artifact_system', modal.querySelector('#tbUpArtifactSystem')?.value?.trim() || '');
+      form.append('usage_markdown', modal.querySelector('#tbUpUsage')?.value?.trim() || '');
+      form.append('launch_command', modal.querySelector('#tbUpLaunch')?.value?.trim() || '');
       try {
         await safeUploadToolPackage('/tasks/tool-packages/upload', form, 300000);
         toast('工具已上传', 'ok');

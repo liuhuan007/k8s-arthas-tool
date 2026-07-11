@@ -21,6 +21,8 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.error
+import urllib.request
 import uuid
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -353,6 +355,8 @@ _TOOL_PACKAGE_ROOT = Path('data/tool_packages')
 _TOOL_TYPES = {'arthas', 'async-profiler', 'jattach', 'generic'}
 _BUILTIN_ARTHAS_PATH = str(Path(__file__).resolve().parent.parent / 'tools' / 'arthas' / 'arthas-boot.jar')
 _DEFAULT_ARTHAS_INSTALL_PATH = '/tmp/arthas/arthas-boot.jar'
+_TOOL_CATALOG_SOURCE = 'feishu-reference'
+_DEFAULT_SUPPORTED_SYSTEMS = ['linux-x64', 'linux-arm64', 'darwin-x64', 'darwin-arm64', 'windows-x64']
 _SCHEDULER_STARTED = False
 _SCHEDULER_LOCK = threading.Lock()
 _SCHEDULER_POLL_SECONDS = 5
@@ -466,6 +470,82 @@ _USER_CASE_CAPABILITIES = [
     },
 ]
 
+_REFERENCE_TOOL_CATALOG = [
+    {
+        'name': 'arthas-boot',
+        'description': 'Alibaba Arthas Java 诊断启动器，适合在线 attach、thread、watch、trace、profiler 等场景。',
+        'tool_type': 'arthas',
+        'version': 'latest',
+        'source_url': 'https://arthas.aliyun.com/arthas-boot.jar',
+        'file_name': 'arthas-boot.jar',
+        'install_path': _DEFAULT_ARTHAS_INSTALL_PATH,
+        'supported_systems': _DEFAULT_SUPPORTED_SYSTEMS,
+        'artifacts': [
+            {
+                'system': system,
+                'source_url': 'https://arthas.aliyun.com/arthas-boot.jar',
+                'file_name': 'arthas-boot.jar',
+                'install_path': _DEFAULT_ARTHAS_INSTALL_PATH,
+            }
+            for system in _DEFAULT_SUPPORTED_SYSTEMS
+        ],
+        'usage_markdown': '1. 分发到 Pod 的 /tmp/arthas/arthas-boot.jar。\n2. 执行 java -jar /tmp/arthas/arthas-boot.jar --target-ip 127.0.0.1。\n3. 通过连接中心或快速诊断执行 thread/watch/trace/profiler。',
+        'launch_command': 'java -jar /tmp/arthas/arthas-boot.jar',
+    },
+    {
+        'name': 'async-profiler',
+        'description': '低开销 Java 采样分析工具，用于 CPU、alloc、lock 等火焰图采样。',
+        'tool_type': 'async-profiler',
+        'version': '2.10',
+        'source_url': 'https://github.com/async-profiler/async-profiler/releases/download/v2.10/async-profiler-2.10-linux-x64.tar.gz',
+        'file_name': 'async-profiler-2.10-linux-x64.tar.gz',
+        'install_path': '/tmp/arthas/async-profiler.tar.gz',
+        'supported_systems': ['linux-x64', 'linux-arm64'],
+        'artifacts': [
+            {
+                'system': 'linux-x64',
+                'source_url': 'https://github.com/async-profiler/async-profiler/releases/download/v2.10/async-profiler-2.10-linux-x64.tar.gz',
+                'file_name': 'async-profiler-2.10-linux-x64.tar.gz',
+                'install_path': '/tmp/arthas/async-profiler.tar.gz',
+            },
+            {
+                'system': 'linux-arm64',
+                'source_url': 'https://github.com/async-profiler/async-profiler/releases/download/v2.10/async-profiler-2.10-linux-arm64.tar.gz',
+                'file_name': 'async-profiler-2.10-linux-arm64.tar.gz',
+                'install_path': '/tmp/arthas/async-profiler.tar.gz',
+            },
+        ],
+        'usage_markdown': '1. 分发压缩包到 Pod 后解压到 /tmp/arthas/async-profiler。\n2. 使用 profiler.sh -d 60 -e cpu -f /tmp/cpu.html <pid>。\n3. 采样结束后从 /tmp/cpu.html 下载结果。',
+        'launch_command': '/tmp/arthas/async-profiler/profiler.sh -d 60 -e cpu -f /tmp/cpu.html <pid>',
+    },
+    {
+        'name': 'jattach',
+        'description': 'JVM attach 辅助工具，适合容器内没有完整 JDK 工具链时触发诊断命令。',
+        'tool_type': 'jattach',
+        'version': '2.2',
+        'source_url': 'https://github.com/jattach/jattach/releases/download/v2.2/jattach',
+        'file_name': 'jattach-linux-x64',
+        'install_path': '/tmp/arthas/jattach',
+        'supported_systems': ['linux-x64', 'linux-arm64'],
+        'artifacts': [
+            {
+                'system': 'linux-x64',
+                'source_url': 'https://github.com/jattach/jattach/releases/download/v2.2/jattach',
+                'file_name': 'jattach-linux-x64',
+                'install_path': '/tmp/arthas/jattach',
+            },
+            {
+                'system': 'linux-arm64',
+                'source_url': 'https://github.com/jattach/jattach/releases/download/v2.2/jattach-aarch64',
+                'file_name': 'jattach-linux-arm64',
+                'install_path': '/tmp/arthas/jattach',
+            },
+        ],
+        'usage_markdown': '1. 分发到 /tmp/arthas/jattach 并 chmod +x。\n2. 执行 /tmp/arthas/jattach <pid> properties 或 load instrument false <agent>。\n3. 与 Arthas/async-profiler 组合用于 attach 场景兜底。',
+        'launch_command': '/tmp/arthas/jattach <pid> properties',
+    },
+]
+
 
 def _now_text() -> str:
     return datetime.now().strftime('%Y-%m-%d %H:%M:%S')
@@ -505,12 +585,165 @@ def _row_to_tool_package(row: Dict[str, Any]) -> Dict[str, Any]:
     item['is_builtin'] = bool(item.get('is_builtin'))
     item['file_size'] = item.get('file_size') or 0
     item['template_count'] = item.get('template_count') or 0
+    item['supported_systems'] = _json_loads(item.get('supported_systems_json'), [])
+    item['artifacts'] = _json_loads(item.get('artifacts_json'), [])
+    item['source_manifest'] = _json_loads(item.get('source_manifest_json'), {})
+    item.pop('supported_systems_json', None)
+    item.pop('artifacts_json', None)
+    item.pop('source_manifest_json', None)
     return item
 
 
 def _normalize_tool_type(value: Any) -> str:
     tool_type = (value or 'generic').strip().lower()
     return tool_type if tool_type in _TOOL_TYPES else 'generic'
+
+
+def _normalize_supported_systems(value: Any) -> list:
+    if isinstance(value, str):
+        value = [x.strip() for x in value.split(',')]
+    if not isinstance(value, list):
+        return []
+    result = []
+    for item in value:
+        text = str(item or '').strip().lower()
+        if text and text not in result:
+            result.append(text)
+    return result
+
+
+def _infer_supported_systems(tool_type: str, file_name: str = '') -> list:
+    if tool_type == 'arthas' or file_name.endswith('.jar'):
+        return list(_DEFAULT_SUPPORTED_SYSTEMS)
+    lower_name = (file_name or '').lower()
+    if 'linux' in lower_name:
+        systems = []
+        if 'arm64' in lower_name or 'aarch64' in lower_name:
+            systems.append('linux-arm64')
+        if 'x64' in lower_name or 'amd64' in lower_name or not systems:
+            systems.append('linux-x64')
+        return systems
+    return []
+
+
+def _normalize_tool_artifacts(entry: Dict[str, Any], supported_systems: Optional[list] = None) -> list:
+    artifacts = entry.get('artifacts')
+    if not isinstance(artifacts, list) or not artifacts:
+        artifacts = [{
+            'system': (supported_systems or ['universal'])[0],
+            'source_url': entry.get('source_url') or '',
+            'file_name': entry.get('file_name') or Path(entry.get('source_url') or '').name,
+            'install_path': entry.get('install_path') or '',
+        }]
+    result = []
+    for artifact in artifacts:
+        if not isinstance(artifact, dict):
+            continue
+        system = str(artifact.get('system') or 'universal').strip().lower()
+        file_name = secure_filename(
+            artifact.get('file_name') or Path(artifact.get('source_url') or '').name
+        ) or 'tool.bin'
+        result.append({
+            'system': system,
+            'source_url': (artifact.get('source_url') or '').strip(),
+            'file_name': file_name,
+            'install_path': (artifact.get('install_path') or entry.get('install_path') or '').strip(),
+        })
+    return result
+
+
+def _catalog_entry_to_package(entry: Dict[str, Any]) -> Dict[str, Any]:
+    supported_systems = _normalize_supported_systems(entry.get('supported_systems'))
+    artifacts = _normalize_tool_artifacts(entry, supported_systems)
+    if not supported_systems:
+        supported_systems = _normalize_supported_systems([a.get('system') for a in artifacts])
+    primary_artifact = artifacts[0] if artifacts else {}
+    return {
+        'name': (entry.get('name') or '').strip(),
+        'description': (entry.get('description') or '').strip(),
+        'source_type': _TOOL_CATALOG_SOURCE,
+        'source_url': (entry.get('source_url') or primary_artifact.get('source_url') or '').strip(),
+        'version': (entry.get('version') or '').strip(),
+        'tool_type': _normalize_tool_type(entry.get('tool_type')),
+        'file_name': secure_filename(entry.get('file_name') or primary_artifact.get('file_name') or Path(entry.get('source_url') or '').name) or 'tool.bin',
+        'install_path': (entry.get('install_path') or primary_artifact.get('install_path') or '').strip(),
+        'supported_systems_json': _json_dumps(supported_systems),
+        'artifacts_json': _json_dumps(artifacts),
+        'usage_markdown': (entry.get('usage_markdown') or '').strip(),
+        'launch_command': (entry.get('launch_command') or '').strip(),
+        'source_manifest_json': _json_dumps({
+            'catalog': _TOOL_CATALOG_SOURCE,
+            'supported_systems': supported_systems,
+            'source_url': entry.get('source_url') or '',
+            'artifacts': artifacts,
+        }),
+    }
+
+
+def _download_catalog_tool(entry: Dict[str, Any]) -> Dict[str, Any]:
+    package = _catalog_entry_to_package(entry)
+    if not package['name']:
+        raise ValueError('工具名称不能为空')
+    install_path = _validate_tool_install_path(package['install_path'] or _DEFAULT_ARTHAS_INSTALL_PATH)
+    package['install_path'] = install_path
+
+    artifacts = _json_loads(package.get('artifacts_json'), [])
+    if not artifacts:
+        raise ValueError(f"{package['name']} 缺少 artifacts，无法下载")
+
+    downloaded = []
+    errors = []
+    for artifact in artifacts:
+        source_url = artifact.get('source_url') or package.get('source_url') or ''
+        if not source_url:
+            errors.append(f"{artifact.get('system', 'unknown')} 缺少 source_url")
+            continue
+        artifact_install_path = _validate_tool_install_path(
+            artifact.get('install_path') or package['install_path'] or _DEFAULT_ARTHAS_INSTALL_PATH
+        )
+        system = artifact.get('system') or 'universal'
+        target_dir = _TOOL_PACKAGE_ROOT / 'catalog' / _normalize_tool_type(package['tool_type']) / package['name'] / system
+        target_dir.mkdir(parents=True, exist_ok=True)
+        target_path = target_dir / (artifact.get('file_name') or package['file_name'])
+        try:
+            with urllib.request.urlopen(source_url, timeout=60) as response:
+                with target_path.open('wb') as f:
+                    shutil.copyfileobj(response, f)
+        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            errors.append(f"{system}: {exc}")
+            continue
+        item = {
+            **artifact,
+            'source_url': source_url,
+            'install_path': artifact_install_path,
+            'file_path': str(target_path),
+            'file_size': target_path.stat().st_size,
+            'sha256': _sha256_file(target_path),
+            'downloaded_at': _now_text(),
+        }
+        downloaded.append(item)
+
+    if not downloaded:
+        raise RuntimeError(f"下载 {package['name']} 失败: {'; '.join(errors) or 'no artifact downloaded'}")
+
+    primary = next((a for a in downloaded if a.get('system') in ('linux-x64', 'universal')), downloaded[0])
+
+    package.update({
+        'file_path': primary['file_path'],
+        'file_name': primary.get('file_name') or package['file_name'],
+        'file_size': primary['file_size'],
+        'sha256': primary['sha256'],
+        'install_path': primary.get('install_path') or package['install_path'],
+        'artifacts_json': _json_dumps(downloaded),
+        'status': 'active',
+        'downloaded_at': _now_text(),
+        'last_verified_at': _now_text(),
+    })
+    if errors:
+        manifest = _json_loads(package.get('source_manifest_json'), {})
+        manifest['download_errors'] = errors
+        package['source_manifest_json'] = _json_dumps(manifest)
+    return package
 
 
 def _sha256_file(path: Path) -> str:
@@ -539,6 +772,32 @@ def _resolve_tool_file_path(tool_row: Dict[str, Any]) -> Optional[Path]:
     if is_builtin_arthas and builtin_path.exists():
         return builtin_path
     return path
+
+
+def _select_tool_artifact(tool_row: Dict[str, Any], artifact_system: str = '') -> Optional[Dict[str, Any]]:
+    artifacts = _json_loads(tool_row.get('artifacts_json'), [])
+    if not isinstance(artifacts, list) or not artifacts:
+        return None
+    requested = (artifact_system or '').strip().lower()
+    preferred_systems = [x for x in (requested, 'linux-x64', 'universal') if x]
+    for system in preferred_systems:
+        for artifact in artifacts:
+            if (artifact.get('system') or '').lower() == system and artifact.get('file_path'):
+                path = Path(artifact.get('file_path'))
+                if path.exists():
+                    return artifact
+    for artifact in artifacts:
+        file_path = artifact.get('file_path')
+        if file_path and Path(file_path).exists():
+            return artifact
+    return None
+
+
+def _resolve_distribution_file_path(tool_row: Dict[str, Any], artifact_system: str = '') -> Optional[Path]:
+    artifact = _select_tool_artifact(tool_row, artifact_system)
+    if artifact and artifact.get('file_path'):
+        return Path(artifact['file_path'])
+    return _resolve_tool_file_path(tool_row)
 
 
 def _validate_tool_install_path(value: Any) -> str:
@@ -918,20 +1177,23 @@ def _seed_default_templates(conn):
         '''
         INSERT OR IGNORE INTO tool_packages (
             name, description, source_type, tool_type, file_path, file_name,
-            file_size, sha256, install_path, is_builtin, status, created_by
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            file_size, sha256, install_path, supported_systems_json, usage_markdown,
+            launch_command, source_manifest_json, is_builtin, status, created_by
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ''',
         (
             'builtin', '系统内置工具包，用于任务中心最小闭环验证', 'builtin', 'generic',
-            '', '', 0, '', '', 1, 'active', None
+            '', '', 0, '', '', '[]', '内置占位工具包，用于任务中心脚本模板闭环。',
+            '', '{}', 1, 'active', None
         )
     )
     conn.execute(
         '''
         INSERT OR IGNORE INTO tool_packages (
             name, description, source_type, tool_type, file_path, file_name,
-            file_size, sha256, install_path, is_builtin, status, created_by
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            file_size, sha256, install_path, supported_systems_json, usage_markdown,
+            launch_command, source_manifest_json, is_builtin, status, created_by
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ''',
         (
             'builtin-arthas-offline',
@@ -943,6 +1205,10 @@ def _seed_default_templates(conn):
             0,
             '',
             _DEFAULT_ARTHAS_INSTALL_PATH,
+            _json_dumps(_DEFAULT_SUPPORTED_SYSTEMS),
+            '1. 分发 arthas-boot.jar 到 Pod。\n2. 通过 java -jar /tmp/arthas/arthas-boot.jar 启动 Arthas。\n3. 在诊断中心执行 thread/watch/trace/profiler。',
+            'java -jar /tmp/arthas/arthas-boot.jar',
+            _json_dumps({'source': 'builtin', 'catalog': _TOOL_CATALOG_SOURCE}),
             1,
             'active' if Path(_BUILTIN_ARTHAS_PATH).exists() else 'inactive',
             None,
@@ -1294,6 +1560,12 @@ def init_task_tables():
             'file_size': 'ALTER TABLE tool_packages ADD COLUMN file_size INTEGER DEFAULT 0',
             'sha256': 'ALTER TABLE tool_packages ADD COLUMN sha256 TEXT',
             'install_path': 'ALTER TABLE tool_packages ADD COLUMN install_path TEXT',
+            'supported_systems_json': "ALTER TABLE tool_packages ADD COLUMN supported_systems_json TEXT DEFAULT '[]'",
+            'artifacts_json': "ALTER TABLE tool_packages ADD COLUMN artifacts_json TEXT DEFAULT '[]'",
+            'usage_markdown': 'ALTER TABLE tool_packages ADD COLUMN usage_markdown TEXT',
+            'launch_command': 'ALTER TABLE tool_packages ADD COLUMN launch_command TEXT',
+            'source_manifest_json': "ALTER TABLE tool_packages ADD COLUMN source_manifest_json TEXT DEFAULT '{}'",
+            'downloaded_at': 'ALTER TABLE tool_packages ADD COLUMN downloaded_at TIMESTAMP',
             'is_builtin': 'ALTER TABLE tool_packages ADD COLUMN is_builtin INTEGER DEFAULT 0',
             'last_verified_at': 'ALTER TABLE tool_packages ADD COLUMN last_verified_at TIMESTAMP',
         }.items():
@@ -1330,6 +1602,75 @@ def list_tool_packages():
     return jsonify({'packages': [_row_to_tool_package(row) for row in rows]})
 
 
+@task_bp.route('/tool-packages/catalog', methods=['GET'])
+@login_required
+def list_tool_package_catalog():
+    """返回参考工具目录；用于从飞书表整理后的本地下载清单。"""
+    return jsonify({
+        'source': _TOOL_CATALOG_SOURCE,
+        'local_root': str(_TOOL_PACKAGE_ROOT / 'catalog'),
+        'tools': [_catalog_entry_to_package(entry) for entry in _REFERENCE_TOOL_CATALOG],
+    })
+
+
+@task_bp.route('/tool-packages/catalog/sync', methods=['POST'])
+@login_required
+def sync_tool_package_catalog():
+    """下载参考目录中的工具到本地目录并登记到 tool_packages。"""
+    data = request.json or {}
+    selected_names = set(data.get('names') or [])
+    entries = [
+        entry for entry in _REFERENCE_TOOL_CATALOG
+        if not selected_names or entry.get('name') in selected_names
+    ]
+    results = []
+    for entry in entries:
+        try:
+            package = _download_catalog_tool(entry)
+            existing = db.fetch_one('SELECT * FROM tool_packages WHERE name = ?', (package['name'],))
+            payload = {
+                'description': package['description'],
+                'source_type': package['source_type'],
+                'source_url': package['source_url'],
+                'version': package['version'],
+                'tool_type': package['tool_type'],
+                'file_path': package['file_path'],
+                'file_name': package['file_name'],
+                'file_size': package['file_size'],
+                'sha256': package['sha256'],
+                'install_path': package['install_path'],
+                'supported_systems_json': package['supported_systems_json'],
+                'artifacts_json': package['artifacts_json'],
+                'usage_markdown': package['usage_markdown'],
+                'launch_command': package['launch_command'],
+                'source_manifest_json': package['source_manifest_json'],
+                'downloaded_at': package['downloaded_at'],
+                'last_verified_at': package['last_verified_at'],
+                'status': package['status'],
+                'updated_at': _now_text(),
+            }
+            if existing:
+                db.update('tool_packages', payload, 'id = ?', (existing['id'],))
+                package_id = existing['id']
+            else:
+                package_id = db.insert('tool_packages', {
+                    'name': package['name'],
+                    **payload,
+                    'is_builtin': 0,
+                    'created_by': current_user.id,
+                })
+            row = db.fetch_one('SELECT * FROM tool_packages WHERE id = ?', (package_id,))
+            results.append({'ok': True, 'package': _row_to_tool_package(row)})
+        except Exception as exc:
+            log.warning('同步工具目录失败: %s', exc)
+            results.append({'ok': False, 'name': entry.get('name', ''), 'error': str(exc)})
+    return jsonify({
+        'ok': all(item.get('ok') for item in results),
+        'local_root': str(_TOOL_PACKAGE_ROOT / 'catalog'),
+        'results': results,
+    })
+
+
 @task_bp.route('/tool-packages', methods=['POST'])
 @login_required
 def create_tool_package():
@@ -1354,6 +1695,11 @@ def create_tool_package():
         'file_size': int(data.get('file_size') or 0),
         'sha256': (data.get('sha256') or '').strip(),
         'install_path': install_path,
+        'supported_systems_json': _json_dumps(_normalize_supported_systems(data.get('supported_systems'))),
+        'artifacts_json': _json_dumps(data.get('artifacts') or []),
+        'usage_markdown': (data.get('usage_markdown') or '').strip(),
+        'launch_command': (data.get('launch_command') or '').strip(),
+        'source_manifest_json': _json_dumps(data.get('source_manifest') or {}),
         'is_builtin': 0,
         'status': (data.get('status') or 'active').strip(),
         'created_by': current_user.id,
@@ -1374,27 +1720,83 @@ def upload_tool_package():
     except ValueError as exc:
         return _error(str(exc))
     safe_name = secure_filename(file.filename) or f'tool-{uuid.uuid4().hex}'
+    supported_systems = _normalize_supported_systems(request.form.get('supported_systems'))
+    artifact_system = (request.form.get('artifact_system') or '').strip().lower()
+    if not supported_systems:
+        supported_systems = _infer_supported_systems(tool_type, safe_name)
+    if not artifact_system:
+        artifact_system = supported_systems[0] if supported_systems else 'universal'
+    if artifact_system not in supported_systems:
+        supported_systems.append(artifact_system)
     target_dir = _TOOL_PACKAGE_ROOT / tool_type
     target_dir.mkdir(parents=True, exist_ok=True)
     target_path = target_dir / f'{uuid.uuid4().hex}-{safe_name}'
     file.save(str(target_path))
     sha256 = _sha256_file(target_path)
-    package_id = db.insert('tool_packages', {
-        'name': name,
-        'description': (request.form.get('description') or '').strip(),
-        'source_type': 'upload',
-        'version': (request.form.get('version') or '').strip(),
-        'tool_type': tool_type,
+    new_artifact = {
+        'system': artifact_system,
         'file_path': str(target_path),
         'file_name': safe_name,
         'file_size': target_path.stat().st_size,
         'sha256': sha256,
         'install_path': install_path,
-        'is_builtin': 0,
-        'status': 'active',
-        'last_verified_at': _now_text(),
-        'created_by': current_user.id,
-    })
+        'downloaded_at': _now_text(),
+    }
+    existing = db.fetch_one('SELECT * FROM tool_packages WHERE name = ?', (name,))
+    if existing:
+        existing_artifacts = _json_loads(existing.get('artifacts_json'), [])
+        existing_artifacts = [
+            artifact for artifact in existing_artifacts
+            if (artifact.get('system') or '').lower() != artifact_system
+        ]
+        existing_artifacts.append(new_artifact)
+        merged_systems = _normalize_supported_systems(
+            _json_loads(existing.get('supported_systems_json'), []) + supported_systems
+        )
+        db.update('tool_packages', {
+            'description': (request.form.get('description') or existing.get('description') or '').strip(),
+            'source_type': 'upload',
+            'version': (request.form.get('version') or existing.get('version') or '').strip(),
+            'tool_type': tool_type,
+            'file_path': str(target_path),
+            'file_name': safe_name,
+            'file_size': target_path.stat().st_size,
+            'sha256': sha256,
+            'install_path': install_path,
+            'supported_systems_json': _json_dumps(merged_systems),
+            'artifacts_json': _json_dumps(existing_artifacts),
+            'usage_markdown': (request.form.get('usage_markdown') or existing.get('usage_markdown') or '').strip(),
+            'launch_command': (request.form.get('launch_command') or existing.get('launch_command') or '').strip(),
+            'last_verified_at': _now_text(),
+            'updated_at': _now_text(),
+        }, 'id = ?', (existing['id'],))
+        package_id = existing['id']
+    else:
+        package_id = db.insert('tool_packages', {
+            'name': name,
+            'description': (request.form.get('description') or '').strip(),
+            'source_type': 'upload',
+            'version': (request.form.get('version') or '').strip(),
+            'tool_type': tool_type,
+            'file_path': str(target_path),
+            'file_name': safe_name,
+            'file_size': target_path.stat().st_size,
+            'sha256': sha256,
+            'install_path': install_path,
+            'supported_systems_json': _json_dumps(supported_systems),
+            'artifacts_json': _json_dumps([new_artifact]),
+            'usage_markdown': (request.form.get('usage_markdown') or '').strip(),
+            'launch_command': (request.form.get('launch_command') or '').strip(),
+            'source_manifest_json': _json_dumps({
+                'source': 'upload',
+                'original_name': file.filename,
+                'supported_systems': supported_systems,
+            }),
+            'is_builtin': 0,
+            'status': 'active',
+            'last_verified_at': _now_text(),
+            'created_by': current_user.id,
+        })
     row = db.fetch_one('SELECT * FROM tool_packages WHERE id = ?', (package_id,))
     # 审计日志
     AuditService.log_tool_package_uploaded(
@@ -1411,7 +1813,7 @@ def update_tool_package(package_id: int):
         return _error('工具包不存在', 404)
     data = request.json or {}
     updates: Dict[str, Any] = {'updated_at': _now_text()}
-    for key in ('name', 'description', 'source_url', 'version', 'status'):
+    for key in ('name', 'description', 'source_url', 'version', 'status', 'usage_markdown', 'launch_command'):
         if key in data:
             updates[key] = (data.get(key) or '').strip()
     if 'tool_type' in data:
@@ -1421,6 +1823,12 @@ def update_tool_package(package_id: int):
             updates['install_path'] = _validate_tool_install_path(data.get('install_path'))
         except ValueError as exc:
             return _error(str(exc))
+    if 'supported_systems' in data:
+        updates['supported_systems_json'] = _json_dumps(_normalize_supported_systems(data.get('supported_systems')))
+    if 'artifacts' in data:
+        updates['artifacts_json'] = _json_dumps(data.get('artifacts') or [])
+    if 'source_manifest' in data:
+        updates['source_manifest_json'] = _json_dumps(data.get('source_manifest') or {})
     db.update('tool_packages', updates, 'id = ?', (package_id,))
     row = db.fetch_one('SELECT * FROM tool_packages WHERE id = ?', (package_id,))
     return jsonify({'ok': True, 'package': _row_to_tool_package(row)})
@@ -1488,6 +1896,7 @@ def distribute_tool_package(package_id: int):
         return _error('工具包状态不可分发')
 
     data = request.json or {}
+    artifact_system = (data.get('artifact_system') or data.get('system') or '').strip().lower()
     try:
         target = _validate_pod_target(data)
         install_path = _validate_tool_install_path(
@@ -1496,12 +1905,13 @@ def distribute_tool_package(package_id: int):
     except ValueError as exc:
         return _error(str(exc))
 
-    local_path = _resolve_tool_file_path(row)
+    local_path = _resolve_distribution_file_path(row, artifact_system)
     if not local_path or not local_path.exists():
         _record_tool_distribution(
             row, target, install_path, 'failed',
             f"工具文件不存在: {row.get('file_path') or ''}",
             row.get('file_path') or '',
+            artifact_system,
         )
         return _error('离线工具文件不存在，请先上传或检查服务器内置路径', 404)
     if row.get('tool_type') == 'arthas' and not install_path.endswith('.jar'):
@@ -1648,10 +2058,12 @@ def _record_distribution(
 
 
 def _record_tool_distribution(tool_row: Dict[str, Any], target: Dict[str, str], install_path: str,
-                              status: str, error_message: str = '', stderr: str = '') -> None:
+                              status: str, error_message: str = '', stderr: str = '',
+                              artifact_system: str = '') -> None:
     """把工具分发结果统一写入分发历史。"""
     local_sha256 = ''
-    file_path = tool_row.get('file_path') or ''
+    artifact = _select_tool_artifact(tool_row, artifact_system)
+    file_path = (artifact or {}).get('file_path') or tool_row.get('file_path') or ''
     if file_path and Path(file_path).exists():
         local_sha256 = _sha256_file(Path(file_path))
     _record_distribution(
@@ -2098,15 +2510,16 @@ def distribute_single_tool():
         'container': target['container'],
     }
 
+    artifact_system = (data.get('artifact_system') or data.get('system') or '').strip().lower()
     try:
         start_time = time.time()
         _do_distribute(tool_row, target['cluster_name'], target['namespace'],
-                       target['pod_name'], target['container'], install_path)
+                       target['pod_name'], target['container'], install_path, artifact_system)
         duration_ms = int((time.time() - start_time) * 1000)
-        _record_tool_distribution(tool_row, dist_target, install_path, 'success')
-        return jsonify({'ok': True, 'duration_ms': duration_ms})
+        _record_tool_distribution(tool_row, dist_target, install_path, 'success', artifact_system=artifact_system)
+        return jsonify({'ok': True, 'duration_ms': duration_ms, 'artifact_system': artifact_system})
     except Exception as e:
-        _record_tool_distribution(tool_row, dist_target, install_path, 'failed', str(e), str(e))
+        _record_tool_distribution(tool_row, dist_target, install_path, 'failed', str(e), str(e), artifact_system)
         return _error(f'分发失败: {e}', 500)
 
 
@@ -2122,7 +2535,8 @@ def batch_distribute():
     tool_ids = data.get('tool_ids', [])
     tool_type = data.get('tool_type', 'binary')
     targets = data.get('targets', [])
-    install_path = data.get('install_path', '/tmp/arthas/arthas-boot.jar')
+    requested_install_path = data.get('install_path')
+    requested_artifact_system = (data.get('artifact_system') or data.get('system') or '').strip().lower()
 
     if not tool_ids or not targets:
         return _error('请选择工具和目标 Pod')
@@ -2135,12 +2549,25 @@ def batch_distribute():
         if not tool_row:
             continue
         tool_name = tool_row.get('name', f'tool-{tool_id}')
+        try:
+            install_path = _validate_tool_install_path(
+                requested_install_path or tool_row.get('install_path') or _DEFAULT_ARTHAS_INSTALL_PATH
+            )
+        except ValueError as exc:
+            results.append({
+                'tool': tool_name,
+                'pod': '',
+                'status': 'failed',
+                'error': str(exc),
+            })
+            continue
 
         for target in targets:
-            cluster = target.get('cluster', '')
+            cluster = target.get('cluster') or target.get('cluster_name') or ''
             namespace = target.get('namespace', 'default')
-            pod = target.get('pod', '')
+            pod = target.get('pod') or target.get('pod_name') or ''
             container = target.get('container', '')
+            artifact_system = (target.get('artifact_system') or target.get('system') or requested_artifact_system).strip().lower()
             dist_target = {
                 'cluster_name': cluster,
                 'namespace': namespace,
@@ -2150,22 +2577,28 @@ def batch_distribute():
 
             # 执行分发
             try:
+                auth_err, auth_code = AuthorizationService.require_namespace_access(
+                    current_user, cluster, namespace)
+                if auth_err:
+                    raise PermissionError(auth_err.get('error') or f'namespace access denied ({auth_code})')
                 start_time = time.time()
-                _do_distribute(tool_row, cluster, namespace, pod, container, install_path)
+                _do_distribute(tool_row, cluster, namespace, pod, container, install_path, artifact_system)
                 duration_ms = int((time.time() - start_time) * 1000)
-                _record_tool_distribution(tool_row, dist_target, install_path, 'success')
+                _record_tool_distribution(tool_row, dist_target, install_path, 'success', artifact_system=artifact_system)
                 results.append({
                     'tool': tool_name,
                     'pod': pod,
                     'status': 'success',
+                    'artifact_system': artifact_system,
                     'duration_ms': duration_ms,
                 })
             except Exception as e:
-                _record_tool_distribution(tool_row, dist_target, install_path, 'failed', str(e), str(e))
+                _record_tool_distribution(tool_row, dist_target, install_path, 'failed', str(e), str(e), artifact_system)
                 results.append({
                     'tool': tool_name,
                     'pod': pod,
                     'status': 'failed',
+                    'artifact_system': artifact_system,
                     'error': str(e),
                 })
 
@@ -2184,9 +2617,10 @@ def batch_distribute():
     })
 
 
-def _do_distribute(tool_row, cluster, namespace, pod, container, install_path):
+def _do_distribute(tool_row, cluster, namespace, pod, container, install_path, artifact_system: str = ''):
     """执行单次分发（从现有 distribute 逻辑提取）"""
-    local_path = _resolve_tool_file_path(tool_row)
+    install_path = _validate_tool_install_path(install_path)
+    local_path = _resolve_distribution_file_path(tool_row, artifact_system)
     if not local_path or not local_path.exists():
         raise ValueError(f"工具文件不存在: {tool_row.get('file_path', '')}")
 

@@ -45,3 +45,36 @@ def test_toolbox_batch_search_inputs_use_connection_pool_hardening():
         assert 'data-form-type="other"' in snippet
 
     assert "ConnectionPool.hardenSearchInput(input)" in js
+
+
+def test_diagnosis_search_inputs_disable_browser_autofill():
+    for path in ["static/index.html", "static/diagnosis-center.html"]:
+        html = read_text(path)
+        for input_id in ["dcSearchInput-quick", "dcSearchInput-scenario", "dcSearchInput-ai"]:
+            start = html.index(f'id="{input_id}"')
+            snippet = html[max(0, start - 180):start + 520]
+            assert 'type="search"' in snippet
+            assert 'name=""' in snippet
+            assert 'autocomplete="off"' in snippet
+            assert 'autocorrect="off"' in snippet
+            assert 'autocapitalize="off"' in snippet
+            assert 'spellcheck="false"' in snippet
+            assert 'data-lpignore="true"' in snippet
+            assert 'data-1p-ignore="true"' in snippet
+            assert 'data-bwignore="true"' in snippet
+            assert 'data-form-type="other"' in snippet
+
+    js = read_text("static/js/components/diagnosis-center.js")
+    assert "function _hardenDiagnosisSearchInputs()" in js
+    assert "ConnectionPool.hardenSearchInput(input)" in js
+    assert "admin|administrator" in js
+
+
+def test_toolbox_reference_catalog_frontend_entry_exists():
+    html = read_text("static/index.html")
+    js = read_text("static/js/components/toolbox.js")
+    assert "toolboxSyncReferenceCatalog()" in html
+    assert "toolboxSyncReferenceCatalog" in js
+    assert "/tasks/tool-packages/catalog/sync" in js
+    assert "renderSupportedSystems" in js
+    assert "renderUsageBlock" in js
