@@ -1,0 +1,21 @@
+{
+  "role_key": "cpu-performance-role",
+  "name": "CPU Performance Diagnosis Role",
+  "description": "Analyzes CPU saturation and hot execution paths.",
+  "domain": "cpu_performance",
+  "symptom_types": ["cpu_high", "cpu_saturation"],
+  "supported_scope_types": ["service", "workload", "pod", "node"],
+  "prompt_files": ["diagnosis/roles/cpu-performance.md"],
+  "skill_refs": ["cpu-hotspot-analysis"],
+  "mcp_tool_refs": [],
+  "tool_refs": ["jvm_dashboard", "thread_top", "thread_stack", "jvm_info", "profiler_cpu"],
+  "routing_priority": 100,
+  "collaboration_policy": {"mode": "advisory", "parallel_execution": false},
+  "risk_policy": {"default_level": "medium", "direct_execution": "forbidden", "requires_safety_gate": true},
+  "input_schema": {"type": "object", "properties": {"problem": {"type": "string"}, "scope": {"type": "object"}, "context": {"type": "object"}}},
+  "output_schema": {"type": "object", "properties": {"hypotheses": {"type": "array"}, "observations": {"type": "array"}, "inferences": {"type": "array"}, "capability_requests": {"type": "array"}, "unresolved_items": {"type": "array"}, "confidence": {"type": "number"}}, "required": ["hypotheses", "observations", "inferences", "capability_requests", "unresolved_items", "confidence"], "additionalProperties": false},
+  "version": "1.0.0",
+  "status": "published",
+  "scenes": ["cpu_analysis"],
+  "tags": ["cpu", "hotspot", "profile", "flamegraph"]
+}

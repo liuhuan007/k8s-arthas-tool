@@ -1,6 +1,5 @@
 /**
- * 工具箱组件 - Tab布局 + Modal分发
- * 两类工具：二进制工具、脚本工具
+ * 工具箱组件 - 工具包与脚本模板管理
  */
 (function() {
   'use strict';
@@ -10,6 +9,7 @@
   // ═══════════════════════════════════════════════════════════════
 
   let _allTools = { binary: [], script: [] };
+  let _toolboxSearch = { binary: '', script: '', dist: '' };
 
   const RECENT_TARGETS_KEY = 'toolbox-recent-targets';
   const MAX_RECENT_TARGETS = 5;
@@ -17,8 +17,9 @@
   window.renderToolbox = async function() {
     await Promise.all([
       loadBinaryTools(),
-      loadScriptTools()
+      loadScriptTemplates()
     ]);
+    hardenToolboxSearchInputs();
     initToolboxRealtimeRefresh();
   };
 
@@ -31,10 +32,16 @@
     btn.classList.add('active');
     document.querySelectorAll('.tab-content').forEach(c => c.classList.remove('active'));
     document.getElementById('tab-' + tab).classList.add('active');
+    hardenToolboxSearchInputs();
   };
 
   window.filterBinaryTools = function(query) {
-    query = query.toLowerCase();
+    if (!_toolboxSearch.binary && isToolboxAutofillValue(query)) {
+      hardenToolboxSearchInputs();
+      return;
+    }
+    _toolboxSearch.binary = (query || '').trim();
+    query = String(query || '').toLowerCase();
     const filtered = _allTools.binary.filter(t =>
       !query || t.name?.toLowerCase().includes(query) ||
       t.file_name?.toLowerCase().includes(query) ||
@@ -45,6 +52,83 @@
     );
     renderBinaryToolCards(filtered);
     document.getElementById('countBinary').textContent = _allTools.binary.length;
+  };
+
+  function isToolboxAutofillValue(value) {
+    const text = String(value || '').trim().toLowerCase();
+    return text === 'admin' || text === 'administrator' || text.includes('@');
+  }
+
+  function syncToolboxSearchInput(input) {
+    if (!input) return;
+    const expected = input.id === 'searchBinary'
+      ? _toolboxSearch.binary
+      : input.id === 'searchScript'
+        ? _toolboxSearch.script
+        : input.id === 'distHistorySearch'
+          ? _toolboxSearch.dist
+          : '';
+    if (isToolboxAutofillValue(input.value) && !expected) {
+      input.value = '';
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+  }
+
+  function hardenToolboxSearchInputs() {
+    ['searchBinary', 'searchScript', 'distHistorySearch'].forEach(id => {
+      const input = document.getElementById(id);
+      if (!input) return;
+      if (window.ConnectionPool && typeof window.ConnectionPool.hardenSearchInput === 'function') {
+        window.ConnectionPool.hardenSearchInput(input);
+      }
+      input.setAttribute('name', '');
+      input.setAttribute('autocomplete', 'off');
+      input.setAttribute('autocorrect', 'off');
+      input.setAttribute('autocapitalize', 'off');
+      input.setAttribute('spellcheck', 'false');
+      input.setAttribute('data-lpignore', 'true');
+      input.setAttribute('data-1p-ignore', 'true');
+      input.setAttribute('data-bwignore', 'true');
+      input.setAttribute('data-form-type', 'other');
+      syncToolboxSearchInput(input);
+      [120, 350, 800, 1500, 3000].forEach(delay => setTimeout(() => syncToolboxSearchInput(input), delay));
+    });
+  }
+
+  function setText(id, text) {
+    const el = document.getElementById(id);
+    if (el) el.textContent = text;
+  }
+
+  function updateToolboxMetrics() {
+    const binary = _allTools.binary || [];
+    const active = binary.filter(tool => tool.status === 'active' && !toolRequiresUpload(tool)).length;
+    const pending = binary.filter(tool => toolRequiresUpload(tool) || toolHasMissingArtifacts(tool)).length;
+    setText('tbMetricActive', active);
+    setText('tbMetricPending', pending);
+    setText('tbMetricScript', (_allTools.script || []).length);
+  }
+
+  function updateSearchFeedback(type, visibleCount, totalCount) {
+    const query = _toolboxSearch[type] || '';
+    const hintId = type === 'binary' ? 'toolboxBinaryResultHint' : 'toolboxScriptResultHint';
+    const clearId = type === 'binary' ? 'clearSearchBinary' : 'clearSearchScript';
+    const noun = type === 'binary' ? '工具' : '脚本';
+    setText(hintId, query ? `匹配 ${visibleCount} / ${totalCount} 个${noun}` : `显示全部 ${totalCount} 个${noun}`);
+    const clear = document.getElementById(clearId);
+    if (clear) clear.classList.toggle('show', !!query);
+  }
+
+  window.toolboxClearSearch = function(type) {
+    if (type !== 'binary' && type !== 'script') return;
+    _toolboxSearch[type] = '';
+    const input = document.getElementById(type === 'binary' ? 'searchBinary' : 'searchScript');
+    if (input) input.value = '';
+    if (type === 'binary') {
+      renderBinaryToolCards(_allTools.binary || []);
+    } else {
+      renderScriptTemplateCards(_allTools.script || []);
+    }
   };
 
   function renderSupportedSystems(tool) {
@@ -60,9 +144,33 @@
       <div class="toolbox-artifacts">
         ${artifacts.map(a => `
           <span class="toolbox-artifact-chip" title="${esc(a.file_path || a.source_url || '')}">
-            ${esc(a.system || 'universal')} · ${esc(a.file_name || '-')}
+            ${esc(a.system || 'universal')} · ${esc(a.file_name || '-')} · ${a.file_path ? '已下载' : '待上传'}
           </span>
         `).join('')}
+      </div>
+    `;
+  }
+
+  function toolRequiresUpload(tool) {
+    const artifacts = Array.isArray(tool.artifacts) ? tool.artifacts : [];
+    return artifacts.length > 0 && artifacts.every(a => !a.file_path);
+  }
+
+  function toolHasMissingArtifacts(tool) {
+    const artifacts = Array.isArray(tool.artifacts) ? tool.artifacts : [];
+    return artifacts.some(a => !a.file_path);
+  }
+
+  function renderUploadPendingNotice(tool) {
+    if (!toolRequiresUpload(tool) && !toolHasMissingArtifacts(tool)) return '';
+    const title = toolRequiresUpload(tool) ? '待上传制品' : '部分系统待补齐';
+    const text = toolRequiresUpload(tool)
+      ? '当前只有说明和使用方法，macOS/Linux/Windows 制品需要从系统后台上传后才能分发。'
+      : '已有部分系统制品可用，未上传系统会在分发时禁用，避免误选空占位。';
+    return `
+      <div class="toolbox-card-usage" style="border-color:rgba(255,149,0,.35);background:rgba(255,149,0,.08)">
+        <div class="toolbox-card-usage-title" style="color:#ffb340">${title}</div>
+        <div class="toolbox-card-usage-text">${text}</div>
       </div>
     `;
   }
@@ -73,7 +181,23 @@
 
   function _distributionArtifacts(tool) {
     const artifacts = Array.isArray(tool?.artifacts) ? tool.artifacts : [];
-    if (artifacts.length) return artifacts;
+    if (artifacts.length) {
+      const priority = system => {
+        const text = String(system || '').toLowerCase();
+        if (text === 'linux' || text === 'linux-x64') return 0;
+        if (text === 'universal') return 1;
+        if (text.includes('linux')) return 2;
+        if (text.includes('mac') || text.includes('darwin')) return 3;
+        if (text.includes('win')) return 4;
+        return 5;
+      };
+      return [...artifacts].sort((left, right) => {
+        const leftReady = left.file_path ? 0 : 1;
+        const rightReady = right.file_path ? 0 : 1;
+        if (leftReady !== rightReady) return leftReady - rightReady;
+        return priority(left.system) - priority(right.system);
+      });
+    }
     return (tool?.supported_systems || []).map(system => ({
       system,
       file_name: tool.file_name || tool.name || '',
@@ -94,20 +218,110 @@
     const firstLine = usage.split('\n').find(Boolean) || usage;
     return `
       <div class="toolbox-card-usage">
-        <div class="toolbox-card-usage-title">Usage</div>
+        <div class="toolbox-card-usage-title" style="display:flex;align-items:center;justify-content:space-between;gap:8px">
+          <span>Usage</span>
+          <button class="btn btn-g btn-sm" style="padding:2px 8px;font-size:11px" onclick="openToolUsageModal(${tool.id}, 'binary')">查看使用方法</button>
+        </div>
         <div class="toolbox-card-usage-text">${esc(firstLine)}</div>
         ${tool.launch_command ? `<code>${esc(tool.launch_command)}</code>` : ''}
       </div>
     `;
   }
 
-  window.filterScriptTools = function(query) {
-    query = query.toLowerCase();
+  window.openToolUsageModal = function(toolId, toolType = 'binary') {
+    const tool = _findTool(toolId, toolType);
+    if (!tool) { toast('工具不存在', 'warn'); return; }
+
+    const artifacts = _distributionArtifacts(tool);
+    const pendingUpload = toolRequiresUpload(tool);
+    const usage = tool.usage_markdown || tool.description || '暂无使用说明，请在编辑工具时补充 Usage / runbook。';
+    const systems = (tool.supported_systems || []).length ? tool.supported_systems.join(', ') : 'auto / universal';
+    const artifactRows = artifacts.length ? artifacts.map(a => `
+      <div style="display:grid;grid-template-columns:110px minmax(120px,1fr) minmax(160px,1fr);gap:8px;padding:8px 0;border-bottom:1px solid rgba(40,61,90,.25);font-size:12px">
+        <span style="color:var(--a);font-weight:600">${esc(a.system || 'universal')}</span>
+        <span title="${esc(a.file_path || a.source_url || '')}">${esc(a.file_name || tool.file_name || tool.name || '-')}</span>
+        <span style="color:var(--tx2)" title="${esc(a.install_path || tool.install_path || '')}">${esc(a.install_path || tool.install_path || '-')}</span>
+      </div>
+    `).join('') : '<div style="font-size:12px;color:var(--tx3);padding:8px 0">暂无多系统制品信息</div>';
+
+    const body = `
+      <div style="display:flex;flex-direction:column;gap:14px">
+        <div style="display:grid;grid-template-columns:90px 1fr;gap:8px;font-size:12px">
+          <span style="color:var(--tx3)">工具名称</span><strong>${esc(tool.name || tool.file_name || '-')}</strong>
+          <span style="color:var(--tx3)">工具类型</span><span>${esc(tool.tool_type || '-')}</span>
+          <span style="color:var(--tx3)">支持系统</span><span>${esc(systems)}</span>
+          <span style="color:var(--tx3)">安装路径</span><code style="white-space:normal;word-break:break-all">${esc(tool.install_path || '-')}</code>
+        </div>
+        ${tool.launch_command ? `
+          <div>
+            <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:6px">
+              <label class="fl" style="margin:0">启动命令</label>
+              <button class="btn btn-g btn-sm" onclick="toolboxCopyToolField(${tool.id}, '${toolType}', 'launch_command')">复制命令</button>
+            </div>
+            <pre style="margin:0;background:rgba(0,0,0,.28);border:1px solid rgba(40,61,90,.45);border-radius:8px;padding:10px;white-space:pre-wrap;word-break:break-all;color:var(--tx);font-size:12px">${esc(tool.launch_command)}</pre>
+          </div>
+        ` : ''}
+        <div>
+          <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:6px">
+            <label class="fl" style="margin:0">使用方法 / Runbook</label>
+            <button class="btn btn-g btn-sm" onclick="toolboxCopyToolField(${tool.id}, '${toolType}', 'usage_markdown')">复制说明</button>
+          </div>
+          <pre style="margin:0;max-height:260px;overflow:auto;background:rgba(0,0,0,.28);border:1px solid rgba(40,61,90,.45);border-radius:8px;padding:12px;white-space:pre-wrap;word-break:break-word;color:var(--tx);font-size:12px;line-height:1.65">${esc(usage)}</pre>
+        </div>
+        <div>
+          <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:6px">
+            <label class="fl" style="margin:0">多系统制品</label>
+            <button class="btn btn-g btn-sm" onclick="toolboxCopyToolField(${tool.id}, '${toolType}', 'install_path')">复制安装路径</button>
+          </div>
+          <div style="background:rgba(0,0,0,.18);border:1px solid rgba(40,61,90,.35);border-radius:8px;padding:0 10px">${artifactRows}</div>
+        </div>
+      </div>
+    `;
+    const footer = `
+      <button class="btn btn-g" onclick="this.closest('.capability-modal-overlay').remove()">关闭</button>
+      ${pendingUpload
+        ? `<button class="btn btn-p" onclick="openEditBinaryModal(${tool.id}); this.closest('.capability-modal-overlay').remove()">上传制品</button>`
+        : `<button class="btn btn-p" onclick="openDistributeModal(${tool.id}, '${toolType}', '${esc(tool.install_path || '')}'); this.closest('.capability-modal-overlay').remove()">去分发</button>`}
+    `;
+    _openModal(`工具使用方法：${esc(tool.name || tool.file_name || '-')}`, body, footer);
+  };
+
+  window.toolboxCopyToolField = async function(toolId, toolType, field) {
+    const tool = _findTool(toolId, toolType || 'binary');
+    if (!tool) { toast('工具不存在', 'warn'); return; }
+    const text = tool[field] || '';
+    if (!text) { toast('暂无可复制内容', 'warn'); return; }
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(text);
+      } else {
+        const textarea = document.createElement('textarea');
+        textarea.value = text;
+        textarea.style.position = 'fixed';
+        textarea.style.left = '-9999px';
+        document.body.appendChild(textarea);
+        textarea.select();
+        document.execCommand('copy');
+        textarea.remove();
+      }
+      toast('已复制', 'ok');
+    } catch (e) {
+      toast(`复制失败：${e.message}`, 'err');
+    }
+  };
+
+  window.filterScriptTemplates = function(query) {
+    if (!_toolboxSearch.script && isToolboxAutofillValue(query)) {
+      hardenToolboxSearchInputs();
+      return;
+    }
+    _toolboxSearch.script = (query || '').trim();
+    query = String(query || '').toLowerCase();
     const filtered = _allTools.script.filter(t =>
       !query || t.name?.toLowerCase().includes(query) ||
       t.runtime?.toLowerCase().includes(query)
     );
-    renderScriptToolCards(filtered);
+    renderScriptTemplateCards(filtered);
     document.getElementById('countScript').textContent = _allTools.script.length;
   };
 
@@ -235,7 +449,7 @@
       const failReason = formatDistFailureReason(r);
 
       return `
-        <div style="display:grid;grid-template-columns:60px 130px minmax(160px,1fr) minmax(180px,1.2fr) 70px 70px 90px;gap:8px;padding:12px 16px;border-bottom:1px solid rgba(40,61,90,.2);font-size:12px;align-items:center">
+        <div style="display:grid;grid-template-columns:60px 130px minmax(160px,1fr) minmax(180px,1.2fr) 70px 70px;gap:8px;padding:12px 16px;border-bottom:1px solid rgba(40,61,90,.2);font-size:12px;align-items:center">
           <div><span style="background:rgba(0,122,255,.15);color:var(--a);padding:2px 6px;border-radius:4px;font-size:10px">Pod</span></div>
           <div style="color:var(--tx2);font-size:11px">${esc(time)}</div>
           <div>
@@ -245,10 +459,6 @@
           <div title="${esc(failReason.full)}" style="font-size:10px;color:${failReason.text === '-' ? 'var(--tx3)' : '#ff6b6b'};line-height:1.45;word-break:break-word">${esc(failReason.text)}</div>
           <div><span class="badge badge-${statusClass}">${statusText}</span></div>
           <div style="color:var(--tx2);font-size:11px">${duration}</div>
-          <div>
-            <button class="btn btn-g btn-sm" style="font-size:10px" onclick="openDistDetailModal(${r.id})">详情</button>
-            ${r.status === 'failed' ? `<button class="btn btn-p btn-sm" style="font-size:10px" onclick="retryDist(${r.id})">重试</button>` : ''}
-          </div>
         </div>
       `;
     }).join('');
@@ -263,13 +473,18 @@
       .replace(/\s+/g, ' ')
       .trim();
     if (/one of src or dest must be a local file specification/i.test(reason)) {
-      reason = 'kubectl cp 目标路径格式错误（已修复，重试即可）';
+      reason = 'kubectl cp 目标路径格式错误，请重新发起分发';
     }
     return { text: reason.length > 90 ? reason.slice(0, 90) + '…' : reason, full: raw };
   }
 
   window.filterDistHistory = function(query) {
-    query = query.toLowerCase();
+    if (!_toolboxSearch.dist && isToolboxAutofillValue(query)) {
+      hardenToolboxSearchInputs();
+      return;
+    }
+    _toolboxSearch.dist = (query || '').trim();
+    query = String(query || '').toLowerCase();
     const filtered = _distHistoryData.filter(r =>
       !query ||
       (r.tool_name || '').toLowerCase().includes(query) ||
@@ -284,147 +499,6 @@
     btn.parentElement.querySelectorAll('.btn').forEach(b => b.classList.remove('active'));
     btn.classList.add('active');
     renderDistHistory(_distHistoryData);
-  };
-
-  window.retryDist = async function(distId) {
-    if (!confirm('确认重试此分发？')) return;
-    try {
-      await safePost('/tasks/distributions/retry', { dist_id: distId });
-      toast('重试成功', 'ok');
-      loadDistHistory();
-    } catch (e) {
-      toast(`重试失败: ${e.message}`, 'err');
-    }
-  };
-
-  // ═══════════════════════════════════════════════════════════════
-  // 分发详情 Modal
-  // ═══════════════════════════════════════════════════════════════
-
-  window.openDistDetailModal = function(distId) {
-    const modal = document.createElement('div');
-    modal.className = 'dist-modal-overlay';
-    modal.id = `distDetailModal-${distId}`;
-    modal.innerHTML = `
-      <div class="dist-modal" style="width:600px">
-        <div class="dist-modal-header">
-          <h3>分发详情</h3>
-          <button class="btn-close" onclick="closeModal('distDetailModal-${distId}')">✕</button>
-        </div>
-        <div class="dist-modal-body">
-          <div style="display:flex;align-items:center;gap:12px;padding:16px;background:rgba(52,199,89,.08);border:1px solid rgba(52,199,89,.2);border-radius:8px;margin-bottom:20px">
-            <span style="font-size:24px">✓</span>
-            <div>
-              <div style="font-size:14px;font-weight:700;color:#34c759">分发成功</div>
-              <div style="font-size:12px;color:var(--tx2)">耗时 2.3s</div>
-            </div>
-          </div>
-
-          <div style="display:grid;grid-template-columns:1fr 1fr;gap:16px;margin-bottom:20px">
-            <div>
-              <div style="font-size:11px;color:var(--tx2);margin-bottom:4px">分发时间</div>
-              <div style="font-size:13px">2026-06-19 14:32:15</div>
-            </div>
-            <div>
-              <div style="font-size:11px;color:var(--tx2);margin-bottom:4px">分发 ID</div>
-              <div style="font-size:13px;font-family:monospace">dist-a1b2c3d4</div>
-            </div>
-          </div>
-
-          <div style="margin-bottom:20px">
-            <div style="font-size:12px;font-weight:600;color:var(--tx2);margin-bottom:10px">目标信息</div>
-            <div style="background:rgba(0,0,0,.2);border-radius:8px;padding:12px">
-              <div style="display:grid;grid-template-columns:100px 1fr;gap:8px;font-size:12px">
-                <div style="color:var(--tx2)">集群</div><div>prod</div>
-                <div style="color:var(--tx2)">Namespace</div><div>default</div>
-                <div style="color:var(--tx2)">Pod</div><div>pod-a-7cc5f</div>
-                <div style="color:var(--tx2)">安装路径</div><div style="font-family:monospace">/app/arthas/arthas-boot.jar</div>
-              </div>
-            </div>
-          </div>
-
-          <div>
-            <div style="font-size:12px;font-weight:600;color:var(--tx2);margin-bottom:10px">执行日志</div>
-            <div style="background:rgba(0,0,0,.3);border:1px solid rgba(40,61,90,.4);border-radius:6px;padding:12px;font-family:monospace;font-size:11px;max-height:150px;overflow-y:auto">
-              <div style="color:var(--tx3);margin-bottom:4px">[14:32:13] 开始分发</div>
-              <div style="color:var(--tx2);margin-bottom:4px">[14:32:14] 创建目录: mkdir -p /app/arthas</div>
-              <div style="color:var(--tx2);margin-bottom:4px">[14:32:14] 复制文件中...</div>
-              <div style="color:#34c759">[14:32:15] ✓ 分发完成</div>
-            </div>
-          </div>
-        </div>
-        <div class="dist-modal-footer">
-          <button class="btn btn-g btn-sm" onclick="closeModal('distDetailModal-${distId}')">关闭</button>
-          <button class="btn btn-p btn-sm">重新分发</button>
-        </div>
-      </div>
-    `;
-    document.body.appendChild(modal);
-  };
-
-  // ═══════════════════════════════════════════════════════════════
-  // 重试 Modal
-  // ═══════════════════════════════════════════════════════════════
-
-  window.openRetryModal = function(distId, toolId, target) {
-    const modal = document.createElement('div');
-    modal.className = 'dist-modal-overlay';
-    modal.id = `retryModal-${distId}`;
-    modal.innerHTML = `
-      <div class="dist-modal" style="width:560px">
-        <div class="dist-modal-header">
-          <h3>重试分发</h3>
-          <button class="btn-close" onclick="closeModal('retryModal-${distId}')">✕</button>
-        </div>
-        <div class="dist-modal-body">
-          <div style="background:rgba(255,59,48,.08);border:1px solid rgba(255,59,48,.2);border-radius:8px;padding:12px;margin-bottom:16px">
-            <div style="font-size:11px;color:var(--tx2);margin-bottom:6px">失败记录</div>
-            <div style="font-size:12px">
-              <span style="color:var(--tx2)">目标:</span>
-              <span style="font-weight:600">${esc(target || '未知')}</span>
-            </div>
-            <div style="font-size:11px;color:#ff3b30;margin-top:6px">错误: permission denied</div>
-          </div>
-
-          <div style="font-size:12px;font-weight:600;color:var(--tx2);margin-bottom:10px">确认重试目标</div>
-          <div style="display:flex;flex-direction:column;gap:12px">
-            <div style="display:flex;gap:12px">
-              <div style="flex:1">
-                <label style="font-size:12px;color:var(--tx2);display:block;margin-bottom:4px">集群</label>
-                <select class="inp"><option>prod</option></select>
-              </div>
-              <div style="flex:1">
-                <label style="font-size:12px;color:var(--tx2);display:block;margin-bottom:4px">Namespace</label>
-                <select class="inp"><option>default</option></select>
-              </div>
-            </div>
-            <div style="display:flex;gap:12px">
-              <div style="flex:2">
-                <label style="font-size:12px;color:var(--tx2);display:block;margin-bottom:4px">Pod</label>
-                <select class="inp"><option>pod-d-9e1b3</option></select>
-              </div>
-              <div style="flex:1">
-                <label style="font-size:12px;color:var(--tx2);display:block;margin-bottom:4px">容器</label>
-                <select class="inp"><option>app</option></select>
-              </div>
-            </div>
-          </div>
-          <div style="background:rgba(255,149,0,.08);border:1px solid rgba(255,149,0,.2);border-radius:6px;padding:10px;font-size:11px;color:var(--tx2);margin-top:16px">
-            💡 建议: 检查 Pod 写入权限，或尝试使用其他容器
-          </div>
-        </div>
-        <div class="dist-modal-footer">
-          <button class="btn btn-g btn-sm" onclick="closeModal('retryModal-${distId}')">取消</button>
-          <button class="btn btn-p btn-sm" onclick="confirmRetry(${toolId})">确认重试</button>
-        </div>
-      </div>
-    `;
-    document.body.appendChild(modal);
-  };
-
-  window.confirmRetry = function(toolId) {
-    closeModal(`retryModal-*`);
-    openDistributeModal(toolId, 'binary', '/app/arthas/arthas-boot.jar');
   };
 
   // ═══════════════════════════════════════════════════════════════
@@ -526,93 +600,16 @@
                   ${r.error ? `<div style="font-size:10px;color:#ff3b30;margin-top:4px">${esc(r.error)}</div>` : ''}
                 </div>
                 <span class="badge badge-${r.status === 'success' ? 'running' : 'stopped'}" style="font-size:10px">${r.status === 'success' ? '成功' : '失败'}</span>
-                ${r.status === 'failed' ? `<button class="btn btn-p btn-sm" style="font-size:10px" onclick="retrySingleDist(${r.id || 0})">重试</button>` : ''}
               </div>
             `).join('')}
           </div>
         </div>
         <div class="modal-footer">
           <button class="btn btn-g btn-sm" onclick="closeModal('distResultModal')">关闭</button>
-          ${failedCount > 0 ? `<button class="btn btn-p btn-sm" onclick="batchRetryFailed()">重试失败项 (${failedCount})</button>` : ''}
         </div>
       </div>
     `;
     document.body.appendChild(modal);
-  };
-
-  window.retrySingleDist = function(distId) {
-    closeModal('distResultModal');
-    // Open retry modal or directly retry
-    toast('正在重试...', 'info');
-  };
-
-  window.batchRetryFailed = function() {
-    closeModal('distResultModal');
-    toast('批量重试功能开发中', 'info');
-  };
-
-  // ═══════════════════════════════════════════════════════════════
-  // 批量重试 Modal
-  // ═══════════════════════════════════════════════════════════════
-
-  window.openBatchRetryModal = function(failedItems) {
-    const modal = document.createElement('div');
-    modal.className = 'modal-overlay';
-    modal.id = 'batchRetryModal';
-    modal.innerHTML = `
-      <div class="modal" style="width:600px">
-        <div class="modal-header">
-          <h3>批量重试失败项</h3>
-          <button class="btn-close" onclick="closeModal('batchRetryModal')">✕</button>
-        </div>
-        <div class="modal-body">
-          <div style="font-size:12px;color:var(--tx2);margin-bottom:10px">以下分发失败，是否重试？</div>
-          <div style="display:flex;flex-direction:column;gap:8px;margin-bottom:16px">
-            ${failedItems.map(item => `
-              <div style="display:flex;align-items:center;gap:10px;padding:10px;background:rgba(255,59,48,.08);border:1px solid rgba(255,59,48,.2);border-radius:6px">
-                <input type="checkbox" checked class="retry-check" value="${item.id}" style="width:14px;height:14px">
-                <div style="flex:1">
-                  <div style="font-size:12px;font-weight:600">${esc(item.pod || '未知')}</div>
-                  <div style="font-size:11px;color:var(--tx3)">${esc(item.cluster || '')} / ${esc(item.namespace || '')} / ${esc(item.container || '')}</div>
-                  <div style="font-size:10px;color:#ff3b30">${esc(item.error || '未知错误')}</div>
-                </div>
-              </div>
-            `).join('')}
-          </div>
-          <div style="background:rgba(0,122,255,.08);border:1px solid rgba(0,122,255,.2);border-radius:6px;padding:10px;font-size:11px;color:var(--tx2)">
-            💡 批量重试将使用相同的工具和安装路径，仅重新执行分发操作
-          </div>
-        </div>
-        <div class="modal-footer">
-          <button class="btn btn-g btn-sm" onclick="closeModal('batchRetryModal')">取消</button>
-          <button class="btn btn-p btn-sm" onclick="executeBatchRetry()">重试选中项</button>
-        </div>
-      </div>
-    `;
-    document.body.appendChild(modal);
-  };
-
-  window.executeBatchRetry = async function() {
-    const checkboxes = document.querySelectorAll('.retry-check:checked');
-    const ids = Array.from(checkboxes).map(cb => parseInt(cb.value));
-
-    if (ids.length === 0) {
-      toast('请选择要重试的项', 'warn');
-      return;
-    }
-
-    closeModal('batchRetryModal');
-    toast(`正在重试 ${ids.length} 项...`, 'info');
-
-    try {
-      const result = await safePost('/tasks/distributions/batch-retry', { dist_ids: ids });
-      if (result.ok) {
-        toast(`重试完成: ${result.summary.success} 成功, ${result.summary.failed} 失败`, 'ok');
-        openDistResultModal(result.results);
-      }
-    } catch (e) {
-      toast(`重试失败: ${e.message}`, 'err');
-    }
   };
 
   // ═══════════════════════════════════════════════════════════════
@@ -864,7 +861,9 @@
       const result = await safePost('/tasks/tool-packages/catalog/sync', {}, 300000);
       const okCount = (result.results || []).filter(r => r.ok).length;
       const failCount = (result.results || []).filter(r => !r.ok).length;
-      toast(`参考工具同步完成：成功 ${okCount}，失败 ${failCount}`, failCount ? 'warn' : 'ok');
+      const downloadedCount = (result.results || []).filter(r => r.downloaded).length;
+      const uploadCount = (result.results || []).filter(r => r.requires_upload).length;
+      toast(`参考工具同步完成：下载 ${downloadedCount}，待上传 ${uploadCount}，成功 ${okCount}，失败 ${failCount}`, failCount ? 'warn' : 'ok');
       loadBinaryTools();
     } catch (e) {
       toast(`同步参考工具失败：${e.message}`, 'err');
@@ -882,7 +881,6 @@
       launch_command: 'java -jar /tmp/arthas/arthas-boot.jar',
       artifacts: [{
         system: 'universal',
-        source_url: 'https://arthas.aliyun.com/arthas-boot.jar',
         file_name: 'arthas-boot.jar',
         install_path: '/tmp/arthas/arthas-boot.jar'
       }]
@@ -890,12 +888,12 @@
     const body = `
       <div style="display:flex;flex-direction:column;gap:12px">
         <div style="font-size:12px;color:var(--tx2);line-height:1.6">
-        从飞书表格导出 JSON 或 CSV 后粘贴到这里。字段支持中文别名：工具名称、工具类型、下载地址、支持系统、使用方法、启动命令。
+        粘贴后台整理好的工具说明 JSON 或 CSV。这里不从飞书 URL 自动导入制品；说明型条目会先登记为待上传，制品请通过“上传工具”补齐。字段支持中文别名：工具名称、工具类型、支持系统、使用方法、启动命令。
         </div>
         <textarea id="tbImportCatalogJson" class="inp" rows="12" style="font-family:monospace;font-size:12px;resize:vertical" spellcheck="false">${esc(sample)}</textarea>
         <label style="display:flex;align-items:center;gap:8px;font-size:12px;color:var(--tx2)">
-          <input id="tbImportCatalogDownload" type="checkbox" checked>
-          导入后立即下载/登记到本地工具目录
+          <input id="tbImportCatalogDownload" type="checkbox">
+          条目包含可信下载源时才下载；说明型目录请保持未勾选
         </label>
       </div>
     `;
@@ -903,7 +901,7 @@
       <button class="btn btn-g" onclick="this.closest('.capability-modal-overlay').remove()">取消</button>
       <button class="btn btn-p" id="tbImportCatalogBtn">导入目录</button>
     `;
-    const modal = _openModal('导入参考工具目录', body, footer);
+    const modal = _openModal('导入参考说明目录', body, footer);
     modal.querySelector('#tbImportCatalogBtn').onclick = async () => {
       const text = modal.querySelector('#tbImportCatalogJson')?.value || '';
       const download = !!modal.querySelector('#tbImportCatalogDownload')?.checked;
@@ -945,47 +943,71 @@
   function renderBinaryToolCards(packages) {
     const container = document.getElementById('toolboxBinaryTools');
     if (!container) return;
+    const totalCount = (_allTools.binary || []).length;
+    updateSearchFeedback('binary', packages.length, totalCount);
+    updateToolboxMetrics();
     if (packages.length === 0) {
-      container.innerHTML = '<div class="sb-empty">暂无二进制工具<br>点击"上传工具"添加</div>';
+      const hasQuery = !!(_toolboxSearch.binary || '').trim();
+      container.innerHTML = `
+        <div class="toolbox-empty-state">
+          <div class="toolbox-empty-icon">&#8756;</div>
+          <div class="toolbox-empty-title">${hasQuery ? '\u672a\u627e\u5230\u5339\u914d\u5de5\u5177' : '\u6682\u65e0\u4e8c\u8fdb\u5236\u5de5\u5177'}</div>
+          <div class="toolbox-empty-desc">${hasQuery ? '\u6362\u4e2a\u5173\u952e\u8bcd\u8bd5\u8bd5\uff0c\u6216\u6e05\u7a7a\u641c\u7d22\u67e5\u770b\u5168\u90e8\u5de5\u5177\u3002' : '\u4e0a\u4f20\u5236\u54c1\u540e\u5373\u53ef\u6821\u9a8c\u3001\u5206\u53d1\u5230\u76ee\u6807 Pod\u3002'}</div>
+          <div class="toolbox-empty-actions">
+            ${hasQuery ? '<button class="btn btn-g btn-sm" onclick="toolboxClearSearch(\'binary\')">\u6e05\u7a7a\u641c\u7d22</button>' : '<button class="btn btn-p btn-sm" onclick="toolboxUploadBinary()">\u4e0a\u4f20\u5de5\u5177</button>'}
+          </div>
+        </div>`;
       return;
     }
     container.innerHTML = packages.map(p => {
-      const sha = p.sha256 ? `${p.sha256.slice(0, 12)}...` : '未校验';
+      const pendingUpload = toolRequiresUpload(p);
+      const missingArtifacts = toolHasMissingArtifacts(p);
+      const sha = p.sha256 ? `${p.sha256.slice(0, 12)}...` : '\u672a\u6821\u9a8c';
       const statusClass = p.status === 'active' ? 'running' : 'stopped';
-      const statusText = p.status === 'active' ? '可用' : '停用';
+      const statusText = p.status === 'active' ? '\u53ef\u7528' : '\u505c\u7528';
+      const readinessClass = pendingUpload ? 'needs-upload' : missingArtifacts ? 'partial' : p.status === 'active' ? 'ready' : 'inactive';
+      const readinessText = pendingUpload ? '\u5f85\u4e0a\u4f20\u5236\u54c1' : missingArtifacts ? '\u90e8\u5206\u7cfb\u7edf\u5f85\u8865\u9f50' : p.status === 'active' ? '\u53ef\u5206\u53d1' : '\u505c\u7528';
       const displayName = p.file_name || p.name;
       return `
-        <div class="toolbox-card toolbox-card-binary" data-id="${p.id}">
+        <div class="toolbox-card toolbox-card-binary is-${readinessClass}" data-id="${p.id}" data-tool-status="${readinessClass}">
           <div class="toolbox-card-header">
             <div class="toolbox-card-icon">
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/><polyline points="3.27 6.96 12 12.01 20.73 6.96"/><line x1="12" y1="22.08" x2="12" y2="12"/></svg>
             </div>
-            <span class="toolbox-card-name">${esc(displayName)}</span>
-            ${p.is_builtin ? '<span class="badge badge-low">内置</span>' : ''}
+            <span class="toolbox-card-name" title="${esc(displayName)}">${esc(displayName)}</span>
+            ${p.is_builtin ? '<span class="badge badge-low">\u5185\u7f6e</span>' : ''}
             <span class="badge ${statusClass}">${statusText}</span>
+            <span class="toolbox-readiness-pill is-${readinessClass}">${readinessText}</span>
           </div>
           <div class="toolbox-card-meta">
-            <span>类型 ${esc(p.tool_type)}</span>
-            <span>版本 ${esc(p.version || '-')}</span>
-            <span>SHA ${sha}</span>
+            <span><b>\u7c7b\u578b</b>${esc(p.tool_type || '-')}</span>
+            <span><b>\u7248\u672c</b>${esc(p.version || '-')}</span>
+            <span><b>SHA</b>${esc(sha)}</span>
           </div>
           <div class="toolbox-card-systems">${renderSupportedSystems(p)}</div>
           ${renderArtifactSummary(p)}
           <div class="toolbox-card-path">${esc(p.install_path || '-')}</div>
+          ${renderUploadPendingNotice(p)}
           ${renderUsageBlock(p)}
           <div class="toolbox-card-actions">
-            <button class="btn btn-g btn-sm" onclick="openEditBinaryModal(${p.id})">编辑</button>
+            <button class="btn btn-g btn-sm" onclick="openEditBinaryModal(${p.id})">\u7f16\u8f91</button>
             <button class="btn btn-g btn-sm" onclick="toolboxVerify(${p.id})">
               <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg>
-              校验
+              \u6821\u9a8c
             </button>
+            ${pendingUpload ? `
+            <button class="btn btn-p btn-sm" onclick="openEditBinaryModal(${p.id})">
+              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+              \u4e0a\u4f20\u5236\u54c1
+            </button>` : `
             <button class="btn btn-p btn-sm" onclick="openDistributeModal(${p.id}, 'binary', '${esc(p.install_path || '')}')">
               <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg>
-              分发→
+              \u5206\u53d1&rarr;
             </button>
+            `}
             ${!p.is_builtin ? `<button class="btn btn-s btn-sm" onclick="toolboxDeleteBinary(${p.id})">
               <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
-              删除
+              \u5220\u9664
             </button>` : ''}
           </div>
         </div>
@@ -993,33 +1015,29 @@
     }).join('');
   }
 
-  // ═══════════════════════════════════════════════════════════════
-  // 脚本工具
-  // ═══════════════════════════════════════════════════════════════
-
-  async function loadScriptTools() {
+  async function loadScriptTemplates() {
     try {
-      const data = await safeGet('/tasks/script-tools');
-      _allTools.script = data.tools || [];
-      renderScriptToolCards(_allTools.script);
+      const data = await safeGet('/tasks/script-templates');
+      _allTools.script = data.templates || [];
+      renderScriptTemplateCards(_allTools.script);
       document.getElementById('countScript').textContent = _allTools.script.length;
     } catch (e) {
-      console.error('加载脚本工具失败:', e);
+      console.error('加载脚本模板失败:', e);
     }
   }
 
-  window.openEditScriptModal = function(toolId) {
-    const tool = _allTools.script.find(t => t.id === toolId);
-    if (!tool) { toast('脚本不存在', 'warn'); return; }
+  window.openEditTemplateModal = function(templateId) {
+    const template = _allTools.script.find(item => item.id === templateId);
+    if (!template) { toast('脚本模板不存在', 'warn'); return; }
 
     const modal = document.createElement('div');
     modal.className = 'dist-modal-overlay';
-    modal.id = `editScriptModal-${toolId}`;
+    modal.id = `editTemplateModal-${templateId}`;
     modal.innerHTML = `
       <div class="dist-modal" style="width:640px">
         <div class="dist-modal-header">
-          <h3>编辑脚本: ${esc(tool.name)}</h3>
-          <button class="btn-close" onclick="closeModal('editScriptModal-${toolId}')">✕</button>
+          <h3>编辑脚本模板: ${esc(template.name)}</h3>
+          <button class="btn-close" onclick="closeModal('editTemplateModal-${templateId}')">✕</button>
         </div>
         <div class="dist-modal-body">
           <!-- LLM Assist Box -->
@@ -1030,65 +1048,60 @@
             </div>
             <div style="font-size:11px;color:var(--tx2);margin-bottom:10px">描述你想要的改进，AI 会帮你优化脚本</div>
             <div style="display:flex;gap:8px">
-              <input id="llmOptimizeInput-${toolId}" class="inp" placeholder="例如：添加错误处理，支持多线程分析" style="flex:1">
-              <button class="btn btn-p btn-sm" onclick="optimizeScriptWithLLM(${toolId})">优化</button>
+              <input id="llmOptimizeInput-${templateId}" class="inp" placeholder="例如：添加错误处理，支持多线程分析" style="flex:1">
+              <button class="btn btn-p btn-sm" onclick="optimizeScriptWithLLM(${templateId})">优化</button>
             </div>
           </div>
 
           <div style="display:flex;flex-direction:column;gap:14px">
             <div>
               <label style="font-size:12px;font-weight:600;color:var(--tx2);display:block;margin-bottom:6px">脚本名称 *</label>
-              <input id="editScrName-${toolId}" class="inp" value="${esc(tool.name)}">
+              <input id="editScrName-${templateId}" class="inp" value="${esc(template.name)}">
             </div>
             <div style="display:flex;gap:12px">
               <div style="flex:1">
                 <label style="font-size:12px;font-weight:600;color:var(--tx2);display:block;margin-bottom:6px">运行时</label>
-                <select id="editScrRuntime-${toolId}" class="inp">
-                  <option value="python" ${tool.runtime === 'python' ? 'selected' : ''}>Python</option>
-                  <option value="shell" ${tool.runtime === 'shell' ? 'selected' : ''}>Shell</option>
-                  <option value="node" ${tool.runtime === 'node' ? 'selected' : ''}>Node.js</option>
+                <select id="editScrRuntime-${templateId}" class="inp">
+                  <option value="python" ${template.runtime === 'python' ? 'selected' : ''}>Python</option>
+                  <option value="shell" ${template.runtime === 'shell' ? 'selected' : ''}>Shell</option>
                 </select>
               </div>
               <div style="flex:1">
-                <label style="font-size:12px;font-weight:600;color:var(--tx2);display:block;margin-bottom:6px">风险等级</label>
-                <select id="editScrRisk-${toolId}" class="inp">
-                  <option value="low" ${tool.risk_level === 'low' ? 'selected' : ''}>低风险</option>
-                  <option value="medium" ${tool.risk_level === 'medium' ? 'selected' : ''}>中风险</option>
-                  <option value="high" ${tool.risk_level === 'high' ? 'selected' : ''}>高风险</option>
-                </select>
+                <label style="font-size:12px;font-weight:600;color:var(--tx2);display:block;margin-bottom:6px">说明</label>
+                <input id="editScrDesc-${templateId}" class="inp" value="${esc(template.description || '')}">
               </div>
             </div>
             <div>
               <label style="font-size:12px;font-weight:600;color:var(--tx2);display:block;margin-bottom:6px">脚本内容 *</label>
-              <textarea id="editScrBody-${toolId}" class="inp" style="min-height:180px;font-family:monospace;font-size:12px;resize:vertical">${esc(tool.script_body || '')}</textarea>
+              <textarea id="editScrBody-${templateId}" class="inp" style="min-height:180px;font-family:monospace;font-size:12px;resize:vertical">${esc(template.script_body || '')}</textarea>
             </div>
           </div>
         </div>
         <div class="dist-modal-footer">
-          <button class="btn btn-g btn-sm" onclick="closeModal('editScriptModal-${toolId}')">取消</button>
-          <button class="btn btn-p btn-sm" onclick="saveScriptTool(${toolId})">保存</button>
+          <button class="btn btn-g btn-sm" onclick="closeModal('editTemplateModal-${templateId}')">取消</button>
+          <button class="btn btn-p btn-sm" onclick="saveScriptTemplate(${templateId})">保存</button>
         </div>
       </div>
     `;
     document.body.appendChild(modal);
   };
 
-  window.saveScriptTool = async function(toolId) {
-    const name = document.getElementById(`editScrName-${toolId}`)?.value;
-    const runtime = document.getElementById(`editScrRuntime-${toolId}`)?.value;
-    const riskLevel = document.getElementById(`editScrRisk-${toolId}`)?.value;
-    const scriptBody = document.getElementById(`editScrBody-${toolId}`)?.value;
+  window.saveScriptTemplate = async function(templateId) {
+    const name = document.getElementById(`editScrName-${templateId}`)?.value;
+    const runtime = document.getElementById(`editScrRuntime-${templateId}`)?.value;
+    const description = document.getElementById(`editScrDesc-${templateId}`)?.value;
+    const scriptBody = document.getElementById(`editScrBody-${templateId}`)?.value;
 
     if (!name) { toast('请输入脚本名称', 'warn'); return; }
     if (!scriptBody) { toast('请输入脚本内容', 'warn'); return; }
 
     try {
-      await safePut(`/tasks/script-tools/${toolId}`, {
-        name, runtime, risk_level: riskLevel, script_body: scriptBody
+      await safePut(`/tasks/script-templates/${templateId}`, {
+        name, runtime, description, script_body: scriptBody
       });
       toast('保存成功', 'ok');
-      closeModal(`editScriptModal-${toolId}`);
-      loadScriptTools();
+      closeModal(`editTemplateModal-${templateId}`);
+      loadScriptTemplates();
     } catch (e) {
       toast(`保存失败：${e.message}`, 'err');
     }
@@ -1120,11 +1133,23 @@
     }
   };
 
-  function renderScriptToolCards(tools) {
-    const container = document.getElementById('toolboxScriptTools');
+  function renderScriptTemplateCards(templates) {
+    const container = document.getElementById('toolboxScriptTemplates');
     if (!container) return;
-    if (tools.length === 0) {
-      container.innerHTML = '<div class="sb-empty">暂无脚本工具<br>点击"+ 新建"添加</div>';
+    const totalCount = (_allTools.script || []).length;
+    updateSearchFeedback('script', templates.length, totalCount);
+    updateToolboxMetrics();
+    if (templates.length === 0) {
+      const hasQuery = !!(_toolboxSearch.script || '').trim();
+      container.innerHTML = `
+        <div class="toolbox-empty-state">
+          <div class="toolbox-empty-icon">&#955;</div>
+          <div class="toolbox-empty-title">${hasQuery ? '\u672a\u627e\u5230\u5339\u914d\u811a\u672c\u6a21\u677f' : '\u6682\u65e0\u811a\u672c\u6a21\u677f'}</div>
+          <div class="toolbox-empty-desc">${hasQuery ? '\u6e05\u7a7a\u641c\u7d22\u6216\u8f93\u5165\u6a21\u677f\u540d\u3001\u8fd0\u884c\u65f6\u7ee7\u7eed\u7b5b\u9009\u3002' : '\u521b\u5efa\u6a21\u677f\u540e\u53ef\u5728\u4efb\u52a1\u4e2d\u9009\u62e9\u548c\u6267\u884c\u3002'}</div>
+          <div class="toolbox-empty-actions">
+            ${hasQuery ? '<button class="btn btn-g btn-sm" onclick="toolboxClearSearch(\'script\')">\u6e05\u7a7a\u641c\u7d22</button>' : '<button class="btn btn-p btn-sm" onclick="toolboxCreateTemplate()">+ \u65b0\u5efa</button>'}
+          </div>
+        </div>`;
       return;
     }
     const runtimeIcons = {
@@ -1132,86 +1157,32 @@
       shell: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>',
       node: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg>',
     };
-    container.innerHTML = tools.map(t => {
+    container.innerHTML = templates.map(t => {
       const icon = runtimeIcons[t.runtime] || '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>';
       return `
-        <div class="toolbox-card toolbox-card-script" data-id="${t.id}">
+        <div class="toolbox-card toolbox-card-template" data-id="${t.id}" data-tool-status="template">
           <div class="toolbox-card-header">
             <div class="toolbox-card-icon">${icon}</div>
-            <span class="toolbox-card-name">${esc(t.name)}</span>
-            <span class="badge badge-${t.risk_level || 'low'}">${riskText(t.risk_level)}</span>
+            <span class="toolbox-card-name" title="${esc(t.name)}">${esc(t.name)}</span>
+            <span class="toolbox-readiness-pill is-ready">${esc(t.review_status || 'approved')}</span>
           </div>
           <div class="toolbox-card-meta">
-            <span>运行时 ${esc(t.runtime)}</span>
-            ${t.capability_id ? '<span>关联诊断能力</span>' : ''}
+            <span><b>\u8fd0\u884c\u65f6</b>${esc(t.runtime || '-')}</span>
+            ${t.capability_id ? '<span><b>\u80fd\u529b</b>\u5df2\u5173\u8054\u8bca\u65ad\u80fd\u529b</span>' : '<span><b>\u80fd\u529b</b>\u72ec\u7acb\u811a\u672c</span>'}
           </div>
           <div class="toolbox-card-actions">
-            <button class="btn btn-g btn-sm" onclick="openEditScriptModal(${t.id})">
+            <button class="btn btn-g btn-sm" onclick="openEditTemplateModal(${t.id})">
               <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>
-              编辑
+              \u7f16\u8f91
             </button>
-            <button class="btn btn-p btn-sm" onclick="openExecuteModal(${t.id}, '${esc(t.name)}', '${esc(t.command_template || "")}')">
-              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="5 3 19 12 5 21 5 3"/></svg>
-              执行→
-            </button>
-            <button class="btn btn-g btn-sm" onclick="openArthasDocModal('${esc(t.command_template || 'jad').split(' ')[0]}')">
-              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
-              文档
-            </button>
-            <button class="btn btn-s btn-sm" onclick="toolboxDeleteScript(${t.id})">
+            <button class="btn btn-s btn-sm" onclick="toolboxDeleteTemplate(${t.id})">
               <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
-              删除
+              \u5220\u9664
             </button>
           </div>
         </div>
       `;
     }).join('');
-  }
-
-  // ═══════════════════════════════════════════════════════════════
-  // 快捷操作
-  // ═══════════════════════════════════════════════════════════════
-
-  async function loadQuickActions() {
-    try {
-      const data = await safeGet('/tasks/quick-actions');
-      renderQuickActionCards(data.actions || []);
-      updateSummary('statQuick', (data.actions || []).length);
-    } catch (e) {
-      console.error('加载快捷操作失败:', e);
-    }
-  }
-
-  function renderQuickActionCards(actions) {
-    const container = document.getElementById('toolboxQuickActions');
-    if (!container) return;
-    if (actions.length === 0) {
-      container.innerHTML = '<div class="sb-empty">暂无快捷操作<br>点击"+ 新建"添加</div>';
-      return;
-    }
-    container.innerHTML = actions.map(a => `
-      <div class="toolbox-card toolbox-card-quick" data-id="${a.id}">
-        <div class="toolbox-card-header">
-          <div class="toolbox-card-icon">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
-          </div>
-          <span class="toolbox-card-name">${esc(a.name)}</span>
-          <span class="badge badge-${a.risk_level || 'low'}">${riskText(a.risk_level)}</span>
-        </div>
-        <div class="toolbox-card-meta"><span>${esc(a.category || '通用')}</span></div>
-        <div class="toolbox-card-command"><code>${esc(a.command_template)}</code></div>
-        <div class="toolbox-card-actions">
-          <button class="btn btn-p btn-sm" onclick="toolboxExecuteQuick(${a.id})">
-            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="5 3 19 12 5 21 5 3"/></svg>
-            执行
-          </button>
-          ${a.arthas_doc_url ? `<a href="${esc(a.arthas_doc_url)}" target="_blank" class="btn btn-g btn-sm">
-            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
-            文档
-          </a>` : ''}
-        </div>
-      </div>
-    `).join('');
   }
 
   // ═══════════════════════════════════════════════════════════════
@@ -1287,12 +1258,11 @@
     };
   };
 
-  window.toolboxCreateScript = function() {
+  window.toolboxCreateTemplate = function() {
     const body = `
       <div style="display:flex;flex-direction:column;gap:12px">
         <div><label class="fl">脚本名称</label><input id="tbScrName" class="inp" placeholder="例如：GC日志分析"></div>
         <div><label class="fl">运行时</label><select id="tbScrRuntime" class="inp"><option value="python">Python</option><option value="shell">Shell</option><option value="node">Node.js</option></select></div>
-        <div><label class="fl">风险等级</label><select id="tbScrRisk" class="inp"><option value="low">低风险</option><option value="medium">中风险</option><option value="high">高风险</option></select></div>
         <div><label class="fl">说明</label><input id="tbScrDesc" class="inp" placeholder="可选"></div>
         <div><label class="fl">脚本内容</label><textarea id="tbScrBody" class="inp" rows="8" placeholder="#!/usr/bin/env python\nimport sys\n..." style="font-family:monospace;font-size:12px;resize:vertical"></textarea></div>
       </div>
@@ -1301,60 +1271,22 @@
       <button class="btn btn-g" onclick="this.closest('.capability-modal-overlay').remove()">取消</button>
       <button class="btn btn-p" id="tbScrSubmitBtn">创建</button>
     `;
-    const modal = _openModal('新建脚本工具', body, footer);
+    const modal = _openModal('新建脚本模板', body, footer);
     modal.querySelector('#tbScrSubmitBtn').onclick = async () => {
       const name = modal.querySelector('#tbScrName')?.value?.trim();
       const script_body = modal.querySelector('#tbScrBody')?.value?.trim();
       if (!name) { toast('请填写脚本名称', 'warn'); return; }
       if (!script_body) { toast('请填写脚本内容', 'warn'); return; }
       try {
-        await safePost('/tasks/script-tools', {
+        await safePost('/tasks/script-templates', {
           name,
           runtime: modal.querySelector('#tbScrRuntime')?.value || 'python',
-          risk_level: modal.querySelector('#tbScrRisk')?.value || 'low',
           description: modal.querySelector('#tbScrDesc')?.value?.trim() || '',
           script_body,
         });
-        toast('脚本工具已创建', 'ok');
+        toast('脚本模板已创建', 'ok');
         modal.remove();
-        loadScriptTools();
-      } catch (e) { toast(`创建失败：${e.message}`, 'err'); }
-    };
-  };
-
-  window.toolboxCreateQuick = function() {
-    const body = `
-      <div style="display:flex;flex-direction:column;gap:12px">
-        <div><label class="fl">操作名称</label><input id="tbQkName" class="inp" placeholder="例如：查看线程堆栈"></div>
-        <div><label class="fl">分类</label><input id="tbQkCat" class="inp" placeholder="例如：诊断、GC、线程"></div>
-        <div><label class="fl">风险等级</label><select id="tbQkRisk" class="inp"><option value="low">低风险</option><option value="medium">中风险</option><option value="high">高风险</option></select></div>
-        <div><label class="fl">说明</label><input id="tbQkDesc" class="inp" placeholder="可选"></div>
-        <div><label class="fl">命令模板</label><textarea id="tbQkCmd" class="inp" rows="4" placeholder="thread -n 3" style="font-family:monospace;font-size:12px;resize:vertical"></textarea></div>
-        <div><label class="fl">Arthas 文档链接</label><input id="tbQkUrl" class="inp" placeholder="可选，https://arthas.aliyun.com/..."></div>
-      </div>
-    `;
-    const footer = `
-      <button class="btn btn-g" onclick="this.closest('.capability-modal-overlay').remove()">取消</button>
-      <button class="btn btn-p" id="tbQkSubmitBtn">创建</button>
-    `;
-    const modal = _openModal('新建快捷操作', body, footer);
-    modal.querySelector('#tbQkSubmitBtn').onclick = async () => {
-      const name = modal.querySelector('#tbQkName')?.value?.trim();
-      const command_template = modal.querySelector('#tbQkCmd')?.value?.trim();
-      if (!name) { toast('请填写操作名称', 'warn'); return; }
-      if (!command_template) { toast('请填写命令模板', 'warn'); return; }
-      try {
-        await safePost('/tasks/quick-actions', {
-          name,
-          category: modal.querySelector('#tbQkCat')?.value?.trim() || '',
-          risk_level: modal.querySelector('#tbQkRisk')?.value || 'low',
-          description: modal.querySelector('#tbQkDesc')?.value?.trim() || '',
-          command_template,
-          arthas_doc_url: modal.querySelector('#tbQkUrl')?.value?.trim() || '',
-        });
-        toast('快捷操作已创建', 'ok');
-        modal.remove();
-        loadQuickActions();
+        loadScriptTemplates();
       } catch (e) { toast(`创建失败：${e.message}`, 'err'); }
     };
   };
@@ -1374,13 +1306,18 @@
     return _distClusterCache;
   }
 
-  window.openDistributeModal = async function(toolId, toolType, defaultPath) {
+  window.openDistributeModal = async function(toolId, toolType, defaultPath, prefillTarget) {
     // Remove existing modal if any
     const existing = document.getElementById(`distModal-${toolId}`);
     if (existing) existing.remove();
 
     // Get tool info from card
     const tool = _findTool(toolId, toolType) || {};
+    if (toolRequiresUpload(tool)) {
+      toast('该工具还没有可分发制品，请先上传对应系统文件', 'warn');
+      openEditBinaryModal(toolId);
+      return;
+    }
     const artifacts = _distributionArtifacts(tool);
     const primaryArtifact = artifacts[0] || {};
     const card = document.querySelector(`.toolbox-card[data-id="${toolId}"]`);
@@ -1392,7 +1329,7 @@
               <div style="flex:1;display:flex;flex-direction:column;gap:5px">
                 <select id="dist-artifact-${toolId}" class="inp" onchange="distOnArtifactChange(${toolId})">
                   ${artifacts.map((a, index) => `
-                    <option value="${esc(a.system || '')}" data-install-path="${esc(a.install_path || '')}" data-file-name="${esc(a.file_name || '')}" ${index === 0 ? 'selected' : ''}>
+                    <option value="${esc(a.system || '')}" data-install-path="${esc(a.install_path || '')}" data-file-name="${esc(a.file_name || '')}" ${a.file_path ? '' : 'disabled'} ${index === 0 ? 'selected' : ''}>
                       ${esc(_artifactLabel(a))}
                     </option>
                   `).join('')}
@@ -1483,6 +1420,17 @@
         }
       };
     });
+
+    if (prefillTarget) {
+      const target = {
+        cluster: prefillTarget.cluster || prefillTarget.cluster_name || '',
+        namespace: prefillTarget.namespace || 'default',
+        pod: prefillTarget.pod || prefillTarget.pod_name || '',
+        container: prefillTarget.container || '',
+        artifact_system: prefillTarget.artifact_system || '',
+      };
+      setTimeout(() => _fillDistributeForm(toolId, target), 0);
+    }
   };
 
   window.distOnArtifactChange = function(toolId) {
@@ -1573,7 +1521,10 @@
     const ctrEl = document.getElementById(`dist-ctr-${toolId}`);
     const artifactEl = document.getElementById(`dist-artifact-${toolId}`);
 
-    if (artifactEl && target.artifact_system) artifactEl.value = target.artifact_system;
+    if (artifactEl && target.artifact_system) {
+      artifactEl.value = target.artifact_system;
+      distOnArtifactChange(toolId);
+    }
     if (clusterEl) {
       clusterEl.value = target.cluster;
       distOnClusterChange(toolId).then(() => {
@@ -1585,6 +1536,7 @@
               distOnPodChange(toolId).then(() => {
                 if (ctrEl && target.container) {
                   ctrEl.value = target.container;
+                  distOnPodChange(toolId);
                 }
               });
             }
@@ -2176,12 +2128,12 @@
     } catch (e) { toast(`删除失败：${e.message}`, 'err'); }
   };
 
-  window.toolboxDeleteScript = async function(id) {
-    if (!confirm('确认删除此脚本工具？')) return;
+  window.toolboxDeleteTemplate = async function(id) {
+    if (!confirm('确认删除此脚本模板？')) return;
     try {
-      await safeDelete(`/tasks/script-tools/${id}`);
+      await safeDelete(`/tasks/script-templates/${id}`);
       toast('已删除', 'ok');
-      loadScriptTools();
+      loadScriptTemplates();
     } catch (e) { toast(`删除失败：${e.message}`, 'err'); }
   };
 
@@ -2217,6 +2169,7 @@
       const panel = document.getElementById('panel-toolchain-center');
       if (panel && panel.style.display !== 'none') {
         loadBinaryTools();
+        hardenToolboxSearchInputs();
       }
     }, 30000);
   }

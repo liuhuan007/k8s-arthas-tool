@@ -118,7 +118,7 @@ Tables: `users` (username/password_hash/role/status), `user_clusters` (cluster-t
 
 ## Dependencies
 
-Python 3.10+, kubectl 1.20+, target Pod needs Java 8+ with Arthas JAR 3.7+. Python packages: flask>=3.0.0, flask-cors>=4.0.0, flask-login>=0.6.3, bcrypt>=4.0.0.
+Python 3.11+, kubectl 1.20+, target Pod needs Java 8+ with Arthas JAR 3.7+. Python packages: flask>=3.0.0, flask-cors>=4.0.0, flask-login>=0.6.3, bcrypt>=4.0.0.
 
 ## File Locations Reference
 
@@ -129,3 +129,7 @@ Python 3.10+, kubectl 1.20+, target Pod needs Java 8+ with Arthas JAR 3.7+. Pyth
 | `data/profiler/` | Sampling outputs (auto-created) |
 | `rbac.yaml` | Minimal kubectl RBAC permissions |
 | `deploy.sh` | Main deployment script (daemon/systemd/stop/install-arthas) |
+
+## 方向性架构决策门禁
+
+涉及框架大版本、Python 最低版本、同进程/隔离部署、数据库权威、兼容与迁移策略时，Codex 必须先询问用户并获得确认，再写入设计或实施。

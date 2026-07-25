@@ -4,7 +4,7 @@
 本模块提供 AI Agent 对话的 API 路由：
 - POST /api/agent/send_message  发送消息到 AI Agent（流式 SSE）
 
-该端点是 ai_chat.py /api/ai/chat 的前端友好包装：
+该端点是旧前端的兼容入口，内部归属 Diagnosis Agent Harness：
 - 接受 agent-chat.js 的消息格式（单条 message + session_id）
 - 自动获取异常检测事件作为上下文
 - 维护会话消息历史
@@ -16,25 +16,90 @@ Created: 2026-05-26
 
 import json
 import logging
-import threading
-from datetime import datetime
+import secrets
+from datetime import datetime, timezone
 from flask import Blueprint, request, jsonify, Response, stream_with_context
 from flask_login import login_required, current_user
 
-from models.db import db
-from services.agent_harness.contracts import AgentEvent, ServiceKey, event_to_sse_payload
+from models.db import _DbProxy
+from backend.agent.diagnosis_role_registry import get_default_diagnosis_role_registry
+from services.agent_harness.contracts import (
+    AgentEvent,
+    CorrelationResult,
+    DiagnosisScope,
+    DiagnosisPlan,
+    event_to_sse_payload,
+    normalize_security_key,
+    sanitize_model_analysis,
+)
+from services.agent_harness.action_executor import ActionExecutor
+from services.agent_harness.context_assembler import ContextAssembler
+from services.agent_harness.diagnosis_planner import DiagnosisPlanner
 from services.agent_harness.diagnostic_reporter import DeterministicDiagnosisReporter
+from services.agent_harness.agent_coordinator_factory import build_agent_coordinator
 from services.agent_harness.problem_analyzer import ProblemAnalyzer
+from services.agent_harness.scope_resolver import ScopeResolver
+from services.agent_harness.safety_gate import AgentEventConfirmationStore
 from services.agent_harness.session_store import get_agent_session_store
+from services.agent_harness.task_center_bridge import AgentTaskCenterBridge
+from services.agent_harness.capability_registry import get_default_capability_registry
+from services.agent_harness.correlation_analyzer import CorrelationAnalyzer
+from services.agent_harness.contracts import Evidence
+from services.agent_harness.evidence_collector import EvidenceCollector
+from services.agent_harness.report_context import (
+    load_current_plan,
+    load_evidence,
+    load_hypotheses,
+)
+from services.agent_harness.report_writer import (
+    ReportConflictError,
+    ReportDataCorruptError,
+    ReportGenerationError,
+    ReportNotFoundError,
+    ReportWriter,
+)
+from services.agent_harness.case_promoter import CasePromotionError, CasePromoter
+from services.agent_harness.memory_candidate_extractor import MemoryCandidateError, MemoryCandidateExtractor
 
 log = logging.getLogger(__name__)
 
 agent_bp = Blueprint('agent', __name__)
+db = _DbProxy()
+_OWNED_SESSION_CONTEXT_MAX_CHARS = 2048
 
-# 会话消息缓存（内存中，重启丢失，符合会话语义）
-_sessions: dict = {}  # session_id -> {'messages': [...], 'user_id': int, 'created_at': str}
-_sessions_lock = threading.Lock()
 
+def _without_connection_id(value):
+    if type(value) is dict:
+        return {
+            key: _without_connection_id(child)
+            for key, child in value.items()
+            if normalize_security_key(key) != "connection_id"
+        }
+    if type(value) in {list, tuple}:
+        return [_without_connection_id(item) for item in value]
+    return value
+
+
+def _resolve_agent_runtime_scope_target(scope: DiagnosisScope, user_id: int):
+    """复用 MCP/Task Center 的 service/workload 到 Ready Pod 解析边界。"""
+    from api.mcp_proxy import resolve_runtime_scope_target
+
+    try:
+        return resolve_runtime_scope_target(scope, user_id)
+    except PermissionError:
+        raise
+    except Exception as exc:
+        return {
+            "status": "unresolved",
+            "reason": str(exc) or "runtime target cannot be resolved",
+        }
+
+
+def _agent_scope_resolver() -> ScopeResolver:
+    return ScopeResolver(
+        database=db,
+        k8s_resolver=_resolve_agent_runtime_scope_target,
+    )
 
 @agent_bp.route('/api/agent/send_message', methods=['POST'])
 @login_required
@@ -49,7 +114,7 @@ def send_message():
         "stream": true
     }
 
-    响应：SSE 流，与 /api/ai/chat 格式一致
+    响应：Diagnosis Agent 兼容 SSE 流
     """
     d = request.json or {}
     message = (d.get('message') or '').strip()
@@ -60,114 +125,263 @@ def send_message():
     if not message:
         return jsonify({"success": False, "error": "消息不能为空"}), 400
 
-    # 获取或创建会话
-    if not session_id:
-        import secrets
-        session_id = secrets.token_hex(8)
+    store = get_agent_session_store(database=db)
+    session = store.get_session(session_id, user_id=current_user.id) if session_id else {}
+    if session and session.get("scope_corrupt"):
+        return jsonify({
+            "success": False,
+            "status": "corrupt_session_scope",
+            "error": "session scope is corrupt",
+        }), 409
 
-    with _sessions_lock:
-        session = _get_or_create_session(session_id, current_user.id)
-
-    # 获取异常事件上下文
-    anomaly_context = _fetch_anomaly_context(connection_id)
-    analysis = ProblemAnalyzer().analyze(message, {
-        "connection_id": connection_id,
-        "service_name": d.get("service_name", ""),
-        "cluster_name": d.get("cluster_name", ""),
-        "namespace": d.get("namespace", ""),
-        "preferred_pod_name": d.get("preferred_pod_name", ""),
-    })
-    anomaly_events = _fetch_anomaly_events_list(connection_id) if stream else []
-
-    # 将用户消息加入会话历史
-    with _sessions_lock:
-        session['messages'].append({
-            'role': 'user',
-            'content': message,
-        })
-
-        # 限制历史长度（保留最近 20 条消息）
-        if len(session['messages']) > 20:
-            session['messages'] = session['messages'][-20:]
-
-    # 复用 ai_chat 的核心逻辑
-    from api.ai_chat import _get_connection_info, _stream_chat, _sync_chat, DEFAULT_SYSTEM_PROMPT
-
-    # 获取 AI 配置
-    config = db.fetch_one('SELECT * FROM ai_config WHERE user_id = ?', (current_user.id,))
-    if not config:
-        reason = "未配置 AI 模型，已使用本地规则生成可执行的智能诊断建议。"
-        if stream:
-            return _fallback_diagnosis_response(session, session_id, analysis, reason, anomaly_events)
-        return _fallback_diagnosis_json(session, analysis, reason)
-
-    is_ollama = config.get('provider') == 'ollama' or 'ollama' in (config.get('base_url') or '').lower() or 'localhost:11434' in (config.get('base_url') or '')
-    if not config.get('api_key') and not is_ollama:
-        reason = "AI 模型缺少 API Key，已使用本地规则生成可执行的智能诊断建议。"
-        if stream:
-            return _fallback_diagnosis_response(session, session_id, analysis, reason, anomaly_events)
-        return _fallback_diagnosis_json(session, analysis, reason)
-
-    # 构建系统提示词
-    conn_info = _get_connection_info(connection_id)
-    system_msg = config.get('system_prompt') or DEFAULT_SYSTEM_PROMPT
-    if conn_info:
-        system_msg += f"\n\n当前诊断环境:\n{conn_info}"
-    if anomaly_context:
-        system_msg += f"\n\n{anomaly_context}"
-
-    # 插入系统提示词
-    messages_for_llm = [{"role": "system", "content": system_msg}] + list(session['messages'])
-
-    # 调用流式对话
-    if stream:
-        try:
-            resp = _stream_chat(config, messages_for_llm, connection_id)
-        except Exception as e:
-            log.exception("AI stream failed, fallback to deterministic diagnosis: %s", e)
-            return _fallback_diagnosis_response(
-                session,
-                session_id,
-                analysis,
-                f"AI 模型调用失败，已使用本地规则生成诊断建议：{e}",
-                anomaly_events,
-            )
-
-        return _wrap_stream_response(resp, session, session_id, anomaly_events, analysis)
+    if session:
+        scope = DiagnosisScope.from_dict(session["scope"])
     else:
-        # 非流式：直接调用
         try:
-            result = _sync_chat(config, messages_for_llm, connection_id)
-        except Exception as e:
-            log.exception("AI sync failed, fallback to deterministic diagnosis: %s", e)
-            return _fallback_diagnosis_json(
-                session,
-                analysis,
-                f"AI 模型调用失败，已使用本地规则生成诊断建议：{e}",
-            )
-        # 尝试从结果中提取 AI 回复
-        try:
-            data = result.get_json() if hasattr(result, 'get_json') else None
-            if data and data.get('message'):
-                with _sessions_lock:
-                    session['messages'].append({
-                        'role': 'assistant',
-                        'content': data['message'].get('content', ''),
-                    })
-        except Exception:
-            pass
+            scope = _scope_from_request(d, message)
+        except ValueError as exc:
+            return jsonify({"success": False, "error": str(exc)}), 400
+
+    scope = _agent_scope_resolver().resolve(scope, current_user.id)
+    requested_connection_id = connection_id
+    visible_connection_id = str(scope.runtime_target.get("connection_id") or "")
+    if requested_connection_id and (
+        scope.runtime_target.get("status") != "resolved"
+        or not visible_connection_id
+        or requested_connection_id != visible_connection_id
+    ):
+        return jsonify({
+            "success": False,
+            "status": "runtime_target_unavailable",
+            "error": "runtime target is unavailable",
+        }), 403
+    connection_id = visible_connection_id
+
+    if session:
+        store.update_session(session["id"], current_user.id, scope=scope)
+    else:
+        session = store.create_session(
+            current_user.id,
+            d.get("scene") or "diagnosis",
+            scope,
+            message,
+            session_id=secrets.token_hex(8),
+        )
+    session_id = session["id"]
+
+    anomaly_context = _fetch_anomaly_context(connection_id)
+    analysis = sanitize_model_analysis(ProblemAnalyzer().analyze(message, scope=scope))
+    anomaly_events = _fetch_anomaly_events_list(connection_id) if stream else []
+    store.append_event(
+        session_id,
+        AgentEvent(
+            "message",
+            {"role": "system", "content": _bounded_scope_context_text(scope)},
+            status="completed",
+        ),
+        user_id=current_user.id,
+    )
+    store.append_event(
+        session_id,
+        AgentEvent("message", {"role": "user", "content": message}, status="completed"),
+        user_id=current_user.id,
+    )
+    store.append_event(
+        session_id,
+        AgentEvent("analysis", analysis, status="completed"),
+        user_id=current_user.id,
+    )
+
+    reason = (
+        "兼容入口仅返回 Diagnosis Agent Harness 的确定性分析；"
+        "请使用 /api/agent/sessions/* 完成专家、计划、执行和报告闭环。"
+    )
+    if anomaly_context:
+        analysis = dict(analysis)
+        analysis["anomaly_context_available"] = True
+    if stream:
+        return _fallback_diagnosis_response(
+            store,
+            session_id,
+            current_user.id,
+            analysis,
+            reason,
+            anomaly_events,
+        )
+    return _fallback_diagnosis_json(
+        store,
+        session_id,
+        current_user.id,
+        analysis,
+        reason,
+    )
+
+
+def _recent_model_messages(store, session_id: str, user_id: int) -> list:
+    events = store.list_recent_events(
+        session_id,
+        user_id=user_id,
+        limit=50,
+        event_type="message",
+    )
+    system_messages = [
+        event["payload"]
+        for event in events
+        if event["payload"].get("role") == "system"
+    ]
+    conversation = [
+        event["payload"]
+        for event in events
+        if event["payload"].get("role") in {"user", "assistant"}
+    ][-20:]
+    messages = []
+    if system_messages:
+        messages.append(system_messages[-1])
+    messages.extend(conversation)
+    return messages
+
+
+def _scope_context_text(scope: DiagnosisScope) -> str:
+    lines = [
+        f"Diagnosis scope: {scope.stable_key()}",
+        f"Scope type: {scope.scope_type}",
+    ]
+    field_names = {
+        "service": ("cluster_name", "namespace", "service_name"),
+        "workload": (
+            "cluster_name",
+            "namespace",
+            "workload_kind",
+            "workload_name",
+        ),
+        "pod": ("cluster_name", "namespace", "pod_name", "container_name"),
+        "node": ("cluster_name", "node_name"),
+        "cluster": ("cluster_name",),
+        "incident": ("incident_id",),
+    }[scope.scope_type]
+    for field_name in field_names:
+        value = getattr(scope, field_name)
+        if value:
+            lines.append(f"{field_name}: {value}")
+    runtime_status = scope.runtime_target.get("status") or "unknown"
+    lines.append(f"Runtime status: {runtime_status}")
+    return "\n".join(lines)
+
+
+def _bounded_scope_context_text(scope: DiagnosisScope) -> str:
+    return _scope_context_text(scope)[:_OWNED_SESSION_CONTEXT_MAX_CHARS]
+
+
+def _attach_session_id_to_sync_response(result, session_id: str):
+    if not hasattr(result, "get_json"):
         return result
+    status_code = getattr(result, "status_code", 200)
+    if status_code >= 400:
+        return result
+    data = result.get_json(silent=True)
+    if not isinstance(data, dict):
+        return result
+    data["session_id"] = session_id
+    result.set_data(json.dumps(data, ensure_ascii=False))
+    result.content_type = "application/json; charset=utf-8"
+    return result
 
 
-def _get_or_create_session(session_id: str, user_id: int) -> dict:
-    """获取或创建会话（调用方需持有 _sessions_lock）"""
-    if session_id not in _sessions:
-        _sessions[session_id] = {
-            'messages': [],
-            'user_id': user_id,
-            'created_at': datetime.now().isoformat(),
-        }
-    return _sessions[session_id]
+def _scope_from_request(data: dict, problem: str) -> DiagnosisScope:
+    explicit_scope = data.get("scope")
+    if isinstance(explicit_scope, DiagnosisScope):
+        return DiagnosisScope.from_dict(explicit_scope.to_dict())
+    if isinstance(explicit_scope, dict):
+        return DiagnosisScope.from_dict(explicit_scope)
+
+    connection_id = data.get("connection_id") or ""
+    if not isinstance(connection_id, str):
+        raise ValueError("connection_id must be a string")
+    cluster_name = data.get("cluster_name") or ""
+    namespace = data.get("namespace") or ""
+    pod_name = data.get("pod_name") or data.get("preferred_pod_name") or ""
+    if connection_id:
+        parts = connection_id.split("/")
+        cluster_name = cluster_name or (parts[0] if len(parts) > 0 else "")
+        namespace = namespace or (parts[1] if len(parts) > 1 else "")
+        pod_name = pod_name or (parts[2].split("@", 1)[0] if len(parts) > 2 else "")
+
+    runtime_target = {
+        key: value
+        for key, value in {
+            "connection_id": connection_id,
+            "pod_name": pod_name,
+            "container_name": data.get("container_name") or data.get("container") or "",
+            "java_pid": data.get("java_pid"),
+        }.items()
+        if value not in (None, "")
+    }
+    scope_type = data.get("scope_type") or ""
+    if not isinstance(scope_type, str):
+        raise ValueError("scope_type must be a string")
+    scope_type = scope_type.lower()
+    if scope_type == "incident" or data.get("incident_id"):
+        return DiagnosisScope(
+            scope_type="incident",
+            incident_id=data.get("incident_id") or "",
+            related_scopes=data.get("related_scopes") or [],
+            metadata=data.get("metadata") or {},
+        )
+    if scope_type == "node" or data.get("node_name"):
+        return DiagnosisScope(
+            scope_type="node",
+            cluster_name=cluster_name,
+            node_name=data.get("node_name") or "",
+            metadata=data.get("metadata") or {},
+        )
+    if scope_type == "workload" or data.get("workload_name"):
+        return DiagnosisScope(
+            scope_type="workload",
+            cluster_name=cluster_name,
+            namespace=namespace,
+            workload_kind=data.get("workload_kind") or "",
+            workload_name=data.get("workload_name") or "",
+            runtime_target=runtime_target,
+            metadata=data.get("metadata") or {},
+        )
+    if scope_type == "pod" or pod_name:
+        return DiagnosisScope(
+            scope_type="pod",
+            cluster_name=cluster_name,
+            namespace=namespace,
+            pod_name=pod_name,
+            pod_uid=data.get("pod_uid"),
+            container_name=data.get("container_name") or data.get("container") or "",
+            runtime_target=runtime_target,
+            metadata=data.get("metadata") or {},
+        )
+
+    service_name = data.get("service_name") or ""
+    if not service_name:
+        match = ProblemAnalyzer.SERVICE_PATTERN.search(problem or "")
+        service_name = match.group(1) if match else ""
+    if scope_type == "cluster" or (cluster_name and not service_name):
+        return DiagnosisScope(
+            scope_type="cluster",
+            cluster_name=cluster_name,
+            metadata=data.get("metadata") or {},
+        )
+    if not cluster_name and not namespace and not service_name:
+        metadata = dict(data.get("metadata") or {})
+        metadata.setdefault("compatibility_source", "unscoped_chat")
+        return DiagnosisScope(
+            scope_type="incident",
+            incident_id=data.get("incident_id") or f"chat-{secrets.token_hex(8)}",
+            metadata=metadata,
+        )
+    return DiagnosisScope(
+        scope_type="service",
+        cluster_name=cluster_name,
+        namespace=namespace,
+        service_name=service_name,
+        runtime_target=runtime_target,
+        metadata=data.get("metadata") or {},
+    )
 
 
 @agent_bp.route('/api/agent/sessions', methods=['POST'])
@@ -175,29 +389,27 @@ def _get_or_create_session(session_id: str, user_id: int) -> dict:
 def create_agent_session():
     d = request.json or {}
     problem = (d.get('problem') or d.get('message') or '').strip()
-    service_name = (d.get('service_name') or '').strip()
-    cluster_name = (d.get('cluster_name') or '').strip()
-    namespace = (d.get('namespace') or '').strip()
     if not problem:
         return jsonify({"success": False, "error": "问题描述不能为空"}), 400
 
-    context = {
-        "service_name": service_name,
-        "cluster_name": cluster_name,
-        "namespace": namespace,
-        "connection_id": d.get("connection_id", ""),
-        "preferred_pod_name": d.get("preferred_pod_name", ""),
-    }
-    analysis = ProblemAnalyzer().analyze(problem, context)
-    service_data = analysis["problem"]["service_key"]
-    service_key = ServiceKey(
-        service_name=service_data.get("service_name", ""),
-        cluster_name=service_data.get("cluster_name", ""),
-        namespace=service_data.get("namespace", ""),
+    try:
+        scope = _scope_from_request(d, problem)
+    except ValueError as exc:
+        return jsonify({"success": False, "error": str(exc)}), 400
+    scope = _agent_scope_resolver().resolve(scope, current_user.id)
+    analysis = sanitize_model_analysis(ProblemAnalyzer().analyze(problem, scope=scope))
+    store = get_agent_session_store(database=db)
+    session = store.create_session(
+        current_user.id,
+        d.get("scene") or "diagnosis",
+        scope,
+        problem,
     )
-    store = get_agent_session_store()
-    session = store.create_session(current_user.id, service_key, problem, context)
-    store.append_event(session["session_id"], AgentEvent("analysis", analysis))
+    store.append_event(
+        session["session_id"],
+        AgentEvent("analysis", analysis, status="completed"),
+        user_id=current_user.id,
+    )
     return jsonify({"success": True, "session": session, "analysis": analysis})
 
 
@@ -205,33 +417,712 @@ def create_agent_session():
 @login_required
 def analyze_agent_session(session_id: str):
     d = request.json or {}
-    store = get_agent_session_store()
-    session = store.get_session(session_id)
-    if not session or session.get("user_id") != current_user.id:
+    store = get_agent_session_store(database=db)
+    session = store.get_session(session_id, user_id=current_user.id)
+    if not session:
         return jsonify({"success": False, "error": "会话不存在"}), 404
+    if session.get("scope_corrupt"):
+        return jsonify({
+            "success": False,
+            "status": "corrupt_session_scope",
+            "error": "session scope is corrupt",
+        }), 409
 
     problem = (d.get("problem") or session.get("problem") or "").strip()
-    context = dict(session.get("context") or {})
-    analysis = ProblemAnalyzer().analyze(problem, context)
-    store.append_event(session_id, AgentEvent("analysis", analysis))
-    return jsonify({"success": True, "analysis": analysis})
+    try:
+        persisted_scope = DiagnosisScope.from_dict(session["scope"])
+        request_scope = d.get("scope")
+        if request_scope is not None:
+            request_scope = (
+                request_scope
+                if isinstance(request_scope, DiagnosisScope)
+                else DiagnosisScope.from_dict(request_scope)
+            )
+            if request_scope.stable_key() != persisted_scope.stable_key():
+                return jsonify({
+                    "success": False,
+                    "status": "stable_scope_mismatch",
+                    "error": "stable scope cannot be replaced",
+                }), 409
+    except ValueError as exc:
+        return jsonify({"success": False, "error": str(exc)}), 400
+    scope = _agent_scope_resolver().resolve(persisted_scope, current_user.id)
+    store.update_session(session_id, current_user.id, problem=problem, scope=scope)
+    analysis = sanitize_model_analysis(ProblemAnalyzer().analyze(problem, scope=scope))
+    store.append_event(
+        session_id,
+        AgentEvent("analysis", analysis, status="completed"),
+        user_id=current_user.id,
+    )
+    return jsonify({"success": True, "analysis": analysis, "scope": scope.to_dict()})
+
+
+@agent_bp.route('/api/agent/sessions/<session_id>/plan', methods=['POST'])
+@login_required
+def plan_agent_session(session_id: str):
+    data = request.get_json(silent=True) or {}
+    if not isinstance(data, dict):
+        return jsonify({"success": False, "error": "JSON object body is required"}), 400
+    legacy_role_fields = {
+        "expert" + "_key",
+        "selected_" + "expert" + "_key",
+    } & set(data)
+    if legacy_role_fields:
+        return jsonify({"success": False, "error": "legacy role fields are not supported"}), 400
+    store = get_agent_session_store(database=db)
+    session = store.get_session(session_id, user_id=current_user.id)
+    if not session:
+        return jsonify({"success": False, "error": "session not found"}), 404
+    if session.get("scope_corrupt"):
+        return jsonify({"success": False, "status": "corrupt_session_scope", "error": "session scope is corrupt"}), 409
+    if str(session.get("status") or "active").lower() == "closed":
+        return jsonify({"success": False, "status": "session_closed", "error": "session is closed"}), 409
+
+    try:
+        persisted_scope = DiagnosisScope.from_dict(session["scope"])
+        request_scope = data.get("scope")
+        if request_scope is not None:
+            request_scope = (
+                request_scope
+                if isinstance(request_scope, DiagnosisScope)
+                else DiagnosisScope.from_dict(request_scope)
+            )
+            if request_scope.stable_key() != persisted_scope.stable_key():
+                return jsonify({
+                    "success": False,
+                    "status": "stable_scope_mismatch",
+                    "error": "stable scope cannot be replaced",
+                }), 409
+        problem = str(data.get("problem") or session.get("problem") or "").strip()
+        context = ContextAssembler(session_store=store, scope_resolver=_agent_scope_resolver()).assemble(
+            persisted_scope,
+            problem,
+            current_user.id,
+            session_id=session_id,
+        )
+        role_registry = get_default_diagnosis_role_registry()
+        coordinator = build_agent_coordinator(
+            role_registry=role_registry,
+            session_store=store,
+        )
+        selected_role_key = data.get("selected_role_key") or data.get("role_key")
+        tasks = coordinator.coordinate(context, selected_role_key=selected_role_key)
+        for task in tasks:
+            store.append_event(
+                session_id,
+                AgentEvent(
+                    "role_start",
+                    {
+                        "task_id": task.id,
+                        "role_key": task.role_key,
+                        "status": "running",
+                    },
+                    status="running",
+                    role_key=task.role_key,
+                    round_index=0,
+                ),
+                user_id=current_user.id,
+            )
+        results = coordinator.run(context, tasks)
+        for result in results:
+            result_payload = sanitize_model_analysis(result.to_dict())
+            result_payload.pop("model_metadata", None)
+            if result.status == "failed":
+                result_payload["error"] = "Diagnosis role analysis failed"
+            store.append_event(
+                session_id,
+                AgentEvent(
+                    "role_result",
+                    result_payload,
+                    status=result.status,
+                    role_key=result.role_key,
+                    round_index=0,
+                ),
+                user_id=current_user.id,
+            )
+
+        registry = get_default_capability_registry(role_registry=role_registry)
+        runtime_scope = DiagnosisScope.from_dict(persisted_scope.to_dict())
+        runtime_scope.runtime_target = dict(context.runtime_target)
+        capabilities = []
+        for task in tasks:
+            role = registry.get_role(task.role_key)
+            if role is None:
+                continue
+            capabilities.extend(registry.list_available(runtime_scope, role, current_user.id))
+        plan = DiagnosisPlanner().build_plan(context, results, capabilities)
+        plan = DiagnosisPlan.from_dict(_without_connection_id(plan.to_dict()))
+        store.append_event(
+            session_id,
+            AgentEvent("plan", {"plan": plan.to_dict()}, status="completed", round_index=0),
+            user_id=current_user.id,
+        )
+        execution_events = _task8_action_executor(store).advance_current_cpu_plan(
+            session_id,
+            current_user.id,
+        )
+        public_execution_events = [
+            _without_connection_id(event.to_dict()) for event in execution_events
+        ]
+        pending_confirmation = None
+        for event in execution_events:
+            if event.event_type != "need_confirmation":
+                continue
+            payload = event.payload if isinstance(event.payload, dict) else {}
+            pending_confirmation = {
+                "status": "needs_confirmation",
+                "action_id": event.action_id,
+                "risk_level": str(payload.get("risk_level") or "medium"),
+                "reason": str(
+                    payload.get("reason")
+                    or "CPU sampling consumes target resources and creates an artifact"
+                ),
+            }
+            break
+        return jsonify({
+            "success": True,
+            "session_id": session_id,
+            "scope": _without_connection_id(runtime_scope.to_dict()),
+            "plan": _without_connection_id(plan.to_dict()),
+            "execution_events": public_execution_events,
+            "pending_confirmation": pending_confirmation,
+        })
+    except PermissionError as exc:
+        return jsonify({"success": False, "error": str(exc)}), 403
+    except ValueError as exc:
+        return jsonify({"success": False, "error": str(exc)}), 409
+    except Exception as exc:
+        log.exception("Agent plan creation failed: %s", exc)
+        return jsonify({"success": False, "error": "unable to create diagnosis plan"}), 500
+
+
+def _task9_current_plan(store, session_id: str, user_id: int):
+    try:
+        return load_current_plan(store, session_id, user_id)
+    except LookupError:
+        raise
+    except ValueError as exc:
+        raise ValueError(str(exc)) from exc
+
+
+def _task9_hypotheses(plan: DiagnosisPlan, events: list[dict]) -> list[dict]:
+    plan_event = next((event for event in reversed(events) if event.get("type") == "plan"), None)
+    if plan_event is None:
+        raise ValueError("current_plan_missing")
+    return load_hypotheses(plan_event, plan)
+
+
+def _task9_evidence_from_events(events: list[dict], plan_event: dict, plan: DiagnosisPlan, session_id: str):
+    return load_evidence(events, plan_event, plan, session_id)
+
+
+def _task9_filter_evidence(evidence: list[Evidence], request_args):
+    raw_ids = request_args.get("evidence_ids", "")
+    if isinstance(raw_ids, (list, tuple, set)):
+        evidence_ids = {str(item).strip() for item in raw_ids if str(item).strip()}
+    else:
+        evidence_ids = {item.strip() for item in str(raw_ids).split(",") if item.strip()}
+    start = request_args.get("start") or request_args.get("from") or ""
+    end = request_args.get("end") or request_args.get("to") or ""
+    if bool(start) != bool(end):
+        raise ValueError("evidence time filter requires start and end")
+    if start and end:
+        try:
+            start = datetime.fromisoformat(start.replace("Z", "+00:00"))
+            end = datetime.fromisoformat(end.replace("Z", "+00:00"))
+        except ValueError as exc:
+            raise ValueError("invalid evidence time filter") from exc
+        if start.tzinfo is None:
+            start = start.replace(tzinfo=timezone.utc)
+        if end.tzinfo is None:
+            end = end.replace(tzinfo=timezone.utc)
+        if start > end:
+            raise ValueError("evidence time filter is inverted")
+    filtered = []
+    for item in evidence:
+        if evidence_ids and item.evidence_id not in evidence_ids:
+            continue
+        if start and end:
+            item_start = datetime.fromisoformat(item.time_range["start"])
+            item_end = datetime.fromisoformat(item.time_range["end"])
+            if item_end < start or item_start > end:
+                continue
+        filtered.append(item)
+    return filtered
+
+
+def _task9_public_evidence_context(session_id: str, store, user_id: int, request_args):
+    session, events, plan_event, plan = _task9_current_plan(store, session_id, user_id)
+    evidence = _task9_evidence_from_events(events, plan_event, plan, session_id)
+    evidence = _task9_filter_evidence(evidence, request_args)
+    return session, plan, evidence
+
+
+@agent_bp.route('/api/agent/sessions/<session_id>/evidence', methods=['GET'])
+@login_required
+def list_agent_session_evidence(session_id: str):
+    store = get_agent_session_store(database=db)
+    try:
+        session, plan, evidence = _task9_public_evidence_context(
+            session_id,
+            store,
+            current_user.id,
+            request.args,
+        )
+    except LookupError:
+        return jsonify({"success": False, "error": "session not found"}), 404
+    except ValueError as exc:
+        status = 409
+        if str(exc) == "session_closed":
+            status = 409
+        return jsonify({"success": False, "status": str(exc), "error": str(exc)}), status
+    items = [item.to_dict() for item in evidence]
+    return jsonify(
+        {
+            "success": True,
+            "session_id": session_id,
+            "plan_id": plan.plan_id,
+            "evidence_items": items,
+            "evidence": items[0] if items else None,
+        }
+    )
+
+
+@agent_bp.route('/api/agent/sessions/<session_id>/correlate', methods=['POST'])
+@login_required
+def correlate_agent_session(session_id: str):
+    data = request.get_json(silent=True)
+    if data is None:
+        data = {}
+    if not isinstance(data, dict):
+        return jsonify({"success": False, "error": "JSON object body is required"}), 400
+    allowed = {"evidence_ids", "start", "end", "from", "to"}
+    if set(data) - allowed:
+        return jsonify({"success": False, "error": "correlate accepts only evidence selectors"}), 400
+    store = get_agent_session_store(database=db)
+    try:
+        session, events, plan_event, plan = _task9_current_plan(store, session_id, current_user.id)
+        evidence = _task9_evidence_from_events(events, plan_event, plan, session_id)
+        selector = {
+            key: value
+            for key, value in data.items()
+            if key in {"evidence_ids", "start", "end", "from", "to"}
+        }
+        evidence = _task9_filter_evidence(evidence, selector)
+        hypotheses = _task9_hypotheses(plan, events)
+        result = CorrelationAnalyzer().analyze(session.get("problem") or "", hypotheses, evidence)
+        result_payload = result.to_dict()
+        event = AgentEvent(
+            "correlation",
+            {
+                "plan_id": plan.plan_id,
+                "scope_key": result.scope_key,
+                **result_payload,
+            },
+            session_id=session_id,
+            status=result.status,
+        )
+        store.append_event(session_id, event, user_id=current_user.id)
+    except LookupError:
+        return jsonify({"success": False, "error": "session not found"}), 404
+    except ValueError as exc:
+        return jsonify({"success": False, "status": str(exc), "error": str(exc)}), 409
+    return jsonify(
+        {
+            "success": True,
+            "session_id": session_id,
+            "plan_id": plan.plan_id,
+            "facts": result_payload["facts"],
+            "inferences": result_payload["inferences"],
+            "unresolved_items": result_payload["unresolved_items"],
+            "correlation": result_payload,
+        }
+    )
+
+
+def _task10_body(allowed_fields):
+    data = request.get_json(silent=True)
+    if data is None:
+        return {}
+    if not isinstance(data, dict):
+        raise ValueError("JSON object body is required")
+    unknown = sorted(set(data) - set(allowed_fields))
+    if unknown:
+        raise ValueError("unsupported report request field")
+    return data
+
+
+def _task10_error_response(exc):
+    if isinstance(exc, (ReportNotFoundError,)):
+        return jsonify({"success": False, "error": "report not found"}), 404
+    if isinstance(exc, ReportConflictError):
+        return jsonify({"success": False, "error": str(exc)}), 409
+    if isinstance(exc, (ReportDataCorruptError, ReportGenerationError)):
+        return jsonify({"success": False, "error": "report generation failed"}), 500
+    if isinstance(exc, CasePromotionError):
+        return jsonify({"success": False, "error": str(exc)}), 400
+    if isinstance(exc, MemoryCandidateError):
+        return jsonify({"success": False, "error": str(exc)}), 400
+    log.exception("Task 10 report operation failed: %s", exc)
+    return jsonify({"success": False, "error": "report operation failed"}), 500
+
+
+def _task10_owned_session(session_id: str):
+    session = get_agent_session_store(database=db).get_session(session_id, user_id=current_user.id)
+    if not session:
+        return None, (jsonify({"success": False, "error": "session not found"}), 404)
+    if session.get("scope_corrupt"):
+        return None, (jsonify({"success": False, "status": "corrupt_session_scope", "error": "corrupt session scope"}), 409)
+    return session, None
+
+
+def _task10_writer(store):
+    return ReportWriter(database=db, session_store=store)
+
+
+def _task10_report_for_session(writer, session_id: str, user_id: int, report_id: str | None):
+    report = writer.get_report(report_id, user_id) if report_id else writer.get_latest_generated(session_id, user_id)
+    if not report or report.get("session_id") != session_id or report.get("status") != "generated":
+        raise ReportNotFoundError("generated report not found")
+    return report
+
+
+@agent_bp.route("/api/agent/sessions/<session_id>/report", methods=["POST"])
+@login_required
+def create_agent_report(session_id: str):
+    session, error = _task10_owned_session(session_id)
+    if error:
+        return error
+    try:
+        _task10_body(set())
+        result = _task10_writer(get_agent_session_store(database=db)).generate(session_id, current_user.id)
+        return jsonify({"success": True, "report": result}), 201
+    except ValueError as exc:
+        return jsonify({"success": False, "error": str(exc)}), 400
+    except Exception as exc:
+        return _task10_error_response(exc)
+
+
+@agent_bp.route("/api/agent/sessions/<session_id>/report/regenerate", methods=["POST"])
+@login_required
+def regenerate_agent_report(session_id: str):
+    session, error = _task10_owned_session(session_id)
+    if error:
+        return error
+    try:
+        _task10_body(set())
+        result = _task10_writer(get_agent_session_store(database=db)).regenerate(session_id, current_user.id)
+        return jsonify({"success": True, "report": result}), 201
+    except ValueError as exc:
+        return jsonify({"success": False, "error": str(exc)}), 400
+    except Exception as exc:
+        return _task10_error_response(exc)
+
+
+@agent_bp.route("/api/agent/sessions/<session_id>/reports", methods=["GET"])
+@login_required
+def list_agent_reports(session_id: str):
+    session, error = _task10_owned_session(session_id)
+    if error:
+        return error
+    try:
+        writer = _task10_writer(get_agent_session_store(database=db))
+        reports = writer.list_reports(session_id, current_user.id)
+        status_getter = getattr(writer, "get_status", None)
+        status = status_getter(session_id, current_user.id) if callable(status_getter) else None
+        return jsonify({"success": True, "session_id": session_id, "status": status, "reports": reports})
+    except Exception as exc:
+        return _task10_error_response(exc)
+
+
+@agent_bp.route("/api/agent/sessions/<session_id>/reports/<report_id>", methods=["GET"])
+@login_required
+def get_agent_report(session_id: str, report_id: str):
+    session, error = _task10_owned_session(session_id)
+    if error:
+        return error
+    try:
+        report = _task10_writer(get_agent_session_store(database=db)).get_report(report_id, current_user.id)
+        if report.get("session_id") != session_id:
+            raise ReportNotFoundError("report not found")
+        return jsonify({"success": True, "report": report})
+    except Exception as exc:
+        return _task10_error_response(exc)
+
+
+@agent_bp.route("/api/agent/sessions/<session_id>/promote-case", methods=["POST"])
+@login_required
+def promote_agent_case(session_id: str):
+    session, error = _task10_owned_session(session_id)
+    if error:
+        return error
+    try:
+        data = _task10_body({"report_id"})
+        writer = _task10_writer(get_agent_session_store(database=db))
+        report = _task10_report_for_session(writer, session_id, current_user.id, data.get("report_id"))
+        result = CasePromoter(database=db, report_writer=writer).promote(report["report_id"], current_user.id)
+        return jsonify({"success": True, "case": result}), 201 if result.get("created", True) else 200
+    except ValueError as exc:
+        return jsonify({"success": False, "error": str(exc)}), 400
+    except Exception as exc:
+        return _task10_error_response(exc)
+
+
+@agent_bp.route("/api/agent/sessions/<session_id>/memory-candidates", methods=["POST"])
+@login_required
+def append_agent_memory_candidates(session_id: str):
+    session, error = _task10_owned_session(session_id)
+    if error:
+        return error
+    try:
+        data = _task10_body({"report_id", "evidence_case_ids"})
+        evidence_case_ids = data.get("evidence_case_ids")
+        if evidence_case_ids is not None:
+            if not isinstance(evidence_case_ids, list) or any(type(item) is not int or item < 1 for item in evidence_case_ids):
+                raise ValueError("evidence_case_ids must be a list of positive integers")
+        writer = _task10_writer(get_agent_session_store(database=db))
+        report = _task10_report_for_session(writer, session_id, current_user.id, data.get("report_id"))
+        result = MemoryCandidateExtractor(report_writer=writer).append(report, current_user.id, evidence_case_ids=evidence_case_ids)
+        return jsonify({"success": True, "candidates": result}), 201
+    except ValueError as exc:
+        return jsonify({"success": False, "error": str(exc)}), 400
+    except Exception as exc:
+        return _task10_error_response(exc)
+
+
+def _task8_action_executor(store):
+    registry = get_default_capability_registry()
+    bridge = AgentTaskCenterBridge(
+        preflight_runner=_agent_task_preflight_runner,
+        execution_runner=_agent_task_execution_runner,
+        capability_registry=registry,
+        confirmation_store=AgentEventConfirmationStore(
+            database=getattr(store, "_db", None),
+        ),
+    )
+    return ActionExecutor(
+        session_store=store,
+        scope_resolver=_agent_scope_resolver(),
+        capability_registry=registry,
+        safety_gate=getattr(bridge, "_safety_gate", None),
+        bridge=bridge,
+    )
+
+
+def _agent_action_response(event: AgentEvent):
+    confirmation_reason = event.payload.get("reason_code") if isinstance(event.payload, dict) else ""
+    is_retryable_confirmation = event.event_type == "need_confirmation" and confirmation_reason not in {
+        "confirmation_required",
+        "",
+    }
+    evidence_items = event.payload.get("evidence_items") if isinstance(event.payload, dict) else []
+    evidence_status = ""
+    if isinstance(evidence_items, list) and evidence_items and isinstance(evidence_items[0], dict):
+        evidence_status = str(evidence_items[0].get("status") or "").lower()
+    event_status = str(getattr(event, "status", "") or "").lower()
+    is_running = event.event_type == "tool_start" and event_status == "running"
+    payload = {
+        "success": (event.event_type in {"evidence", "need_confirmation", "need_action"} or is_running)
+        and not is_retryable_confirmation
+        and evidence_status not in {"failed", "cancelled", "corrupt"},
+        "event": event.to_dict(),
+    }
+    if event.event_type == "evidence":
+        payload["run_id"] = event.payload.get("run_id")
+        payload["artifacts"] = event.payload.get("artifacts", [])
+    if is_running:
+        payload["status"] = "running"
+        payload["run_id"] = event.run_id or event.payload.get("run_id")
+        payload["profiler_task_id"] = event.payload.get("profiler_task_id") or ""
+    if event.event_type in {"deny", "failed"}:
+        payload["success"] = False
+    if event_status in {"failed", "cancelled", "corrupt", "error"}:
+        payload["success"] = False
+    response = jsonify(payload)
+    response.status_code = 200 if payload["success"] else 409
+    return response
+
+
+@agent_bp.route('/api/agent/sessions/<session_id>/actions/<action_id>/confirm', methods=['POST'])
+@login_required
+def confirm_agent_session_action(session_id: str, action_id: str):
+    data = request.get_json(silent=True)
+    if data is None:
+        data = {}
+    if not isinstance(data, dict) or data:
+        return jsonify({"success": False, "error": "confirmation body cannot override action fields"}), 400
+    store = get_agent_session_store(database=db)
+    session = store.get_session(session_id, user_id=current_user.id)
+    if not session:
+        return jsonify({"success": False, "error": "session not found"}), 404
+    if session.get("scope_corrupt"):
+        return jsonify({"success": False, "status": "corrupt_session_scope", "error": "session scope is corrupt"}), 409
+    try:
+        executor = _task8_action_executor(store)
+        event = executor.execute(
+            session_id,
+            action_id,
+            confirmed=True,
+            user_id=current_user.id,
+        )
+    except PermissionError as exc:
+        return jsonify({"success": False, "error": str(exc)}), 403
+    except ValueError as exc:
+        return jsonify({"success": False, "error": str(exc)}), 409
+    return _agent_action_response(event)
+
+
+@agent_bp.route('/api/agent/sessions/<session_id>/execute', methods=['POST'])
+@login_required
+def execute_agent_session_action(session_id: str):
+    data = request.get_json(silent=True) or {}
+    if not isinstance(data, dict):
+        return jsonify({"success": False, "error": "JSON object body is required"}), 400
+    if set(data) - {"action_id", "confirmed"}:
+        return jsonify({"success": False, "error": "execute accepts only persisted action_id and confirmed"}), 400
+    action_id = data.get("action_id")
+    if not isinstance(action_id, str) or not action_id.strip():
+        return jsonify({"success": False, "error": "action_id is required"}), 400
+    if "confirmed" in data and type(data["confirmed"]) is not bool:
+        return jsonify({"success": False, "error": "confirmed must be a boolean"}), 400
+    store = get_agent_session_store(database=db)
+    session = store.get_session(session_id, user_id=current_user.id)
+    if not session:
+        return jsonify({"success": False, "error": "session not found"}), 404
+    try:
+        event = _task8_action_executor(store).execute(
+            session_id,
+            action_id.strip(),
+            confirmed=data.get("confirmed", False),
+            user_id=current_user.id,
+        )
+    except PermissionError as exc:
+        return jsonify({"success": False, "error": str(exc)}), 403
+    except ValueError as exc:
+        return jsonify({"success": False, "error": str(exc)}), 409
+    return _agent_action_response(event)
+
+
+def _agent_task_preflight_runner(draft: dict, user_id: int) -> dict:
+    try:
+        task = _build_task_center_task_from_agent_draft(draft, user_id=user_id)
+    except ValueError as exc:
+        return {
+            "can_run": False,
+            "status": "invalid",
+            "message": str(exc),
+        }
+
+    from api import task_center
+    return task_center._preflight_task_definition(task, user_id)
+
+
+def _agent_task_execution_runner(draft: dict, user_id: int, execution_mode: str) -> dict:
+    from api import task_center
+    task = _build_task_center_task_from_agent_draft(draft, user_id=user_id)
+    return task_center._execute_task_definition(task, user_id, execution_mode)
+
+
+def _build_task_center_task_from_agent_draft(draft: dict, user_id: int | None = None) -> dict:
+    from api import task_center
+
+    payload = _task_center_payload_from_agent_draft(draft)
+    task, error_response = task_center._build_task_definition_payload(
+        payload,
+        user_id=user_id,
+    )
+    if error_response:
+        raise ValueError(_task_center_error_message(error_response))
+    return task
+
+
+def _task_center_payload_from_agent_draft(draft: dict) -> dict:
+    params = _parse_json_object(draft.get("params_json"))
+    target = _parse_json_object(draft.get("target_json"))
+    explicit_target = draft.get("target") if isinstance(draft.get("target"), dict) else {}
+    if explicit_target:
+        target.update(explicit_target)
+
+    source_snapshot = draft.get("source_snapshot")
+    if not isinstance(source_snapshot, dict):
+        source_snapshot = params.get("source_snapshot") if isinstance(params.get("source_snapshot"), dict) else {}
+    tool_params = draft.get("tool_params")
+    if not isinstance(tool_params, dict):
+        tool_params = params.get("tool_params") if isinstance(params.get("tool_params"), dict) else {}
+
+    execution_mode = draft.get("execution_mode") or (
+        "pod" if any(target.get(key) for key in ("cluster_name", "namespace", "pod_name", "service_name")) else "node"
+    )
+
+    return {
+        "name": draft.get("name") or "Agent task action",
+        "execution_mode": execution_mode,
+        "runtime": draft.get("runtime") or "shell",
+        "script_body": draft.get("script_body") or "",
+        "template_id": draft.get("template_id") or params.get("template_id"),
+        "execution_source": draft.get("execution_source") or params.get("execution_source") or "inline_script",
+        "tool_package_id": draft.get("tool_package_id") or params.get("tool_package_id"),
+        "capability_id": draft.get("capability_id") or params.get("capability_id"),
+        "source_snapshot": source_snapshot,
+        "tool_params": tool_params,
+        "params": params,
+        "target": target,
+        "timeout_seconds": draft.get("timeout_seconds") or params.get("timeout_seconds"),
+    }
+
+
+def _parse_json_object(value):
+    if isinstance(value, dict):
+        return dict(value)
+    if not value:
+        return {}
+    try:
+        parsed = json.loads(value)
+    except (TypeError, json.JSONDecodeError):
+        return {}
+    return parsed if isinstance(parsed, dict) else {}
+
+
+def _task_center_error_message(error_response) -> str:
+    response = error_response[0] if isinstance(error_response, tuple) else error_response
+    if hasattr(response, "get_json"):
+        payload = response.get_json(silent=True) or {}
+        return payload.get("error") or payload.get("message") or "任务中心草稿无效"
+    return "任务中心草稿无效"
 
 
 @agent_bp.route('/api/agent/sessions/<session_id>/events', methods=['GET'])
 @login_required
 def stream_agent_session_events(session_id: str):
-    store = get_agent_session_store()
-    session = store.get_session(session_id)
-    if not session or session.get("user_id") != current_user.id:
+    store = get_agent_session_store(database=db)
+    session = store.get_session(session_id, user_id=current_user.id)
+    if not session:
         return jsonify({"success": False, "error": "会话不存在"}), 404
+    try:
+        after_sequence = max(0, int(request.args.get("after_sequence", 0)))
+    except (TypeError, ValueError):
+        return jsonify({"success": False, "error": "after_sequence must be an integer"}), 400
 
     def generate():
-        for event in store.list_events(session_id):
+        for event in store.list_events(
+            session_id,
+            user_id=current_user.id,
+            after_sequence=after_sequence,
+        ):
             yield event_to_sse_payload(
                 AgentEvent(
                     event.get("type", "message"),
-                    event.get("payload", {}),
+                    ActionExecutor._redact_payload(event.get("payload", {})),
                     session_id=session_id,
+                    status=event.get("status", "pending"),
+                    role_key=event.get("role_key", ""),
+                    run_id=event.get("run_id", ""),
+                    hypothesis_id=event.get("hypothesis_id", ""),
+                    plan_step_id=event.get("plan_step_id", ""),
+                    action_id=event.get("action_id", ""),
+                    round_index=event.get("round_index", 0),
+                    sequence_no=event.get("sequence_no", 0),
+                    created_at=event.get("created_at") or "",
                 )
             )
 
@@ -329,15 +1220,20 @@ def _fetch_anomaly_events_list(connection_id: str) -> list:
         return []
 
 
-def _fallback_diagnosis_json(session: dict, analysis: dict, reason: str):
+def _fallback_diagnosis_json(store, session_id: str, user_id: int, analysis: dict, reason: str):
     content = DeterministicDiagnosisReporter().build_content(analysis, reason)
-    with _sessions_lock:
-        session['messages'].append({
-            'role': 'assistant',
-            'content': content,
-        })
+    store.append_event(
+        session_id,
+        AgentEvent(
+            "message",
+            {"role": "assistant", "content": content},
+            status="completed",
+        ),
+        user_id=user_id,
+    )
     return jsonify({
         "success": True,
+        "session_id": session_id,
         "mode": "deterministic_fallback",
         "analysis": analysis,
         "message": {
@@ -347,16 +1243,39 @@ def _fallback_diagnosis_json(session: dict, analysis: dict, reason: str):
     })
 
 
-def _fallback_diagnosis_response(session: dict, session_id: str, analysis: dict, reason: str, anomaly_events: list = None):
+def _fallback_diagnosis_response(
+    store,
+    session_id: str,
+    user_id: int,
+    analysis: dict,
+    reason: str,
+    anomaly_events: list = None,
+):
     content = DeterministicDiagnosisReporter().build_content(analysis, reason)
     return Response(
-        stream_with_context(_iter_fallback_diagnosis_events(session, analysis, content, anomaly_events)),
+        stream_with_context(
+            _iter_fallback_diagnosis_events(
+                store,
+                session_id,
+                user_id,
+                analysis,
+                content,
+                anomaly_events,
+            )
+        ),
         content_type='text/event-stream',
         headers={'Cache-Control': 'no-cache'},
     )
 
 
-def _iter_fallback_diagnosis_events(session: dict, analysis: dict, content: str, anomaly_events: list = None):
+def _iter_fallback_diagnosis_events(
+    store,
+    session_id: str,
+    user_id: int,
+    analysis: dict,
+    content: str,
+    anomaly_events: list = None,
+):
     if anomaly_events:
         yield "data: " + json.dumps({
             'type': 'anomaly_events',
@@ -374,19 +1293,31 @@ def _iter_fallback_diagnosis_events(session: dict, analysis: dict, content: str,
         'mode': 'deterministic_fallback',
     }, ensure_ascii=False) + "\n\n"
 
-    with _sessions_lock:
-        session['messages'].append({
-            'role': 'assistant',
-            'content': content,
-        })
+    store.append_event(
+        session_id,
+        AgentEvent(
+            "message",
+            {"role": "assistant", "content": content},
+            status="completed",
+        ),
+        user_id=user_id,
+    )
 
     yield "data: " + json.dumps({
         'type': 'done',
+        'session_id': session_id,
         'mode': 'deterministic_fallback',
     }, ensure_ascii=False) + "\n\n"
 
 
-def _wrap_stream_response(resp, session: dict, session_id: str, anomaly_events: list = None, analysis: dict = None):
+def _wrap_stream_response(
+    resp,
+    store,
+    session_id: str,
+    user_id: int,
+    anomaly_events: list = None,
+    analysis: dict = None,
+):
     """包装流式响应，捕获 AI 回复并存入会话历史
 
     如果有异常事件，在流开始前先发送 anomaly_events SSE 事件。
@@ -411,34 +1342,45 @@ def _wrap_stream_response(resp, session: dict, session_id: str, anomaly_events: 
 
         full_content = ''
         for chunk in original_generate:
-            # 解码 chunk
             if isinstance(chunk, bytes):
                 chunk_str = chunk.decode('utf-8', errors='replace')
             else:
                 chunk_str = str(chunk)
 
-            # 尝试从 SSE 数据中提取内容
+            transformed_lines = []
             for line in chunk_str.split('\n'):
                 if line.startswith('data: '):
                     data_str = line[6:].strip()
                     if not data_str:
+                        transformed_lines.append(line)
                         continue
                     try:
                         data = json.loads(data_str)
-                        if data.get('type') == 'content':
+                        event_type = data.get('type')
+                        is_terminal = event_type in {'done', 'error'} or (
+                            event_type is None and 'error' in data
+                        )
+                        if event_type == 'content':
                             full_content += data.get('content', '')
-                        elif data.get('type') == 'done':
-                            # 流结束，保存 AI 回复到会话
+                        elif is_terminal:
+                            data['session_id'] = session_id
+                            line = "data: " + json.dumps(data, ensure_ascii=False)
+                        if event_type == 'done':
                             if full_content:
-                                with _sessions_lock:
-                                    session['messages'].append({
-                                        'role': 'assistant',
-                                        'content': full_content,
-                                    })
-                    except (json.JSONDecodeError, Exception):
+                                store.append_event(
+                                    session_id,
+                                    AgentEvent(
+                                        "message",
+                                        {"role": "assistant", "content": full_content},
+                                        status="completed",
+                                    ),
+                                    user_id=user_id,
+                                )
+                    except Exception:
                         pass
+                transformed_lines.append(line)
 
-            yield chunk
+            yield '\n'.join(transformed_lines)
 
     return Response(
         stream_with_context(wrapped_generate()),
@@ -451,24 +1393,17 @@ def _wrap_stream_response(resp, session: dict, session_id: str, anomaly_events: 
 @login_required
 def clear_session(session_id: str):
     """清空会话历史"""
-    with _sessions_lock:
-        if session_id in _sessions:
-            del _sessions[session_id]
-    return jsonify({"success": True})
+    deleted = get_agent_session_store(database=db).delete_session(session_id, current_user.id)
+    return jsonify({"success": True, "deleted": deleted})
 
 
 @agent_bp.route('/api/agent/sessions', methods=['GET'])
 @login_required
 def list_sessions():
     """列出当前用户的会话"""
-    with _sessions_lock:
-        sessions = [
-            {
-                'session_id': sid,
-                'message_count': len(session.get('messages', [])),
-                'created_at': session.get('created_at', ''),
-            }
-            for sid, session in _sessions.items()
-            if session.get('user_id') == current_user.id
-        ]
+    try:
+        limit = max(1, min(int(request.args.get("limit", 50)), 200))
+    except (TypeError, ValueError):
+        return jsonify({"success": False, "error": "limit must be an integer"}), 400
+    sessions = get_agent_session_store(database=db).list_sessions(current_user.id, limit=limit)
     return jsonify({"success": True, "sessions": sessions})

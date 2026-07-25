@@ -1,7 +1,7 @@
 # 合并状态说明
 
 > **状态**: Historical Plan / 需按 JVM 诊断 Agent 纠偏  
-> **当前权威**: `docs/specs/15-jvm-diagnosis-agent-platform.md`、`docs/specs/16-diagnosis-ontology-model.md`、`docs/specs/11-agent-integration-architecture.md` 顶部合并说明  
+> **当前权威**: `docs/specs/15-intelligent-diagnosis-agent-platform.md`、`docs/specs/16-diagnosis-ontology-model.md`、`docs/specs/11-agent-integration-architecture.md` 顶部合并说明
 > **处理规则**: 本计划仅保留 SDK 适配、Fallback、会话管理、Tool Gateway 等工程任务；产品入口、上下文模型和工具选择逻辑必须改为服务诊断工作台。Agent 不再要求用户选择 Arthas/K8s/Ops 分组，而是根据服务画像、诊断意图和能力就绪状态内部编排。
 
 ---

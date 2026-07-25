@@ -83,6 +83,9 @@ const WORKSPACE_DEEP_LINK_ALIAS = {
   'arthas-console': 'console',
   terminal: 'terminal',
   monitor: 'monitor',
+  agent: 'agent',
+  'intelligent-diagnosis': 'agent',
+  'diagnosis-agent': 'agent',
   filebrowser: 'files',
   files: 'files',
   hotfix: 'hotfix',
@@ -96,7 +99,7 @@ const WORKSPACE_DEEP_LINK_ALIAS = {
   alerts: 'alerts',
 };
 
-const WORKSPACE_MANAGED_TABS = ['monitor', 'sampling', 'console', 'terminal', 'files', 'history', 'hotfix', 'diag'];
+const WORKSPACE_MANAGED_TABS = ['monitor', 'agent', 'sampling', 'console', 'terminal', 'files', 'history', 'hotfix', 'diag'];
 
 function normalizeWorkspaceDeepLinkTab(rawTab) {
   const key = String(rawTab || '').trim().replace(/^#/, '').toLowerCase();
@@ -173,6 +176,9 @@ function setMainShellMode(mode) {
   if (legacyPanels) legacyPanels.style.display = isWorkspace ? 'none' : 'flex';
   if (!isWorkspace && window.ConnectionWorkspace && typeof ConnectionWorkspace.restoreLegacyPanel === 'function') {
     ConnectionWorkspace.restoreLegacyPanel();
+  }
+  if (!isWorkspace && typeof refreshMainShellChrome === 'function') {
+    refreshMainShellChrome();
   }
 }
 
@@ -282,15 +288,45 @@ function navigateToTaskCenter(panel) {
 
 // 诊断中心子面板导航（侧边栏导航模式）
 function navigateToDiagnosis(section) {
+  if (section === 'ai') section = 'agent';
+  var diagnosisAgentEntry = document.querySelector('.diagnosis-agent-entry');
+  if (diagnosisAgentEntry) diagnosisAgentEntry.setAttribute('data-active-section', section || 'quick');
   setMainShellMode('legacy');
   if (typeof switchTab === 'function' && document.getElementById('panel-diagnosis-cap')) {
     switchTab('diagnosis-cap');
   } else {
-    window.location.href = '/diagnosis-center';
+    window.location.href = '/diagnosis-center?section=' + encodeURIComponent(section || 'quick');
   }
   setTimeout(function () {
     if (typeof dcSwitchSection === 'function') dcSwitchSection(section);
+    var navTab = {
+      quick: 'diagnosis-cap',
+      scenario: 'diagnosis-scenario',
+      agent: 'diagnosis-ai',
+      history: 'diagnosis-history'
+    }[section] || 'diagnosis-cap';
+    if (typeof highlightActiveNav === 'function') highlightActiveNav(navTab);
   }, 100);
+}
+
+function openIntelligentDiagnosis() {
+  var focusConnection = window.ConnectionStore && typeof ConnectionStore.getFocusConnection === 'function'
+    ? ConnectionStore.getFocusConnection()
+    : null;
+  if (focusConnection && window.ConnectionWorkspace && typeof ConnectionWorkspace.switchTab === 'function') {
+    if (typeof window.showWorkspace === 'function') {
+      window.showWorkspace();
+    } else {
+      setMainShellMode('workspace');
+    }
+    ConnectionWorkspace.switchTab('agent');
+    return;
+  }
+  if (typeof window.openDiagnosisAgent === 'function') window.openDiagnosisAgent();
+}
+
+function openLegacyAIDiagnosis() {
+  navigateToDiagnosis('ai');
 }
 
 // ── 侧边栏激活高亮（独立页面也用到） ────────────────────────────────────────
@@ -344,6 +380,18 @@ function updateConnectionBarVisibility(tab) {
   const head = document.querySelector('#legacyPanels > .workspace-head');
   if (head) head.style.display = window.__hideConnStatusBar ? 'none' : '';
 }
+
+function refreshMainShellChrome() {
+  if (window.__mainShellMode !== 'legacy') return;
+  var tab = window.__currentLegacyTab || '';
+  if (!tab) {
+    var currentPanel = document.querySelector('#legacyPanels > .panels > .panel.on');
+    tab = currentPanel && currentPanel.id ? currentPanel.id.replace('panel-', '') : '';
+  }
+  if (tab) updateConnectionBarVisibility(tab);
+}
+
+window.refreshMainShellChrome = refreshMainShellChrome;
 
 function openTaskCenter() {
   switchTab('task-center');
@@ -1277,7 +1325,7 @@ function _initConnectionStore() {
   console.log('[app-ui] ConnectionStore synced');
 }
 
-// 同步模块内部状态到 window，供 ai-chat.js / 外部组件读取
+// 同步模块内部状态到 window，供诊断工作台组件读取
 function _mergeExternalConnectionState() {
   // ✅ 优先从 ConnectionStore 获取
   if (typeof ConnectionStore !== 'undefined') {
@@ -1474,7 +1522,7 @@ const WORKSPACE_META = {
   terminal: { kicker: 'Pod Terminal', title: '终端', sub: '通过 kubectl exec 进入目标 Pod，不依赖 Arthas' },
   monitor: { kicker: 'Pod Monitor', title: 'Pod 监控', sub: '查看 CPU、内存、网络、磁盘和事件等 Pod 级指标' },
   filebrowser: { kicker: 'File Browser', title: '文件下载', sub: '浏览和下载 Pod 内文件，不依赖 Arthas' },
-  ai: { kicker: 'AI Assistant', title: 'AI 助手', sub: '结合连接上下文进行诊断分析和命令建议' },
+  ai: { kicker: 'Intelligent Diagnosis', title: '智能诊断', sub: '诊断入口会自动跳转到统一智能诊断工作台' },
   'model-config': { kicker: 'Model Config', title: '模型配置', sub: '配置大模型供应商、Base URL、模型名称和系统提示词' },
   'mcp-center': { kicker: 'MCP Access', title: 'MCP 接入', sub: '管理 MCP Token 和客户端接入配置，按需加载配置详情' },
   diag: { kicker: 'Diagnosis', title: '性能诊断', sub: '按场景组织 JVM 与 Pod 诊断流程' },
@@ -3184,8 +3232,10 @@ async function _restoreActiveConnection(conn, savedLevel) {
 }
 
 function switchTab(n) {
+  if (n === 'ai' || n === 7) { navigateToDiagnosis('agent'); return; }
   const tabMap = {0:'connections', 1:'profiler', 2:'console', 3:'hotfix', 4:'terminal', 5:'monitor', 6:'filebrowser', 7:'ai', 8:'model-config', 9:'mcp-center', 10:'task-center', 11:'toolchain-center', 12:'history', 13:'diag', 14:'skill-management', 15:'cluster-management', 16:'user-management', 17:'audit-logs', 18:'alerts'};
   const tab = typeof n === 'number' ? tabMap[n] : n;
+  window.__currentLegacyTab = tab;
   const previousShellMode = window.__mainShellMode || 'workspace';
   setMainShellMode('legacy');
 
@@ -3230,6 +3280,13 @@ function switchTab(n) {
   // 清除任务中心子面板的高亮（不在 allTabs 中）
   if (tab !== 'task-center') {
     ['task-schedules', 'task-runs', 'task-scripts'].forEach(function (subTab) {
+      document.querySelectorAll('[data-nav-tab="' + subTab + '"]').forEach(function (el) {
+        el.classList.remove('on');
+      });
+    });
+  }
+  if (tab !== 'diagnosis-cap') {
+    ['diagnosis-scenario', 'diagnosis-ai', 'diagnosis-history'].forEach(function (subTab) {
       document.querySelectorAll('[data-nav-tab="' + subTab + '"]').forEach(function (el) {
         el.classList.remove('on');
       });
@@ -4987,6 +5044,13 @@ const RENDERERS = {
     if(r.action === 'forceGc' || r.forceGc) {
       return `<span style="color:#4ade80">✓ Force GC completed</span>`;
     }
+    if(r.value != null) {
+      return `<div class="r-sec-lbl">🛠 VMTool Result</div>` +
+        R.kv('Value', `<span style="color:#4ade80;word-break:break-all;font-family:var(--mono)">${esc(String(r.value))}</span>`);
+    }
+    if(r.message) {
+      return `<div style="color:#f87171;white-space:pre-wrap">✗ ${esc(r.message)}</div>`;
+    }
     const instances = r.instances || r.objects || r.result || [];
     if(!Array.isArray(instances)) return RENDERERS._fallback(r);
     let html = `<div style="color:#565f89;font-size:11px;margin-bottom:6px">${instances.length} instance(s)</div>`;
@@ -5118,6 +5182,14 @@ function renderRes(resp) {
     clog(`<pre class="o-code">${esc(JSON.stringify(resp, null, 2))}</pre>`, 'line');
     return;
   }
+  const statusErrors = results.filter(r =>
+    r && r.type === 'status' && r.statusCode != null && Number(r.statusCode) !== 0
+  );
+  if(statusErrors.length) {
+    const msg = statusErrors.map(r => r.message || r.error || `statusCode=${r.statusCode}`).join('\n');
+    clog('✗ ' + esc(msg), 'err');
+    return;
+  }
   // Collect ALL result HTML into one string → one clog call → one DOM insert
   const parts = [];
   for(const r of results) {
@@ -5128,6 +5200,10 @@ function renderRes(resp) {
     if(html) parts.push(html);
   }
   if(parts.length) clog(parts.join('<hr class="r-hr">'), 'line');
+  else {
+    const okStatus = results.find(r => r && r.type === 'status' && Number(r.statusCode) === 0);
+    if (okStatus) clog('✓ Command completed', 'ok');
+  }
 }
 
 // ── 性能分析 & Dump ───────────────────────────────────────────────────────────

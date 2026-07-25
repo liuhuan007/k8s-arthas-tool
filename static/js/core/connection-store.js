@@ -89,6 +89,9 @@ const ConnectionStore = {
 
   setConnections(connections) {
     this._state.connections = connections || [];
+    if (!this._state.connections.some(connection => connection.id === this._state.focusId)) {
+      this._state.focusId = this._state.connections[0]?.id || null;
+    }
     this._notify();
     this._persist();
   },

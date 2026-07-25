@@ -2,11 +2,14 @@
 """采样任务日志回归测试"""
 import pathlib
 import sys
+import threading
 import unittest
 
 sys.path.insert(0, r'e:/tmp/k8s-arthas-tool')
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
+
+from services.profiler_service import ProfilerService
 
 
 def _read(rel_path):
@@ -18,22 +21,75 @@ class TestProfilerRuntimeLogs(unittest.TestCase):
 
     def test_profiler_service_updates_task_message_during_workflow(self):
         """后台 Workflow 运行期间应持续回写最新日志到 profiler_tasks.message"""
-        src = _read('services/profiler_service.py')
+        updates = []
 
-        assert 'progress_callback' in src
-        assert 'workflow.run(' in src
-        assert "'message': message" in src
-        assert "update_data['progress'] = progress" in src
+        class FakeDatabase:
+            @staticmethod
+            def update(table, values, where, params):
+                updates.append((table, values, where, params))
+
+        service = ProfilerService.__new__(ProfilerService)
+        service.db = FakeDatabase()
+        service._now_text = lambda: "2026-07-25T10:00:00+00:00"
+
+        service._sync_workflow_progress(
+            "prof-test",
+            {"message": "progress 15/60s", "timestamp": "2026-07-25T09:59:00+00:00"},
+            60,
+        )
+
+        assert updates == [
+            (
+                "profiler_tasks",
+                {
+                    "message": "progress 15/60s",
+                    "progress": 25,
+                    "updated_at": "2026-07-25T09:59:00+00:00",
+                },
+                "id = ?",
+                ("prof-test",),
+            )
+        ]
 
     def test_profiler_service_preserves_workflow_failure_status(self):
         """Workflow 返回失败时服务层不能把任务误标记为 completed"""
-        src = _read('services/profiler_service.py')
+        updates = []
+        completions = []
 
-        assert "result_status = result.get('status', 'completed')" in src
-        assert "final_status = 'completed' if result_status == 'completed' else 'failed'" in src
-        assert "final_progress = 100 if final_status == 'completed'" in src
-        assert "'status': final_status" in src
-        assert "self._write_to_diagnosis_history(task_id, task, result, final_status)" in src
+        class FakeDatabase:
+            @staticmethod
+            def update(table, values, where, params):
+                updates.append((table, values, where, params))
+
+        class FailedWorkflow:
+            logs = []
+
+            @staticmethod
+            def run(**kwargs):
+                return {"status": "failed", "message": "workflow rejected"}
+
+        service = ProfilerService.__new__(ProfilerService)
+        service.db = FakeDatabase()
+        service.workflow_factory = lambda connection, progress_callback: FailedWorkflow()
+        service._state_lock = threading.RLock()
+        service._running_workflows = {}
+        service._complete_task = lambda *args: completions.append(args)
+        service._now_text = lambda: "2026-07-25T10:00:00+00:00"
+        service._task_output_dir = lambda task: ROOT
+
+        service._run_task(
+            "prof-test",
+            {"duration": 60, "mode": "cpu", "type": "cpu", "event": "cpu", "format": "html"},
+            object(),
+            None,
+        )
+
+        assert updates[-1][1]["status"] == "failed"
+        assert updates[-1][1]["message"] == "CPU profiler execution failed"
+        assert completions[0][3] == "failed"
+        assert completions[0][4]["status"] == "failed"
+        assert completions[0][4]["exit_code"] == 1
+        assert completions[0][4]["stderr"] == "workflow rejected"
 
     def test_profiler_workflow_accepts_progress_callback(self):
         """ProfilerWorkflow 应支持进度回调，便于服务层同步真实后台日志"""

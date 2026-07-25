@@ -45,13 +45,11 @@ def test_diag_jvm_quick_tool_uses_jvm_overview():
 
 def test_newapi_provider_is_exposed_in_frontend_and_backend():
     html = read_text("static/index.html")
-    js = read_text("static/js/ai-chat.js")
     ai_api = read_text("api/ai_chat.py")
 
     assert '<option value="newapi">' in html
-    assert "newapi:" in js
-    assert "NewAPI / OpenAI 兼容中转站" in js
     assert '"id": "newapi"' in ai_api
+    assert "NewAPI / OpenAI 兼容中转站" in ai_api
     assert "http://127.0.0.1:3000/v1" in ai_api
 
 

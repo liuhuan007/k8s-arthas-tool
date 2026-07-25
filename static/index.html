@@ -1,4 +1,4 @@
-<!DOCTYPE html>
+﻿<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
 <meta charset="UTF-8">
@@ -54,7 +54,6 @@ document.addEventListener('DOMContentLoaded', function() {
 <script src="js/components/sampling-history.js?v=20260619a"></script>
 <script src="js/components/filebrowser.js"></script>
 <script src="js/components/clusters.js"></script>
-<script src="js/ai-chat.js"></script>
 <script src="js/components/diagnose.js?v=20260411"></script>
 <script src="js/components/hotfix.js?v=20260503"></script>
 <script src="js/components/multi-conn-selector.js?v=20260503"></script>
@@ -126,8 +125,8 @@ document.addEventListener('DOMContentLoaded', function() {
 <script src="js/components/diagnosis-execution.js?v=20260514a"></script>
 <script src="js/components/diagnosis-renderer.js?v=20260514a"></script>
 <script src="js/components/diagnosis-center.js?v=20260606a"></script>
+<script src="js/components/diagnosis-report.js"></script>
 <script src="js/components/agent-chat.js"></script>
-<script src="js/components/agent-panel.js"></script>
 
 <!-- Page-aware script loader (available for future use) -->
 <script src="js/page-loader.js"></script>
@@ -157,7 +156,7 @@ document.addEventListener('DOMContentLoaded', function() {
         📋 命令手册
       </a>
     </div>
-    <button id="ai-drawer-btn" class="btn btn-icon" onclick="toggleAIDrawer()">AI 助手</button>
+    <button id="diagnosis-agent-top-entry" class="btn btn-icon" onclick="openIntelligentDiagnosis()">智能诊断</button>
     <div class="tb-user tb-dropdown">
       <a class="tb-lnk tb-user-link" href="javascript:void(0)">👤 <span id="loginUser">—</span> ▾</a>
       <div class="tb-dropdown-menu tb-dropdown-menu-right">
@@ -762,10 +761,15 @@ document.addEventListener('DOMContentLoaded', function() {
     <div class="panel" id="panel-toolchain-center">
       <div class="ops-page toolchain-page">
         <div class="ops-hero">
-          <div>
+          <div class="toolbox-hero-copy">
             <div class="ops-kicker">Toolbox</div>
             <h2>诊断工具箱</h2>
-             <p>管理二进制工具、脚本工具，支持单个和批量分发到 Pod</p>
+            <p>管理工具包与脚本模板，支持工具包单个和批量分发到 Pod</p>
+            <div class="toolbox-hero-metrics" aria-label="工具箱状态概览">
+              <span class="toolbox-metric-chip is-ready"><b id="tbMetricActive">0</b> 可分发</span>
+              <span class="toolbox-metric-chip is-pending"><b id="tbMetricPending">0</b> 待补齐</span>
+              <span class="toolbox-metric-chip is-script"><b id="tbMetricScript">0</b> 模板</span>
+            </div>
           </div>
           <div class="toolchain-hero-actions">
             <button class="btn btn-g" onclick="renderToolbox()">刷新</button>
@@ -780,7 +784,7 @@ document.addEventListener('DOMContentLoaded', function() {
             📦 二进制工具 <span class="tab-count" id="countBinary">0</span>
           </button>
           <button class="toolbox-tab" data-tab="script" onclick="switchToolboxTab('script', this)">
-            🐍 脚本工具 <span class="tab-count" id="countScript">0</span>
+            🐍 脚本模板 <span class="tab-count" id="countScript">0</span>
           </button>
         </div>
 
@@ -790,12 +794,14 @@ document.addEventListener('DOMContentLoaded', function() {
             <div class="toolbox-toolbar-left">
               <div class="toolbox-search">
                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
-                <input type="search" id="searchBinary" placeholder="搜索二进制工具..." oninput="filterBinaryTools(this.value)" name="binary_tool_filter_query" inputmode="search" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" data-lpignore="true" data-form-type="other">
+                <input type="search" id="searchBinary" placeholder="搜索二进制工具..." oninput="filterBinaryTools(this.value)" name="" inputmode="search" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" data-lpignore="true" data-1p-ignore="true" data-bwignore="true" data-form-type="other" readonly onfocus="this.removeAttribute('readonly')">
+                <button class="toolbox-search-clear" id="clearSearchBinary" type="button" onclick="toolboxClearSearch('binary')" aria-label="清空二进制工具搜索">×</button>
               </div>
+              <div class="toolbox-result-hint" id="toolboxBinaryResultHint">显示全部工具</div>
             </div>
             <div class="toolbox-toolbar-right">
               <button class="btn btn-g btn-sm" onclick="toolboxSyncReferenceCatalog()">同步参考工具</button>
-              <button class="btn btn-g btn-sm" onclick="toolboxImportReferenceCatalog()">导入目录</button>
+              <button class="btn btn-g btn-sm" onclick="toolboxImportReferenceCatalog()">导入说明目录</button>
               <button class="btn btn-g btn-sm" onclick="toolboxUploadBinary()">上传工具</button>
             </div>
           </div>
@@ -806,21 +812,23 @@ document.addEventListener('DOMContentLoaded', function() {
           </section>
         </div>
 
-        <!-- Script Tools Tab -->
+        <!-- Script Templates Tab -->
         <div class="tab-content" id="tab-script">
           <div class="toolbox-toolbar">
             <div class="toolbox-toolbar-left">
               <div class="toolbox-search">
                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
-                <input type="search" id="searchScript" placeholder="搜索脚本工具..." oninput="filterScriptTools(this.value)" name="script_tool_filter_query" inputmode="search" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" data-lpignore="true" data-form-type="other">
+                <input type="search" id="searchScript" placeholder="搜索脚本模板..." oninput="filterScriptTemplates(this.value)" name="" inputmode="search" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" data-lpignore="true" data-1p-ignore="true" data-bwignore="true" data-form-type="other" readonly onfocus="this.removeAttribute('readonly')">
+                <button class="toolbox-search-clear" id="clearSearchScript" type="button" onclick="toolboxClearSearch('script')" aria-label="清空脚本模板搜索">×</button>
               </div>
+              <div class="toolbox-result-hint" id="toolboxScriptResultHint">显示全部模板</div>
             </div>
             <div class="toolbox-toolbar-right">
-              <button class="btn btn-g btn-sm" onclick="toolboxCreateScript()">+ 新建脚本</button>
+              <button class="btn btn-g btn-sm" onclick="toolboxCreateTemplate()">+ 新建模板</button>
             </div>
           </div>
           <section class="toolbox-section">
-            <div id="toolboxScriptTools" class="toolbox-card-grid">
+            <div id="toolboxScriptTemplates" class="toolbox-card-grid">
               <div class="sb-empty">加载中...</div>
             </div>
           </section>
@@ -1484,52 +1492,6 @@ document.addEventListener('DOMContentLoaded', function() {
       </div>
     </div>
 
-    <!-- AI Chat -->
-    <div class="panel" id="panel-ai">
-      <div class="ai-container">
-        <div class="ai-header">
-          <span class="ai-title">🤖 AI 助手</span>
-          <div class="ai-header-actions">
-            <div id="aiConnIndicator" class="ai-conn-indicator" onclick="aiToggleConnDropdown()">
-              <span class="ai-conn-dot" id="aiConnDot"></span>
-              <span class="ai-conn-label" id="aiConnLabel">未连接</span>
-              <span class="ai-conn-arrow">▾</span>
-            </div>
-            <div id="aiConnDropdown" class="ai-conn-dropdown" style="display:none">
-              <div class="ai-conn-dd-item" onclick="aiSelectConn('')" id="aiConnAuto">
-                <span class="ai-conn-dot dim"></span> 自动选择活跃连接
-              </div>
-            </div>
-            <select id="aiConnSelect" class="ai-conn-select" style="display:none"><option value="">自动选择活跃连接</option></select>
-            <button class="ib" onclick="aiClearChat()" title="清空对话">🗑️</button>
-          </div>
-        </div>
-        <div class="ai-messages" id="aiMessages">
-          <div class="ai-welcome">
-            <div class="ai-welcome-icon">🤖</div>
-            <div class="ai-welcome-title">Java 诊断 AI 助手</div>
-            <div class="ai-welcome-desc">我可以帮你分析 Java 应用性能问题，通过 Arthas 命令自动诊断 Pod 中的应用。</div>
-            <div class="ai-welcome-tips">
-              <div class="ai-tip" onclick="aiQuickAsk('CPU 占用很高怎么排查？')">🔥 CPU 飙高排查</div>
-              <div class="ai-tip" onclick="aiQuickAsk('接口响应慢如何定位？')">⏱️ 接口慢定位</div>
-              <div class="ai-tip" onclick="aiQuickAsk('内存泄漏怎么排查？')">💾 内存泄漏排查</div>
-              <div class="ai-tip" onclick="aiQuickAsk('线程死锁怎么检测？')">🔒 线程死锁检测</div>
-            </div>
-          </div>
-        </div>
-        <div class="ai-input-area">
-          <div class="ai-input-wrap">
-            <textarea id="aiInput" class="ai-input" placeholder="描述你的 Java 应用问题..." rows="1"
-              onkeydown="aiKeyDown(event)" oninput="aiAutoResize(this)"></textarea>
-            <button class="ai-send-btn" id="aiSendBtn" onclick="aiSend()">
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 2L11 13M22 2l-7 20-4-9-9-4 20-7z"/></svg>
-            </button>
-          </div>
-        </div>
-      </div>
-    </div>
-
-    <!-- 性能诊断 -->
     <div class="panel" id="panel-diag">
       <div class="diag-wrap">
         <div class="diag-cfg">
@@ -1732,6 +1694,74 @@ document.addEventListener('DOMContentLoaded', function() {
         .dc-result-container.visible { display: block; }
 
         /* Agent 对话面板 */
+        .dc-agent-workbench {
+            display: grid;
+            grid-template-columns: minmax(0, 1fr) 360px;
+            gap: 16px;
+            min-height: 540px;
+            height: calc(100vh - 230px);
+        }
+        .dc-agent-chat-lane,
+        .dc-agent-insight {
+            min-height: 0;
+            border: 1px solid rgba(51, 65, 85, .9);
+            border-radius: 18px;
+            background:
+                radial-gradient(circle at 16% 0, rgba(34,197,94,.08), transparent 28%),
+                linear-gradient(180deg, rgba(15,23,42,.96), rgba(2,6,23,.92));
+            box-shadow: 0 20px 60px rgba(0,0,0,.22);
+            overflow: hidden;
+        }
+        .dc-agent-chat-lane {
+            display: flex;
+            flex-direction: column;
+        }
+        .dc-agent-lane-head {
+            display: flex;
+            gap: 12px;
+            align-items: flex-start;
+            justify-content: space-between;
+            padding: 16px 16px 12px;
+            border-bottom: 1px solid rgba(51,65,85,.72);
+            background:
+                linear-gradient(135deg, rgba(14,165,233,.12), rgba(34,197,94,.07)),
+                rgba(2,6,23,.24);
+        }
+        .dc-agent-lane-head h3 {
+            margin: 8px 0 5px;
+            color: var(--tx);
+            font-size: 17px;
+            letter-spacing: -.2px;
+        }
+        .dc-agent-lane-head p {
+            margin: 0;
+            color: var(--tx3);
+            font-size: 12px;
+            line-height: 1.6;
+        }
+        .dc-agent-lane-actions {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 8px;
+            justify-content: flex-end;
+        }
+        .dc-agent-mini-btn {
+            min-height: 32px;
+            padding: 0 11px;
+            border: 1px solid rgba(56,189,248,.32);
+            border-radius: 999px;
+            background: rgba(8,47,73,.42);
+            color: #bae6fd;
+            font: 700 11px var(--mono);
+            cursor: pointer;
+            transition: all .15s;
+            white-space: nowrap;
+        }
+        .dc-agent-mini-btn:hover {
+            border-color: rgba(34,197,94,.5);
+            background: rgba(20,83,45,.32);
+            color: #bbf7d0;
+        }
         .dc-chat-container {
             display: flex;
             flex-direction: column;
@@ -1788,6 +1818,173 @@ document.addEventListener('DOMContentLoaded', function() {
         }
         .dc-chat-send-btn:hover { filter: brightness(1.1); }
         .dc-chat-send-btn:disabled { opacity: .5; cursor: not-allowed; }
+        .dc-agent-insight {
+            display: flex;
+            flex-direction: column;
+            padding: 16px;
+            gap: 14px;
+            overflow-y: auto;
+        }
+        .dc-agent-insight::-webkit-scrollbar { width: 4px; }
+        .dc-agent-insight::-webkit-scrollbar-thumb { background: var(--ln2); border-radius: 2px; }
+        .dc-agent-phase {
+            display: inline-flex;
+            align-items: center;
+            min-height: 24px;
+            padding: 0 9px;
+            border: 1px solid rgba(34,197,94,.28);
+            border-radius: 999px;
+            background: rgba(34,197,94,.1);
+            color: #86efac;
+            font: 700 10px var(--mono);
+            letter-spacing: .08em;
+            text-transform: uppercase;
+        }
+        .dc-agent-insight h3 {
+            margin: 10px 0 6px;
+            color: var(--tx);
+            font-size: 16px;
+            letter-spacing: -.2px;
+        }
+        .dc-agent-insight p {
+            margin: 0;
+            color: var(--tx3);
+            font-size: 12px;
+            line-height: 1.65;
+        }
+        .dc-agent-status-card,
+        .dc-agent-hypothesis-card,
+        .dc-agent-events-card {
+            border: 1px solid rgba(71,85,105,.72);
+            border-radius: 14px;
+            background: rgba(15,23,42,.74);
+            padding: 12px;
+        }
+        .dc-agent-status-card strong,
+        .dc-agent-hypothesis-card strong,
+        .dc-agent-events-card strong {
+            display: block;
+            margin-bottom: 10px;
+            color: var(--tx);
+            font-size: 13px;
+        }
+        .dc-agent-kv-grid {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 8px;
+        }
+        .dc-agent-kv {
+            min-width: 0;
+            padding: 8px;
+            border: 1px solid rgba(148,163,184,.12);
+            border-radius: 10px;
+            background: rgba(2,6,23,.5);
+        }
+        .dc-agent-kv span {
+            display: block;
+            margin-bottom: 4px;
+            color: var(--tx3);
+            font-size: 10px;
+        }
+        .dc-agent-kv b {
+            display: block;
+            overflow: hidden;
+            color: var(--tx);
+            font: 650 12px var(--mono);
+            text-overflow: ellipsis;
+            white-space: nowrap;
+        }
+        .dc-agent-kv.wide {
+            grid-column: 1 / -1;
+        }
+        .dc-agent-flow-viz {
+            display: grid;
+            gap: 8px;
+        }
+        .dc-agent-flow-step {
+            display: grid;
+            grid-template-columns: 22px minmax(0, 1fr);
+            gap: 8px;
+            align-items: start;
+            color: var(--tx3);
+            font-size: 12px;
+        }
+        .dc-agent-flow-dot {
+            width: 22px;
+            height: 22px;
+            border-radius: 50%;
+            border: 1px solid rgba(148,163,184,.28);
+            background: rgba(15,23,42,.9);
+            box-shadow: inset 0 0 0 4px rgba(15,23,42,.96);
+        }
+        .dc-agent-flow-step.done .dc-agent-flow-dot {
+            border-color: rgba(34,197,94,.62);
+            background: #22c55e;
+            box-shadow: 0 0 20px rgba(34,197,94,.24);
+        }
+        .dc-agent-flow-step.active .dc-agent-flow-dot {
+            border-color: rgba(56,189,248,.72);
+            background: #38bdf8;
+            box-shadow: 0 0 24px rgba(56,189,248,.28);
+        }
+        .dc-agent-flow-step b {
+            display: block;
+            color: var(--tx);
+            font-size: 12px;
+            margin-bottom: 2px;
+        }
+        .dc-agent-hypothesis-list {
+            display: grid;
+            gap: 8px;
+        }
+        .dc-agent-hypothesis-item {
+            border: 1px solid rgba(56,189,248,.18);
+            border-radius: 10px;
+            background: rgba(56,189,248,.07);
+            padding: 9px;
+        }
+        .dc-agent-hypothesis-item b {
+            display: block;
+            color: #dbeafe;
+            font-size: 12px;
+            margin-bottom: 6px;
+        }
+        .dc-agent-chip-row {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 6px;
+        }
+        .dc-agent-chip {
+            padding: 3px 7px;
+            border: 1px solid rgba(148,163,184,.16);
+            border-radius: 999px;
+            background: rgba(2,6,23,.48);
+            color: #93c5fd;
+            font: 10px var(--mono);
+        }
+        .dc-agent-event-list {
+            display: grid;
+            gap: 7px;
+        }
+        .dc-agent-event {
+            display: grid;
+            grid-template-columns: 58px minmax(0, 1fr);
+            gap: 8px;
+            padding: 7px 8px;
+            border-radius: 9px;
+            background: rgba(2,6,23,.42);
+            color: var(--tx2);
+            font-size: 11px;
+        }
+        .dc-agent-event code {
+            color: #86efac;
+            font: 10px var(--mono);
+        }
+        .dc-agent-empty {
+            color: var(--tx3);
+            font-size: 12px;
+            line-height: 1.6;
+        }
 
         /* Agent 消息 */
         .dc-chat-msg {
@@ -1877,7 +2074,21 @@ document.addEventListener('DOMContentLoaded', function() {
             padding: 40px 20px;
             text-align: center;
         }
-        .dc-chat-welcome-icon { font-size: 48px; margin-bottom: 12px; }
+        .dc-chat-welcome-icon {
+            width: 58px;
+            height: 58px;
+            margin-bottom: 12px;
+            border: 1px solid rgba(56,189,248,.34);
+            border-radius: 18px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            background: linear-gradient(135deg, rgba(56,189,248,.18), rgba(34,197,94,.12));
+            color: #bae6fd;
+            font: 800 14px var(--mono);
+            letter-spacing: .1em;
+            box-shadow: 0 18px 45px rgba(56,189,248,.16);
+        }
         .dc-chat-welcome-title { font-size: 16px; font-weight: 700; color: var(--tx); margin-bottom: 6px; }
         .dc-chat-welcome-desc { font-size: 12px; color: var(--tx3); margin-bottom: 20px; max-width: 400px; line-height: 1.6; }
         .dc-chat-quick-actions {
@@ -1906,6 +2117,11 @@ document.addEventListener('DOMContentLoaded', function() {
         @media (max-width: 768px) {
             .dc-filter-bar { flex-direction: column; align-items: stretch; }
             .dc-search-input { min-width: auto; }
+            .dc-agent-workbench { grid-template-columns: 1fr; height: auto; }
+            .dc-agent-chat-lane { min-height: 520px; }
+            .dc-agent-lane-head { flex-direction: column; }
+            .dc-agent-lane-actions { justify-content: flex-start; }
+            .dc-agent-kv-grid { grid-template-columns: 1fr; }
             .dc-chat-msg { max-width: 95%; }
         }
       </style>
@@ -1913,7 +2129,11 @@ document.addEventListener('DOMContentLoaded', function() {
       <!-- 内容区（无内部 Tab 栏，由侧边栏导航控制） -->
       <div class="dc-body" style="flex:1;overflow:hidden;display:flex;flex-direction:column;">
         <!-- 快捷诊断（含 L1 快速 + L2 工具） -->
-        <div class="dc-panel active" id="dc-panel-quick" style="overflow-y:auto;padding:20px">
+        <div class="dc-panel" id="dc-panel-quick" style="overflow-y:auto;padding:20px">
+          <div class="dc-boundary-note" role="note" style="margin-bottom:16px;padding:12px 14px;border:1px solid rgba(56,189,248,.26);border-radius:12px;background:rgba(8,47,73,.22);color:var(--tx2);font-size:12px;line-height:1.7">
+            <strong style="display:block;color:var(--tx);margin-bottom:4px">诊断中心定位</strong>
+            智能诊断工作台是 Agent 主入口；快捷诊断和场景方案保留为高级人工诊断与回退。所有可执行动作统一经过 SafetyGate 与任务中心，结果以 <code>task_logs</code> 的 run_id 形成 Evidence，用于报告、案例和服务记忆候选闭环。
+          </div>
           <div class="dc-filter-bar">
             <button class="dc-filter-btn active" onclick="dcFilterCategory(this, '')">全部</button>
             <button class="dc-filter-btn" onclick="dcFilterCategory(this, 'quick')">⚡ 快速</button>
@@ -1934,40 +2154,9 @@ document.addEventListener('DOMContentLoaded', function() {
           <div id="dcCapabilityGrid-scenario"></div>
         </div>
         <!-- AI 诊断 -->
-        <div class="dc-panel" id="dc-panel-ai" style="overflow-y:auto;padding:20px">
-          <div class="dc-filter-bar">
-            <input type="search" class="dc-search-input" id="dcSearchInput-ai" name=""
-                placeholder="搜索 AI 诊断..." oninput="dcOnSearch(this.value)" inputmode="search" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" data-lpignore="true" data-1p-ignore="true" data-bwignore="true" data-form-type="other">
-          </div>
-          <div class="dc-result-container" id="dcResultContainer-ai"></div>
-          <div id="dcCapabilityGrid-ai"></div>
-          <!-- AI Agent 对话 -->
-          <div class="dc-chat-container">
-            <div class="dc-chat-messages" id="dcChatMessages">
-              <div class="dc-chat-welcome" id="dcChatWelcome">
-                <div class="dc-chat-welcome-icon">🤖</div>
-                <div class="dc-chat-welcome-title">AI 诊断助手</div>
-                <div class="dc-chat-welcome-desc">我可以帮你分析 Java 应用性能问题，自动执行诊断并生成分析报告。</div>
-                <div class="dc-chat-quick-actions">
-                  <button class="dc-chat-quick-btn" onclick="dcAgentQuickAsk('CPU 占用很高怎么排查？')">🔥 CPU 飙高排查</button>
-                  <button class="dc-chat-quick-btn" onclick="dcAgentQuickAsk('接口响应慢如何定位？')">⏱️ 接口慢定位</button>
-                  <button class="dc-chat-quick-btn" onclick="dcAgentQuickAsk('内存泄漏怎么排查？')">💾 内存泄漏排查</button>
-                  <button class="dc-chat-quick-btn" onclick="dcAgentQuickAsk('线程死锁怎么检测？')">🔒 线程死锁检测</button>
-                </div>
-              </div>
-            </div>
-            <div class="dc-chat-input-area">
-              <div class="dc-chat-input-wrap">
-                <textarea class="dc-chat-input" id="dcChatInput"
-                    placeholder="描述你的 Java 应用问题..." rows="1"
-                    onkeydown="if(event.key==='Enter'&&!event.shiftKey){event.preventDefault();dcAgentSend()}"
-                    oninput="this.style.height='auto';this.style.height=Math.min(this.scrollHeight,120)+'px'"></textarea>
-                <button class="dc-chat-send-btn" id="dcChatSendBtn" onclick="dcAgentSend()">发送</button>
-              </div>
-            </div>
-          </div>
+        <div class="dc-panel active" id="dc-panel-agent" data-section="agent" style="overflow-y:auto;padding:20px">
+          <div id="dcAgentWorkbenchMount" data-diagnosis-agent-mount="full"></div>
         </div>
-        <!-- 历史记录（含运行中筛选） -->
         <div class="dc-panel" id="dc-panel-history" style="overflow-y:auto;padding:20px">
           <div id="dcHistoryContainer"></div>
         </div>
@@ -2028,7 +2217,7 @@ document.addEventListener('DOMContentLoaded', function() {
     <div class="mhd"><span class="m-tt">⚙️ 大模型配置</span><button class="m-cl" onclick="closeAiModal()">✕</button></div>
     <div class="mbd">
       <div style="padding:8px 10px;background:var(--bg3);border:1px solid var(--ln);border-radius:6px;font-size:11px;color:var(--tx2);line-height:1.6;margin-bottom:12px">
-        全局大模型配置，供 AI 助手对话和性能诊断报告共用。选择供应商后自动填充推荐配置。
+        全局大模型配置，供智能诊断和性能诊断报告共用。选择供应商后自动填充推荐配置。
       </div>
       <!-- 供应商下拉选择 -->
       <div class="fg">
@@ -2113,7 +2302,7 @@ document.addEventListener('DOMContentLoaded', function() {
       <div style="display:flex;align-items:center;gap:12px;margin-bottom:16px">
         <div class="toolbox-search" style="flex:1">
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
-          <input type="search" id="distHistorySearch" placeholder="搜索分发记录..." oninput="filterDistHistory(this.value)" name="distribution_history_filter_query" inputmode="search" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" data-lpignore="true" data-form-type="other">
+          <input type="search" id="distHistorySearch" placeholder="搜索分发记录..." oninput="filterDistHistory(this.value)" name="" inputmode="search" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" data-lpignore="true" data-1p-ignore="true" data-bwignore="true" data-form-type="other" readonly onfocus="this.removeAttribute('readonly')">
         </div>
         <div style="display:flex;gap:6px">
           <button class="btn btn-g btn-sm active" onclick="filterDistByStatus('all', this)">全部</button>
@@ -2166,6 +2355,19 @@ document.addEventListener('DOMContentLoaded', function() {
     if (window.ConnectionPool && typeof ConnectionPool.hardenSearchInput === 'function') {
       ConnectionPool.hardenSearchInput(input);
     }
+    input.setAttribute('name', '');
+    input.setAttribute('autocomplete', 'off');
+    input.setAttribute('autocorrect', 'off');
+    input.setAttribute('autocapitalize', 'off');
+    input.setAttribute('spellcheck', 'false');
+    input.setAttribute('data-lpignore', 'true');
+    input.setAttribute('data-1p-ignore', 'true');
+    input.setAttribute('data-bwignore', 'true');
+    input.setAttribute('data-form-type', 'other');
+    if (/^(admin|administrator)$/i.test((input.value || '').trim()) || (input.value || '').indexOf('@') >= 0) {
+      input.value = '';
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    }
   });
 
   // 切换新旧视图：工作台始终使用连接池 + 新工作区，非工作台才显示旧面板
@@ -2182,6 +2384,9 @@ document.addEventListener('DOMContentLoaded', function() {
       if (pool) pool.style.display = 'none';
       if (workspaceArea) workspaceArea.style.display = 'none';
       if (legacyPanels) legacyPanels.style.display = 'flex';
+    }
+    if (typeof window.refreshMainShellChrome === 'function') {
+      window.refreshMainShellChrome();
     }
   });
 });

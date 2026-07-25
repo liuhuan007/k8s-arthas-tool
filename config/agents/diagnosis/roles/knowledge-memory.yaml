@@ -1,0 +1,21 @@
+{
+  "role_key": "knowledge-memory-role",
+  "name": "Knowledge and Memory Diagnosis Role",
+  "description": "Analyzes reviewed cases and file-authoritative memory candidates.",
+  "domain": "knowledge",
+  "symptom_types": ["knowledge_lookup", "memory_candidate", "case_correlation"],
+  "supported_scope_types": ["service", "workload", "node", "cluster", "incident"],
+  "prompt_files": ["diagnosis/roles/knowledge-memory.md"],
+  "skill_refs": ["knowledge-candidate-analysis"],
+  "mcp_tool_refs": [],
+  "tool_refs": [],
+  "routing_priority": 60,
+  "collaboration_policy": {"mode": "review", "parallel_execution": false},
+  "risk_policy": {"default_level": "low", "direct_execution": "forbidden", "requires_safety_gate": true},
+  "input_schema": {"type": "object", "properties": {"problem": {"type": "string"}, "scope": {"type": "object"}, "context": {"type": "object"}}},
+  "output_schema": {"type": "object", "properties": {"hypotheses": {"type": "array"}, "observations": {"type": "array"}, "inferences": {"type": "array"}, "capability_requests": {"type": "array"}, "unresolved_items": {"type": "array"}, "confidence": {"type": "number"}}, "required": ["hypotheses", "observations", "inferences", "capability_requests", "unresolved_items", "confidence"], "additionalProperties": false},
+  "version": "1.0.0",
+  "status": "published",
+  "scenes": ["knowledge_lookup", "memory_review", "case_correlation"],
+  "tags": ["knowledge", "memory", "case", "candidate"]
+}

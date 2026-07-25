@@ -1,7 +1,7 @@
 # 合并状态说明
 
 > **状态**: Constrained / 数据模型需按运行事实与长期知识分离校准  
-> **当前权威**: `docs/specs/15-jvm-diagnosis-agent-platform.md` §4、§7，`docs/specs/16-diagnosis-ontology-model.md` §11  
+> **当前权威**: `docs/specs/15-intelligent-diagnosis-agent-platform.md` §4、§7，`docs/specs/16-diagnosis-ontology-model.md` §11
 > **处理规则**: 本文仍是数据库表设计基础；但 P0 不新增复杂服务记忆表。长期画像和稳定记忆优先放在 `data/memory/` 文件，数据库保存运行事实、审计、证据索引和可重建索引。`service_profiles`、`service_memory_items`、`diagnosis_cases` 等新增/复用需按轻量索引原则单独评审。
 
 ---

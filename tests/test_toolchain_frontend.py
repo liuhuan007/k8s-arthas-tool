@@ -3,6 +3,9 @@ import pathlib
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 INDEX = (ROOT / 'static' / 'index.html').read_text(encoding='utf-8')
 APP_UI = (ROOT / 'static' / 'js' / 'app-ui.js').read_text(encoding='utf-8')
+APP_CSS = (ROOT / 'static' / 'css' / 'app.css').read_text(encoding='utf-8')
+TOOLBOX_JS = (ROOT / 'static' / 'js' / 'components' / 'toolbox.js').read_text(encoding='utf-8')
+DIAGNOSIS_JS = (ROOT / 'static' / 'js' / 'components' / 'diagnosis.js').read_text(encoding='utf-8')
 
 
 def test_toolchain_page_has_upload_and_package_list_ui():
@@ -59,10 +62,78 @@ def test_user_case_capability_frontend_panel_exists():
 
 
 def test_toolchain_ops_tech_theme_tokens_exist():
-    css = (ROOT / 'static' / 'css' / 'app.css').read_text(encoding='utf-8')
-    assert '--ops-cyan' in css
-    assert '--ops-green' in css
-    assert '--ops-grid' in css
-    assert 'opsScan' in css
-    assert '.toolchain-page::before' in css
-    assert '.toolchain-package-item::before' in css
+    assert '--ops-cyan' in APP_CSS
+    assert '--ops-green' in APP_CSS
+    assert '--ops-grid' in APP_CSS
+    assert 'opsScan' in APP_CSS
+    assert '.toolchain-page::before' in APP_CSS
+    assert '.toolchain-package-item::before' in APP_CSS
+
+
+def test_toolbox_status_overview_and_search_feedback_exist():
+    for snippet in (
+        'toolbox-hero-metrics',
+        'tbMetricActive',
+        'tbMetricPending',
+        'tbMetricScript',
+        'toolbox-result-hint',
+        'toolbox-search-clear',
+    ):
+        assert snippet in INDEX
+
+    for snippet in (
+        'updateToolboxMetrics',
+        'updateSearchFeedback',
+        'toolboxClearSearch',
+        'data-tool-status',
+    ):
+        assert snippet in TOOLBOX_JS
+
+
+def test_toolbox_polished_state_styles_exist():
+    for snippet in (
+        '.toolbox-empty-state',
+        '.toolbox-readiness-pill',
+        '.toolbox-metric-chip',
+        '.toolbox-search-clear.show',
+        '.toolbox-card.is-ready',
+        '.toolbox-card.is-needs-upload',
+    ):
+        assert snippet in APP_CSS
+
+
+def test_toolbox_uses_authoritative_script_templates_only():
+    assert "safeGet('/tasks/script-templates')" in TOOLBOX_JS
+    assert "safePost('/tasks/script-templates'" in TOOLBOX_JS
+    assert "safePut(`/tasks/script-templates/${templateId}`" in TOOLBOX_JS
+    assert "safeDelete(`/tasks/script-templates/${id}`" in TOOLBOX_JS
+    assert '脚本模板' in INDEX
+
+    for legacy_snippet in (
+        '/tasks/script-tools',
+        'loadScriptTools',
+        'toolboxCreateScript',
+        'toolboxDeleteScript',
+        'openEditScriptModal',
+        'saveScriptTool',
+    ):
+        assert legacy_snippet not in TOOLBOX_JS
+
+
+def test_toolbox_removes_quick_action_and_legacy_distribution_ui():
+    assert "safeGet(`/tasks/tool-packages/distributions?" in TOOLBOX_JS
+    assert "safeGet('/tasks/capabilities'" in DIAGNOSIS_JS
+
+    for legacy_snippet in (
+        '/tasks/quick-actions',
+        'loadQuickActions',
+        'renderQuickActionCards',
+        'toolboxCreateQuick',
+        '/tasks/distributions/retry',
+        '/tasks/distributions/batch-retry',
+        'retryDist',
+        'openRetryModal',
+        'openBatchRetryModal',
+        'executeBatchRetry',
+    ):
+        assert legacy_snippet not in TOOLBOX_JS

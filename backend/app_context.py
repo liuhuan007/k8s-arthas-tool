@@ -25,7 +25,7 @@ from typing import Dict, List, Optional, Tuple
 log = logging.getLogger(__name__)
 
 # ── 连接池 ─────────────────────────────────────────────────────────────────
-# 格式: {conn_id: {"conn": ArthasConnection, "user_id": int, ...}}
+# 格式: {conn_id: {"conn": ArthasConnection, "owner_user_id": int, ...}}
 connections: Dict[str, dict] = {}
 connections_lock = threading.Lock()
 connection_pool = None
@@ -75,14 +75,14 @@ def _pool_state_for_level(level: Optional[str]):
     return PoolState.CONNECTING
 
 
-def register_connection(conn_id: str, conn, user_id: Optional[int] = None,
+def register_connection(conn_id: str, conn, owner_user_id: Optional[int] = None,
                         level: Optional[str] = None,
                         mcp_available: bool = False,
                         focus: bool = True):
     """Store a runtime connection in both the compatibility map and pool."""
     entry = {
         "conn": conn,
-        "user_id": user_id,
+        "owner_user_id": owner_user_id,
         "level": level,
         "mcp_available": mcp_available,
     }
@@ -98,7 +98,7 @@ def register_connection(conn_id: str, conn, user_id: Optional[int] = None,
         pool.upsert(
             conn_id,
             conn,
-            user_id=user_id,
+            owner_user_id=owner_user_id,
             mcp_available=mcp_available,
             state=_pool_state_for_level(level),
             level=level,
@@ -116,7 +116,7 @@ def get_connection_entry(conn_id: str) -> Optional[dict]:
         if pool_conn:
             return {
                 "conn": pool_conn.conn,
-                "user_id": pool_conn.user_id,
+                "owner_user_id": pool_conn.owner_user_id,
                 "level": pool_conn.level,
                 "mcp_available": pool_conn.mcp_available,
             }
@@ -195,7 +195,7 @@ def check_conn_owner(conn_id: str) -> bool:
     if current_user.is_admin:
         return True
     entry = get_connection_entry(conn_id)
-    return entry and entry.get('user_id') == current_user.id
+    return entry and entry.get('owner_user_id') == current_user.id
 
 
 def get_conn(conn_id: str):
@@ -206,7 +206,7 @@ def get_conn(conn_id: str):
         return None
 
     # 权限检查: 非 admin 只能访问自己的连接
-    if not current_user.is_admin and entry.get('user_id') != current_user.id:
+    if not current_user.is_admin and entry.get('owner_user_id') != current_user.id:
         return None
 
     return entry.get('conn')
@@ -321,7 +321,7 @@ def ensure_connection(conn_id: str, d: dict):
                 'status': 'ready',
                 'last_ping_at': now_ts,
                 'last_active_at': now_ts,
-                'user_id': current_user.id,
+                'owner_user_id': current_user.id,
                 'updated_at': now_ts,
             }, 'id = ?', (conn_id,))
         else:
@@ -338,11 +338,11 @@ def ensure_connection(conn_id: str, d: dict):
                 'status': 'ready',
                 'last_ping_at': now_ts,
                 'last_active_at': now_ts,
-                'user_id': current_user.id,
+                'owner_user_id': current_user.id,
                 'updated_at': now_ts,
             })
 
-        register_connection(conn_id, conn, user_id=current_user.id, level="arthas")
+        register_connection(conn_id, conn, owner_user_id=current_user.id, level="arthas")
 
     log.info("Auto-reconnected: %s", conn_id)
     return conn, None

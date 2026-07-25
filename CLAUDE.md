@@ -136,7 +136,7 @@ All outputs saved to `data/profiler/`.
 
 ## Dependencies
 
-- Python 3.10+
+- Python 3.11+
 - kubectl 1.20+
 - Target Pod: Java 8+ with exec permissions
 - Arthas JAR 3.7+
@@ -190,3 +190,7 @@ See `deploy/rbac.yaml` for minimal permissions:
 For additional context about technologies to be used, project structure,
 shell commands, and other important information, read the current plan
 <!-- SPECKIT END -->
+
+## 方向性架构决策门禁
+
+涉及框架大版本、Python 最低版本、同进程/隔离部署、数据库权威、兼容与迁移策略时，Codex 必须先询问用户并获得确认，再写入设计或实施。

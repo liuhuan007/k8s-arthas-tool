@@ -1,7 +1,7 @@
 # 合并状态说明
 
 > **状态**: Constrained / 保留但范围收敛  
-> **当前权威**: `docs/specs/15-jvm-diagnosis-agent-platform.md`、`docs/specs/16-diagnosis-ontology-model.md`  
+> **当前权威**: `docs/specs/15-intelligent-diagnosis-agent-platform.md`、`docs/specs/16-diagnosis-ontology-model.md`
 > **处理规则**: 本文仍是 Skill Registry、Workflow Engine、Agent Tool Gateway 的工程设计依据；但 Skill 管理范围收敛为 JVM Diagnosis Skill，不做泛 Skill 市场。Workflow 输出需要进入 `task_logs`、`step_logs`、`data/memory/.../evidence/{run_id}.json` 等证据链，Agent 调用必须走白名单、风险确认、审计和服务级上下文解析。
 
 ---

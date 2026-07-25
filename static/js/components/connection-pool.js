@@ -54,21 +54,28 @@ const ConnectionPool = (function() {
   // ── 集群/Pod 加载 ─────────────────────────────────────────────
 
   function hardenSearchInput(input) {
-    if (!input || input.dataset.noAutofillReady) return;
-    input.dataset.noAutofillReady = '1';
+    if (!input) return;
+    const alreadyReady = input.dataset.noAutofillReady === '1';
     input.setAttribute('autocomplete', 'off');
     input.setAttribute('autocorrect', 'off');
     input.setAttribute('autocapitalize', 'off');
     input.setAttribute('spellcheck', 'false');
     input.setAttribute('data-lpignore', 'true');
+    input.setAttribute('data-1p-ignore', 'true');
+    input.setAttribute('data-bwignore', 'true');
     input.setAttribute('data-form-type', 'other');
-    input.removeAttribute('name');
+    input.setAttribute('name', '');
     const clearIfUnexpected = () => {
       const v = (input.value || '').trim().toLowerCase();
       if (v === 'admin' || v === 'administrator' || v.includes('@')) {
         input.value = '';
+        input.dispatchEvent(new Event('input', { bubbles: true }));
       }
     };
+    clearIfUnexpected();
+    [120, 350, 800, 1500].forEach(delay => setTimeout(clearIfUnexpected, delay));
+    if (alreadyReady) return;
+    input.dataset.noAutofillReady = '1';
     input.readOnly = true;
     let ready = false;
     const enable = () => { if (!ready) { ready = true; input.readOnly = false; } };

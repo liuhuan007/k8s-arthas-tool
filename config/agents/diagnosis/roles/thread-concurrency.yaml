@@ -1,0 +1,21 @@
+{
+  "role_key": "thread-concurrency-role",
+  "name": "Thread and Concurrency Diagnosis Role",
+  "description": "Analyzes deadlocks, contention, blocking, and thread pool starvation.",
+  "domain": "thread",
+  "symptom_types": ["thread_deadlock", "thread_blocked", "thread_starvation"],
+  "supported_scope_types": ["service", "workload", "pod"],
+  "prompt_files": ["diagnosis/roles/thread-concurrency.md"],
+  "skill_refs": ["thread-concurrency-analysis"],
+  "mcp_tool_refs": [],
+  "tool_refs": ["jvm.thread_snapshot", "profiler.lock_profile"],
+  "routing_priority": 100,
+  "collaboration_policy": {"mode": "advisory", "parallel_execution": false},
+  "risk_policy": {"default_level": "medium", "direct_execution": "forbidden", "requires_safety_gate": true},
+  "input_schema": {"type": "object", "properties": {"problem": {"type": "string"}, "scope": {"type": "object"}, "context": {"type": "object"}}},
+  "output_schema": {"type": "object", "properties": {"hypotheses": {"type": "array"}, "observations": {"type": "array"}, "inferences": {"type": "array"}, "capability_requests": {"type": "array"}, "unresolved_items": {"type": "array"}, "confidence": {"type": "number"}}, "required": ["hypotheses", "observations", "inferences", "capability_requests", "unresolved_items", "confidence"], "additionalProperties": false},
+  "version": "1.0.0",
+  "status": "published",
+  "scenes": ["thread_analysis"],
+  "tags": ["thread", "deadlock", "blocked", "contention"]
+}

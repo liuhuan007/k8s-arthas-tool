@@ -53,7 +53,7 @@ def register_pod_apis(app, db, _make_runner, _connections_lock, _connections):
         if current_user.is_admin:
             return True
         entry = _get_connection_entry(conn_id)
-        return entry and entry.get('user_id') == current_user.id
+        return entry and entry.get('owner_user_id') == current_user.id
     
     @app.route('/api/pod/connect', methods=['POST'])
     @login_required
@@ -136,7 +136,7 @@ def register_pod_apis(app, db, _make_runner, _connections_lock, _connections):
                     return jsonify({"ok": False, **msg}), 400
                 return jsonify({"ok": False, "error": msg}), 400
             
-            _register_connection(conn_id, conn, user_id=current_user.id, level="pod")
+            _register_connection(conn_id, conn, owner_user_id=current_user.id, level="pod")
             
             # 持久化到数据库（保存完整上下文）
             now_ts = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
@@ -151,7 +151,7 @@ def register_pod_apis(app, db, _make_runner, _connections_lock, _connections):
                 'java_pid': None,
                 'arthas_version': None,
                 'last_ping_at': now_ts,
-                'user_id': current_user.id,
+                'owner_user_id': current_user.id,
                 'status': 'pod_connected',
                 'updated_at': now_ts,
             }
@@ -247,7 +247,7 @@ def register_pod_apis(app, db, _make_runner, _connections_lock, _connections):
             )
         else:
             rows = db.fetch_all(
-                "SELECT * FROM connections WHERE user_id = ? ORDER BY last_ping_at DESC LIMIT 50",
+                "SELECT * FROM connections WHERE owner_user_id = ? ORDER BY last_ping_at DESC LIMIT 50",
                 (current_user.id,)
             )
 
@@ -284,6 +284,7 @@ def register_pod_apis(app, db, _make_runner, _connections_lock, _connections):
                 "alive": memory_alive or db_ready,
                 "created_at": row.get('created_at', ''),
                 "last_ping_at": row.get('last_ping_at', ''),
+                "owner_user_id": row.get('owner_user_id'),
                 # Arthas 层元数据
                 "local_port": row.get('local_port'),
                 "java_pid": row.get('java_pid'),
@@ -387,7 +388,7 @@ def register_pod_apis(app, db, _make_runner, _connections_lock, _connections):
             _register_connection(
                 pod_conn_id,
                 arthas_conn,
-                user_id=current_user.id,
+                owner_user_id=current_user.id,
                 level="arthas",
                 mcp_available=mcp_available,
             )
@@ -403,7 +404,7 @@ def register_pod_apis(app, db, _make_runner, _connections_lock, _connections):
                 'java_pid': arthas_conn.java_pid,
                 'arthas_version': arthas_conn.arthas_version,
                 'last_ping_at': now_ts,
-                'user_id': current_user.id,
+                'owner_user_id': current_user.id,
                 'status': 'ready',
                 'updated_at': now_ts,
             }
@@ -468,7 +469,7 @@ def register_pod_apis(app, db, _make_runner, _connections_lock, _connections):
                 rows = db.fetch_all(
                     'SELECT id, cluster_name, namespace, pod_name, container_name, '
                     'level, java_pid, arthas_version, local_port, last_ping_at, '
-                    'user_id, status, updated_at '
+                    'owner_user_id, status, updated_at '
                     'FROM connections ORDER BY updated_at DESC'
                 )
             else:
@@ -476,8 +477,8 @@ def register_pod_apis(app, db, _make_runner, _connections_lock, _connections):
                 rows = db.fetch_all(
                     'SELECT id, cluster_name, namespace, pod_name, container_name, '
                     'level, java_pid, arthas_version, local_port, last_ping_at, '
-                    'user_id, status, updated_at '
-                    'FROM connections WHERE user_id = ? ORDER BY updated_at DESC',
+                    'owner_user_id, status, updated_at '
+                    'FROM connections WHERE owner_user_id = ? ORDER BY updated_at DESC',
                     (current_user.id,)
                 )
             connections = [dict(r) for r in (rows or [])]

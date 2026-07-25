@@ -1,7 +1,7 @@
 # 合并状态说明
 
 > **状态**: Constrained Plan / 保留但范围收敛  
-> **当前权威**: `docs/specs/12-skill-registry-workflow-engine-gateway.md`、`docs/specs/15-jvm-diagnosis-agent-platform.md`、`docs/specs/16-diagnosis-ontology-model.md`  
+> **当前权威**: `docs/specs/12-skill-registry-workflow-engine-gateway.md`、`docs/specs/15-intelligent-diagnosis-agent-platform.md`、`docs/specs/16-diagnosis-ontology-model.md`
 > **处理规则**: 本计划保留 Skill Registry、Workflow Engine、Agent Tool Gateway 的实施任务；但 Skill 导入、更新、发布必须聚焦 JVM Diagnosis Skill，并增加导入审查、白名单、风险确认、证据输出和服务级上下文解析要求。不再按泛 Skill 市场推进。
 
 ---

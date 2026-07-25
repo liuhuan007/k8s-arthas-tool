@@ -179,7 +179,7 @@ class SkillSecurityValidator:
 | **Agent只能调用Gateway受控工具** | Agent不能直接调用kubectl/Arthas/shell |
 | **每次tool call重新鉴权** | Agent不能持有持久权限 |
 | **不能直接持有高危工具** | Agent不能持有kubectl/Arthas/shell工具 |
-| **高危能力绑定确认** | 必须绑定user + connection + capability_version + params_hash |
+| **高危能力绑定确认** | 必须绑定 user + connection snapshot + source_id/revision + params_hash |
 | **LLM输出默认脱敏** | 发送给LLM的输出先脱敏 |
 
 ```python
@@ -245,23 +245,13 @@ class AgentSecurityPolicy:
 
 #### 5.3.3 审计关联
 
-每个run和step需要可关联到：
+每个 run 和 step 需要可关联到：
 - **user**：执行用户
 - **connection_snapshot**：执行时的连接快照
-- **capability_snapshot**：执行时的能力快照
-- **params_hash**：参数哈希（用于高危能力确认）
+- **source_snapshot**：执行时的工具、脚本或诊断能力快照
+- **params_hash**：参数哈希（用于高危能力确认，写入审计记录）
 
-```sql
--- task_logs表必须包含的审计字段
-ALTER TABLE task_logs ADD COLUMN user_id INTEGER;
-ALTER TABLE task_logs ADD COLUMN connection_snapshot_json TEXT;
-ALTER TABLE task_logs ADD COLUMN capability_snapshot_json TEXT;
-ALTER TABLE task_logs ADD COLUMN params_hash TEXT;
-
--- step_logs表必须包含的审计字段
-ALTER TABLE step_logs ADD COLUMN user_id INTEGER;
-ALTER TABLE step_logs ADD COLUMN connection_id TEXT;
-```
+方案 C 直接在最终 Schema 创建 `task_logs.user_id/connection_snapshot_json/source_snapshot_json`，不使用 `ALTER TABLE` 增量补列。`params_hash` 与确认动作写入 `audit_logs.details`；`step_logs` 通过 `run_id` 关联 `task_logs`，不重复保存 user、connection 和来源字段。
 
 ---
 
@@ -336,26 +326,17 @@ class ConnectionAwareExecutor:
 
 ### 7.3 能力版本管理（P1）
 
-管理员修改诊断能力后，历史执行记录可追溯：
-
-```sql
-ALTER TABLE diagnosis_capabilities ADD COLUMN version INTEGER DEFAULT 1;
-ALTER TABLE task_logs ADD COLUMN capability_version INTEGER;
-```
+管理员修改诊断能力后，`diagnosis_capabilities.revision` 递增；新运行把 revision、命令/步骤、参数 Schema 和风险等级固化到 `task_logs.source_snapshot_json`。历史运行不维护重复的 `capability_version` 列。
 
 ### 7.4 权限模型与数据隔离（P0）
 
-```sql
--- 能力可见性控制
-ALTER TABLE diagnosis_capabilities ADD COLUMN visibility TEXT DEFAULT 'public';
--- public: 所有用户可见 | private: 仅创建者可见 | group: 特定用户组可见
-```
+P0 不创建 `capability_user_groups`，也不在诊断能力表预留 group 可见性。已发布且 active 的平台能力对授权用户可见，能力创建、修改、停用和发布只允许管理员；普通用户仍受集群、Namespace 和运行记录所有者权限约束。
 
 权限隔离规则：
 
 | 维度 | admin | user |
 |------|-------|------|
-| 诊断能力 | 全部可见 + 可管理 | 按 visibility 和集群授权过滤 |
+| 诊断能力 | 全部可见 + 可管理 | 可查看 active 能力，执行仍受集群和 Namespace 授权过滤 |
 | 执行记录 | 全部可查 | 仅自身记录 |
 | 异常事件 | 全部可查 | 仅自身集群 |
 | 案例库 | 全部可管理 | 仅 verified 案例 |

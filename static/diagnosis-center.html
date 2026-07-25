@@ -1,4 +1,4 @@
-<!DOCTYPE html>
+﻿<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
     <meta charset="UTF-8">
@@ -76,6 +76,74 @@
         .dc-result-container.visible { display: block; }
 
         /* Agent 对话面板 */
+        .dc-agent-workbench {
+            display: grid;
+            grid-template-columns: minmax(0, 1fr) 360px;
+            gap: 16px;
+            min-height: 540px;
+            height: calc(100vh - 188px);
+        }
+        .dc-agent-chat-lane,
+        .dc-agent-insight {
+            min-height: 0;
+            border: 1px solid rgba(51, 65, 85, .9);
+            border-radius: 18px;
+            background:
+                radial-gradient(circle at 16% 0, rgba(34,197,94,.08), transparent 28%),
+                linear-gradient(180deg, rgba(15,23,42,.96), rgba(2,6,23,.92));
+            box-shadow: 0 20px 60px rgba(0,0,0,.22);
+            overflow: hidden;
+        }
+        .dc-agent-chat-lane {
+            display: flex;
+            flex-direction: column;
+        }
+        .dc-agent-lane-head {
+            display: flex;
+            gap: 12px;
+            align-items: flex-start;
+            justify-content: space-between;
+            padding: 16px 16px 12px;
+            border-bottom: 1px solid rgba(51,65,85,.72);
+            background:
+                linear-gradient(135deg, rgba(14,165,233,.12), rgba(34,197,94,.07)),
+                rgba(2,6,23,.24);
+        }
+        .dc-agent-lane-head h3 {
+            margin: 8px 0 5px;
+            color: var(--tx);
+            font-size: 17px;
+            letter-spacing: -.2px;
+        }
+        .dc-agent-lane-head p {
+            margin: 0;
+            color: var(--tx3);
+            font-size: 12px;
+            line-height: 1.6;
+        }
+        .dc-agent-lane-actions {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 8px;
+            justify-content: flex-end;
+        }
+        .dc-agent-mini-btn {
+            min-height: 32px;
+            padding: 0 11px;
+            border: 1px solid rgba(56,189,248,.32);
+            border-radius: 999px;
+            background: rgba(8,47,73,.42);
+            color: #bae6fd;
+            font: 700 11px var(--mono);
+            cursor: pointer;
+            transition: all .15s;
+            white-space: nowrap;
+        }
+        .dc-agent-mini-btn:hover {
+            border-color: rgba(34,197,94,.5);
+            background: rgba(20,83,45,.32);
+            color: #bbf7d0;
+        }
         .dc-chat-container {
             display: flex;
             flex-direction: column;
@@ -132,6 +200,173 @@
         }
         .dc-chat-send-btn:hover { filter: brightness(1.1); }
         .dc-chat-send-btn:disabled { opacity: .5; cursor: not-allowed; }
+        .dc-agent-insight {
+            display: flex;
+            flex-direction: column;
+            padding: 16px;
+            gap: 14px;
+            overflow-y: auto;
+        }
+        .dc-agent-insight::-webkit-scrollbar { width: 4px; }
+        .dc-agent-insight::-webkit-scrollbar-thumb { background: var(--ln2); border-radius: 2px; }
+        .dc-agent-phase {
+            display: inline-flex;
+            align-items: center;
+            min-height: 24px;
+            padding: 0 9px;
+            border: 1px solid rgba(34,197,94,.28);
+            border-radius: 999px;
+            background: rgba(34,197,94,.1);
+            color: #86efac;
+            font: 700 10px var(--mono);
+            letter-spacing: .08em;
+            text-transform: uppercase;
+        }
+        .dc-agent-insight h3 {
+            margin: 10px 0 6px;
+            color: var(--tx);
+            font-size: 16px;
+            letter-spacing: -.2px;
+        }
+        .dc-agent-insight p {
+            margin: 0;
+            color: var(--tx3);
+            font-size: 12px;
+            line-height: 1.65;
+        }
+        .dc-agent-status-card,
+        .dc-agent-hypothesis-card,
+        .dc-agent-events-card {
+            border: 1px solid rgba(71,85,105,.72);
+            border-radius: 14px;
+            background: rgba(15,23,42,.74);
+            padding: 12px;
+        }
+        .dc-agent-status-card strong,
+        .dc-agent-hypothesis-card strong,
+        .dc-agent-events-card strong {
+            display: block;
+            margin-bottom: 10px;
+            color: var(--tx);
+            font-size: 13px;
+        }
+        .dc-agent-kv-grid {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 8px;
+        }
+        .dc-agent-kv {
+            min-width: 0;
+            padding: 8px;
+            border: 1px solid rgba(148,163,184,.12);
+            border-radius: 10px;
+            background: rgba(2,6,23,.5);
+        }
+        .dc-agent-kv span {
+            display: block;
+            margin-bottom: 4px;
+            color: var(--tx3);
+            font-size: 10px;
+        }
+        .dc-agent-kv b {
+            display: block;
+            overflow: hidden;
+            color: var(--tx);
+            font: 650 12px var(--mono);
+            text-overflow: ellipsis;
+            white-space: nowrap;
+        }
+        .dc-agent-kv.wide {
+            grid-column: 1 / -1;
+        }
+        .dc-agent-flow-viz {
+            display: grid;
+            gap: 8px;
+        }
+        .dc-agent-flow-step {
+            display: grid;
+            grid-template-columns: 22px minmax(0, 1fr);
+            gap: 8px;
+            align-items: start;
+            color: var(--tx3);
+            font-size: 12px;
+        }
+        .dc-agent-flow-dot {
+            width: 22px;
+            height: 22px;
+            border-radius: 50%;
+            border: 1px solid rgba(148,163,184,.28);
+            background: rgba(15,23,42,.9);
+            box-shadow: inset 0 0 0 4px rgba(15,23,42,.96);
+        }
+        .dc-agent-flow-step.done .dc-agent-flow-dot {
+            border-color: rgba(34,197,94,.62);
+            background: #22c55e;
+            box-shadow: 0 0 20px rgba(34,197,94,.24);
+        }
+        .dc-agent-flow-step.active .dc-agent-flow-dot {
+            border-color: rgba(56,189,248,.72);
+            background: #38bdf8;
+            box-shadow: 0 0 24px rgba(56,189,248,.28);
+        }
+        .dc-agent-flow-step b {
+            display: block;
+            color: var(--tx);
+            font-size: 12px;
+            margin-bottom: 2px;
+        }
+        .dc-agent-hypothesis-list {
+            display: grid;
+            gap: 8px;
+        }
+        .dc-agent-hypothesis-item {
+            border: 1px solid rgba(56,189,248,.18);
+            border-radius: 10px;
+            background: rgba(56,189,248,.07);
+            padding: 9px;
+        }
+        .dc-agent-hypothesis-item b {
+            display: block;
+            color: #dbeafe;
+            font-size: 12px;
+            margin-bottom: 6px;
+        }
+        .dc-agent-chip-row {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 6px;
+        }
+        .dc-agent-chip {
+            padding: 3px 7px;
+            border: 1px solid rgba(148,163,184,.16);
+            border-radius: 999px;
+            background: rgba(2,6,23,.48);
+            color: #93c5fd;
+            font: 10px var(--mono);
+        }
+        .dc-agent-event-list {
+            display: grid;
+            gap: 7px;
+        }
+        .dc-agent-event {
+            display: grid;
+            grid-template-columns: 58px minmax(0, 1fr);
+            gap: 8px;
+            padding: 7px 8px;
+            border-radius: 9px;
+            background: rgba(2,6,23,.42);
+            color: var(--tx2);
+            font-size: 11px;
+        }
+        .dc-agent-event code {
+            color: #86efac;
+            font: 10px var(--mono);
+        }
+        .dc-agent-empty {
+            color: var(--tx3);
+            font-size: 12px;
+            line-height: 1.6;
+        }
 
         /* Agent 消息 */
         .dc-chat-msg {
@@ -221,7 +456,21 @@
             padding: 40px 20px;
             text-align: center;
         }
-        .dc-chat-welcome-icon { font-size: 48px; margin-bottom: 12px; }
+        .dc-chat-welcome-icon {
+            width: 58px;
+            height: 58px;
+            margin-bottom: 12px;
+            border: 1px solid rgba(56,189,248,.34);
+            border-radius: 18px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            background: linear-gradient(135deg, rgba(56,189,248,.18), rgba(34,197,94,.12));
+            color: #bae6fd;
+            font: 800 14px var(--mono);
+            letter-spacing: .1em;
+            box-shadow: 0 18px 45px rgba(56,189,248,.16);
+        }
         .dc-chat-welcome-title { font-size: 16px; font-weight: 700; color: var(--tx); margin-bottom: 6px; }
         .dc-chat-welcome-desc { font-size: 12px; color: var(--tx3); margin-bottom: 20px; max-width: 400px; line-height: 1.6; }
         .dc-chat-quick-actions {
@@ -250,6 +499,11 @@
         @media (max-width: 768px) {
             .dc-filter-bar { flex-direction: column; align-items: stretch; }
             .dc-search-input { min-width: auto; }
+            .dc-agent-workbench { grid-template-columns: 1fr; height: auto; }
+            .dc-agent-chat-lane { min-height: 520px; }
+            .dc-agent-lane-head { flex-direction: column; }
+            .dc-agent-lane-actions { justify-content: flex-start; }
+            .dc-agent-kv-grid { grid-template-columns: 1fr; }
             .dc-chat-msg { max-width: 95%; }
         }
     </style>
@@ -271,7 +525,11 @@
         <!-- 内容区（无内部 Tab 栏，由侧边栏导航控制） -->
         <div class="dc-body">
             <!-- 快捷诊断（含 L1 快速 + L2 工具） -->
-            <div class="dc-panel active" id="dc-panel-quick">
+            <div class="dc-panel" id="dc-panel-quick">
+            <div class="dc-boundary-note" role="note" style="margin-bottom:16px;padding:12px 14px;border:1px solid rgba(56,189,248,.26);border-radius:12px;background:rgba(8,47,73,.22);color:var(--tx2);font-size:12px;line-height:1.7">
+                <strong style="display:block;color:var(--tx);margin-bottom:4px">诊断中心定位</strong>
+                智能诊断工作台是 Agent 主入口；快捷诊断和场景方案保留为高级人工诊断与回退。所有可执行动作统一经过 SafetyGate 与任务中心，结果以 <code>task_logs</code> 的 run_id 形成 Evidence，用于报告、案例和服务记忆候选闭环。
+            </div>
             <div class="dc-filter-bar">
                 <button class="dc-filter-btn active" onclick="dcFilterCategory(this, '')">全部</button>
                 <button class="dc-filter-btn" onclick="dcFilterCategory(this, 'quick')">⚡ 快速</button>
@@ -292,40 +550,9 @@
             <div id="dcCapabilityGrid-scenario"></div>
         </div>
             <!-- AI 诊断 -->
-            <div class="dc-panel" id="dc-panel-ai">
-            <div class="dc-filter-bar">
-                <input type="search" class="dc-search-input" id="dcSearchInput-ai" name=""
-                    placeholder="搜索 AI 诊断..." oninput="dcOnSearch(this.value)" inputmode="search" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" data-lpignore="true" data-1p-ignore="true" data-bwignore="true" data-form-type="other">
+            <div class="dc-panel active" id="dc-panel-agent" data-section="agent">
+            <div id="dcAgentWorkbenchMount" data-diagnosis-agent-mount="full"></div>
             </div>
-            <div class="dc-result-container" id="dcResultContainer-ai"></div>
-            <div id="dcCapabilityGrid-ai"></div>
-            <!-- AI Agent 对话 -->
-            <div class="dc-chat-container">
-                <div class="dc-chat-messages" id="dcChatMessages">
-                    <div class="dc-chat-welcome" id="dcChatWelcome">
-                        <div class="dc-chat-welcome-icon">🤖</div>
-                        <div class="dc-chat-welcome-title">AI 诊断助手</div>
-                        <div class="dc-chat-welcome-desc">我可以帮你分析 Java 应用性能问题，自动执行诊断并生成分析报告。</div>
-                        <div class="dc-chat-quick-actions">
-                            <button class="dc-chat-quick-btn" onclick="dcAgentQuickAsk('CPU 占用很高怎么排查？')">🔥 CPU 飙高排查</button>
-                            <button class="dc-chat-quick-btn" onclick="dcAgentQuickAsk('接口响应慢如何定位？')">⏱️ 接口慢定位</button>
-                            <button class="dc-chat-quick-btn" onclick="dcAgentQuickAsk('内存泄漏怎么排查？')">💾 内存泄漏排查</button>
-                            <button class="dc-chat-quick-btn" onclick="dcAgentQuickAsk('线程死锁怎么检测？')">🔒 线程死锁检测</button>
-                        </div>
-                    </div>
-                </div>
-                <div class="dc-chat-input-area">
-                    <div class="dc-chat-input-wrap">
-                        <textarea class="dc-chat-input" id="dcChatInput"
-                            placeholder="描述你的 Java 应用问题..." rows="1"
-                            onkeydown="if(event.key==='Enter'&&!event.shiftKey){event.preventDefault();dcAgentSend()}"
-                            oninput="this.style.height='auto';this.style.height=Math.min(this.scrollHeight,120)+'px'"></textarea>
-                        <button class="dc-chat-send-btn" id="dcChatSendBtn" onclick="dcAgentSend()">发送</button>
-                    </div>
-                </div>
-            </div>
-        </div>
-            <!-- 历史记录（含运行中筛选） -->
             <div class="dc-panel" id="dc-panel-history">
             <div id="dcHistoryContainer"></div>
         </div>

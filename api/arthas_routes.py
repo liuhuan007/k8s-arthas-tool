@@ -128,7 +128,7 @@ def arthas_connect():
         register_connection(
             conn_id,
             conn,
-            user_id=current_user.id,
+            owner_user_id=current_user.id,
             level="arthas",
             mcp_available=mcp_available,
         )
@@ -139,7 +139,7 @@ def arthas_connect():
                 'level': 'arthas', 'local_port': conn.local_port,
                 'java_pid': conn.java_pid, 'arthas_version': conn.arthas_version,
                 'status': 'ready', 'last_ping_at': now_ts, 'last_active_at': now_ts,
-                'ttl_hours': ttl_hours, 'user_id': current_user.id, 'updated_at': now_ts,
+                'ttl_hours': ttl_hours, 'owner_user_id': current_user.id, 'updated_at': now_ts,
             }, 'id = ?', (conn_id,))
         else:
             db.insert('connections', {
@@ -148,7 +148,7 @@ def arthas_connect():
                 'local_port': conn.local_port, 'java_pid': conn.java_pid,
                 'arthas_version': conn.arthas_version, 'status': 'ready',
                 'last_ping_at': now_ts, 'last_active_at': now_ts,
-                'ttl_hours': ttl_hours, 'user_id': current_user.id, 'updated_at': now_ts,
+                'ttl_hours': ttl_hours, 'owner_user_id': current_user.id, 'updated_at': now_ts,
             })
 
         AuditService.log_connection_created(current_user.id, conn_id, pod, namespace)

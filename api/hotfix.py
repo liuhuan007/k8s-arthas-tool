@@ -37,11 +37,11 @@ def _get_connection(conn_id: str):
 
     entry = get_connection_entry(conn_id)
     if entry:
-        log.info(f"[_get_connection] 内存中找到连接, entry.user_id={entry.get('user_id')}, current_user.id={current_user.id}")
+        log.info(f"[_get_connection] 内存中找到连接, owner_user_id={entry.get('owner_user_id')}, current_user.id={current_user.id}")
 
         # 检查权限
-        if entry.get('user_id') != current_user.id and not current_user.is_admin:
-            log.warning(f"[权限拒绝] conn_id={conn_id}, entry.user_id={entry.get('user_id')}, current_user.id={current_user.id}")
+        if entry.get('owner_user_id') != current_user.id and not current_user.is_admin:
+            log.warning(f"[权限拒绝] conn_id={conn_id}, owner_user_id={entry.get('owner_user_id')}, current_user.id={current_user.id}")
             return None, "无权操作此连接"
 
         conn = entry.get('conn')

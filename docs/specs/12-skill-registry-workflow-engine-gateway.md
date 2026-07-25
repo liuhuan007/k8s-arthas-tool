@@ -1,11 +1,21 @@
-# K8s Arthas 智能诊断平台 — Skill Registry + Workflow Engine + Agent Tool Gateway
+# K8s Arthas 智能诊断平台 — Skill Registry + Workflow Engine + Capability Gateway
 
-> 系统核心抽象层，定义诊断能力的注册、执行和安全暴露
+> 面向 Kubernetes 的全链路智能诊断与运维分析平台，通过 Diagnosis Agent Harness、Diagnosis Role Framework、Model Gateway、诊断 Skill、MCP 与受控平台工具，完成从问题描述、上下文解析、诊断计划、安全执行、Evidence 归集到版本化报告和知识候选的闭环；Java/JVM 与 Arthas 是平台的差异化核心能力，但不是唯一诊断域。
 
-**文档版本**: v3.0
+**文档版本**: v4.0
 **创建日期**: 2026-05-24
-**状态**: 设计完成
+**状态**: 当前权威
 **优先级**: **P0**
+
+---
+
+## 权威边界
+
+本文只负责 Skill 导入/校验/发布、Workflow/DSL 执行、能力注册、MCP/平台工具暴露、授权与可用性过滤、SafetyGate 集成、审计和 **Task Center 执行交接**。
+
+本文不负责产品级 Agent 会话、诊断角色协调、问题理解、诊断报告或记忆；这些以 `15-intelligent-diagnosis-agent-platform.md` 为权威。诊断中心如何提供人工场景执行与诊断角色工具回退，以 `03-diagnosis-center.md` 为权威。
+
+> 兼容历史名称 `Agent Tool Gateway` 仅用于说明既有接口来源；平台级权威边界统一称为 `Capability Gateway`。
 
 ---
 
@@ -17,7 +27,7 @@
 |------|--------|------|
 | **Skill Registry** | 导入、校验、发布到capabilities | 管理态核心 |
 | **Workflow Engine** | DSL步骤执行、错误处理、执行记录 | 执行态核心 |
-| **Agent Tool Gateway** | 受控工具注册、参数校验、审计 | Agent接入核心 |
+| **Capability Gateway** | 能力注册、参数校验、授权/可用性过滤、SafetyGate、审计和 Task Center 交接 | 平台能力治理核心 |
 | **Skill管理中心** | 内置/自定义/导入Skill管理 | 管理界面 |
 
 ### 0.2 P0必须实现的API
@@ -26,8 +36,8 @@
 |-----|------|
 | `POST /api/skills/registry/import` | 导入Skill |
 | `POST /api/skills/registry/{id}/publish` | 发布Skill |
-| `POST /api/skills/orchestrator/execute` | 执行Skill |
-| `POST /api/agent/tools/{tool_name}/execute` | Agent调用工具 |
+| `POST /api/skills/orchestrator/execute` | compatibility-only 适配器：委托 Capability Gateway → SafetyGate → Task Center，创建 `task_logs.id`（对外 `run_id`）和 shared `run_context`；不是独立 Workflow 执行入口 |
+| `POST /api/capability-gateway/tools/{tool_name}/execute` | 受控执行工具；旧接口仅做兼容适配 |
 
 ---
 
@@ -37,7 +47,7 @@
 2. [Skill管理中心](#2-skill管理中心)
 3. [Skill Registry（技能注册中心）](#3-skill-registry技能注册中心)
 4. [Workflow Engine（工作流引擎）](#4-workflow-engine工作流引擎)
-5. [Agent Tool Gateway（Agent工具网关）](#5-agent-tool-gatewayagent工具网关)
+5. [Capability Gateway（能力网关）](#5-capability-gateway能力网关)
 6. [三者协作关系](#6-三者协作关系)
 7. [数据模型](#7-数据模型)
 8. [API设计](#8-api设计)
@@ -51,7 +61,7 @@
 
 | 问题 | 解决方案 | 核心抽象 |
 |------|---------|---------|
-| 系统怎么和Agent结合？ | 通过受控工具暴露系统能力 | **Agent Tool Gateway** |
+| 系统如何向 Agent、诊断中心、任务定义和 MCP 暴露能力？ | 通过统一注册、过滤和受控执行边界 | **Capability Gateway** |
 | 诊断能力如何管理？ | 导入、校验、版本化、发布 | **Skill Registry** |
 | DSL流程怎么执行？ | DSL步骤编排 + 执行引擎 | **Workflow Engine** |
 
@@ -65,7 +75,7 @@
 │  │                         │                                               │   │
 │  │                         ▼                                               │   │
 │  │               ┌─────────────────────┐                                   │   │
-│  │               │  Agent Tool Gateway │  ← 只能调用受控工具               │   │
+│  │               │  Capability Gateway │  ← 所有调用方只能使用受控能力     │   │
 │  │               └─────────────────────┘                                   │   │
 │  └─────────────────────────────────────────────────────────────────────────┘   │
 │                                    │                                            │
@@ -347,26 +357,26 @@ author: admin
 **命令**: `dashboard -n 1`
 **风险等级**: low
 **超时**: 10s
-**大模型分析**: 分析JVM整体状态，识别异常指标
+**Evidence 提取提示（由 15 的 Model Gateway 消费）**: 标注 JVM 整体状态中的异常指标
 
 ### 步骤2: 获取CPU占用最高的线程
 **命令**: `thread -n 5`
 **风险等级**: low
 **超时**: 10s
-**大模型分析**: 分析线程堆栈，识别热点代码
+**Evidence 提取提示（由 15 的 Model Gateway 消费）**: 标注线程堆栈和热点代码 facts
 
 ### 步骤3: 检测死锁
 **命令**: `thread -b`
 **风险等级**: low
 **超时**: 5s
-**大模型分析**: 检测死锁情况
+**Evidence 提取提示（由 15 的 Model Gateway 消费）**: 标注死锁相关 facts
 
 ### 步骤4: 追踪慢方法（条件执行）
 **条件**: 步骤2发现高CPU线程
 **命令**: `stack ${class} ${method}`
 **风险等级**: medium
 **超时**: 30s
-**大模型分析**: 定位热点方法
+**Evidence 提取提示（由 15 的 Model Gateway 消费）**: 标注热点方法相关 facts
 
 ## 参数定义
 
@@ -387,72 +397,71 @@ author: admin
 }
 ```
 
-## 大模型提示词
+## 推理提示元数据（非执行）
+
+该字段作为已发布 capability 的 opaque metadata 返回给 15 号文档的 Model Gateway；Workflow Engine 和 Capability Gateway 不执行推理、选择下一动作或生成结论。
 
 ```
-你是一个Java应用性能诊断专家。请分析以下CPU飙高诊断结果：
+你是负责 Java 应用性能分析的诊断角色。请分析以下 CPU 飙高诊断结果：
 {diagnosis_data}
 ```
 ```
 
 ### 2.3 Arthas官方Skills导入（P0）
 
-> **设计目标**：支持导入Arthas官方skills，通过Agent SDK直接执行。
+> **设计目标**：支持导入 Arthas 官方 skills，经校验、发布和 Capability Gateway 暴露给受控调用方。
 
 #### 2.3.1 核心设计
 
-**Arthas官方skills就是为Agent设计的prompt/guideline，可以直接使用，无需转换为DSL。**
+Arthas 官方 skills 是可导入的诊断指导资产，但不能作为 Agent 可自由解释并直接执行的 prompt。导入后必须校验元数据、提取 executable steps、补齐风险与 Evidence 契约，再发布为受控 capability。
 
 ```
-用户选择Arthas Skill (cpu-high/SKILL.md)
+管理员导入 Arthas Skill (cpu-high/SKILL.md)
     │
     ▼
-Agent Tool Gateway获取skill内容
+Skill Registry 校验来源、格式、步骤、参数和风险
     │
-    └── 返回Markdown内容给Agent
-            │
-            ▼
-Agent SDK解析Markdown并执行
+    ▼
+发布 validated Skill metadata + executable steps
     │
-    ├── Agent理解诊断步骤
+    ▼
+Capability Gateway 返回 capability_id、版本、参数 schema、风险、可用性和 Evidence expectations
     │
-    ├── Agent调用工具执行命令
-    │       │
-    │       └── execute_capability('dashboard', connection_id)
+    ▼
+受控调用方提交既有 DiagnosisAction envelope
     │
-    ├── Agent收集执行结果
+    ▼
+authorization → availability → SafetyGate → one Task Center run
     │
-    ├── Agent根据结果判断下一步
-    │       │
-    │       ├── 如果需要继续 → 调用下一个工具
-    │       └── 如果信息足够 → 生成诊断结论
-    │
-    └── Agent生成诊断报告
+    ▼
+返回 run status、Evidence refs 和 artifacts
 ```
 
-#### 2.3.2 Agent Tool Gateway实现
+假设选择、下一动作决策、结论和报告均由 `15-intelligent-diagnosis-agent-platform.md` 的 Diagnosis Agent Harness 负责；本文只定义能力资产如何被治理和执行。
+
+#### 2.3.2 Capability Gateway 实现
 
 ```python
-# Agent Tool Gateway提供skill内容
+# Capability Gateway 提供已发布 Skill 的受控消费视图
 @tool("get_arthas_skill", "Get Arthas skill content for diagnosis", {
     "skill_name": str
 })
 async def get_arthas_skill(args: dict) -> dict:
-    """获取Arthas skill内容（给Agent使用）"""
+    """获取已校验的 Skill 元数据和步骤引用，不返回可自由执行的 prompt"""
     
     skill_name = args['skill_name']
     
-    # 从文件系统或数据库读取skill内容
-    skill_content = load_arthas_skill(skill_name)
-    
+    published_skill = load_published_skill(skill_name)
+
     return {
         "skill_name": skill_name,
-        "content": skill_content,  # Markdown格式，Agent直接解析
-        "available_tools": [
-            "execute_capability",
-            "get_pod_status",
-            "get_pod_metrics"
-        ]
+        "capability_id": published_skill.capability_id,
+        "version": published_skill.version,
+        "validated Skill metadata": published_skill.metadata,
+        "executable steps": published_skill.executable_steps,
+        "parameters_schema": published_skill.parameters_schema,
+        "risk_level": published_skill.risk_level,
+        "Evidence expectations": published_skill.evidence_expectations,
     }
 ```
 
@@ -472,40 +481,32 @@ description: CPU飙高排查
 2. `thread -n 5` 定位最忙线程及堆栈
 3. 根据堆栈判断方向（CPU密集计算 / 锁竞争 / GC 等）
 4. 按需使用 `stack` / `trace` / `watch` 进一步确认热点方法调用路径
-5. 输出诊断结论（现象、证据、初步结论、下一步建议）
+5. 汇总运行事实、Evidence refs 和 artifacts，不在 Skill 中生成产品结论
 
 ## 注意事项
 - watch/trace必须设置-n参数
 - 避免对线上应用造成压力
 ```
 
-#### 2.3.4 Agent执行示例
+#### 2.3.4 受控能力执行示例
 
 ```
-用户：帮我诊断这个Pod的CPU问题
+Diagnosis Agent Harness 已选择 cpu-high capability，并形成 DiagnosisAction
     │
     ▼
-Agent：我来使用cpu-high skill进行诊断
+Capability Gateway 校验 capability/version/params/target
     │
-    ├── 步骤1: 调用execute_capability('dashboard', connection_id)
-    │       │
-    │       └── 返回：CPU使用率85%，线程pool-1-thread-3占用高
+    ▼
+SafetyGate 返回 allow / ask / deny
+    │ allow 或用户确认
+    ▼
+Task Center 创建一个 run，返回 `task_logs.id` 对应的 `run_id`
     │
-    ├── 步骤2: 调用execute_capability('thread -n 5', connection_id)
-    │       │
-    │       └── 返回：线程堆栈，热点在Service.process()
+    ▼
+Workflow Engine 在 shared run_context 中执行全部步骤
     │
-    ├── 步骤3: 调用execute_capability('stack ${class} ${method}', ...)
-    │       │
-    │       └── 返回：Service.process()调用链路
-    │
-    └── 步骤4: Agent分析并生成诊断报告
-            │
-            └── 输出：
-                - 问题现象：CPU使用率85%
-                - 根本原因：Service.process()循环逻辑
-                - 证据链：dashboard→thread→stack
-                - 优化建议：优化循环逻辑，使用异步处理
+    ▼
+返回：run_id、status、step statuses、Evidence refs、artifacts
 ```
 
 #### 2.3.5 导入方式
@@ -571,7 +572,7 @@ FORBIDDEN_COMMANDS = [
 | **条件分支** | 支持if/else条件执行 |
 | **参数传递** | 步骤间参数传递 |
 | **错误处理** | 步骤失败时的重试/跳过/终止策略 |
-| **执行记录** | 所有执行写入task_logs和audit_logs |
+| **执行记录** | 一个正式执行对应一个 `task_logs.id`；API 使用同一值作为 `run_id`，步骤写入共享 run context 下的 step logs 和 audit logs |
 
 ### 3.2 执行DSL格式
 
@@ -608,9 +609,9 @@ steps:
     on_failure: skip
     
   - id: step5
-    name: 生成报告
-    type: llm_analysis
-    prompt: "分析以上诊断结果"
+    name: 汇总执行结果
+    type: evidence_bundle
+    inputs: [step1, step2, step3, step4]
     on_success: complete
     on_failure: abort
 ```
@@ -619,11 +620,11 @@ steps:
 
 ```python
 class SkillOrchestrator:
-    """技能编排器 - 执行诊断流程"""
+    """技能编排器 - 只在 Task Center 创建的 shared run_context 中执行步骤"""
     
-    def __init__(self, skill_id: int, connection_id: str, params: dict):
+    def __init__(self, run_context: RunContext, skill_id: int, params: dict):
+        self.run_context = run_context
         self.skill_id = skill_id
-        self.connection_id = connection_id
         self.params = params
         self.context = {}  # 步骤间共享上下文
         self.results = []  # 执行结果
@@ -643,12 +644,16 @@ class SkillOrchestrator:
             if step.condition and not self._evaluate_condition(step.condition):
                 continue
             
-            # 执行步骤
-            result = await self._execute_step(step)
+            # 所有步骤通过统一执行边界运行，并复用同一个 task_logs.id（对外 run_id）
+            result = await TaskExecutionGateway.execute_step(
+                run_context=self.run_context,
+                step=step,
+                params=self.params,
+            )
             self.results.append(result)
             
-            # 记录到task_logs
-            self._log_to_task_logs(step, result)
+            # 记录到共享 run 下的 step logs / Evidence / artifacts
+            self._record_step_result(step, result)
             
             # 记录到audit_logs
             self._log_to_audit_logs(step, result)
@@ -660,49 +665,41 @@ class SkillOrchestrator:
                 elif step.on_failure == 'skip':
                     continue
         
-        # 4. 生成最终报告
-        return self._generate_report()
+        # 4. 生成执行结果和 Evidence 引用；不生成产品诊断报告
+        return self._finalize_execution_result()
     
-    async def _execute_step(self, step: SkillStep) -> StepResult:
-        """执行单个步骤"""
-        
-        if step.type == 'arthas_command':
-            # 执行Arthas命令
-            return await self._execute_arthas_command(step)
-        elif step.type == 'llm_analysis':
-            # 大模型分析
-            return await self._execute_llm_analysis(step)
-        elif step.type == 'kubectl':
-            # 执行kubectl命令
-            return await self._execute_kubectl(step)
-        else:
-            raise ValueError(f"Unknown step type: {step.type}")
+    def _record_step_result(self, step: SkillStep, result: StepResult) -> None:
+        TaskCenter.append_step_result(
+            run_id=self.run_context.run_id,
+            step_id=step.id,
+            status=result.status,
+            output_ref=result.output_ref,
+            evidence_refs=result.evidence_refs,
+            artifacts=result.artifacts,
+        )
 ```
 
 ### 3.4 执行记录
 
 ```python
-# 每个步骤执行后记录到task_logs
-def _log_to_task_logs(self, step: SkillStep, result: StepResult):
-    db.insert('task_logs', {
-        'id': generate_uuid(),
-        'capability_id': self.skill_id,
-        'connection_id': self.connection_id,
-        'execution_type': 'diagnosis',
-        'status': result.status,
-        'command': step.command,
-        'output': result.output,
-        'duration_ms': result.duration_ms,
-        'step_number': step.number,
-        'created_at': datetime.now()
-    })
+# 每个步骤复用 Task Center 已创建的 task_logs.id（对外 run_id）
+def _record_step_result(self, step: SkillStep, result: StepResult):
+    TaskCenter.append_step_result(
+        run_id=self.run_context.run_id,
+        step_id=step.id,
+        status=result.status,
+        output_ref=result.output_ref,
+        evidence_refs=result.evidence_refs,
+        artifacts=result.artifacts,
+        duration_ms=result.duration_ms,
+    )
 
 # 同时记录到audit_logs
 def _log_to_audit_logs(self, step: SkillStep, result: StepResult):
     AuditService.log_diagnosis_execution(
         skill_id=self.skill_id,
+        run_id=self.run_context.run_id,
         step_name=step.name,
-        command=step.command,
         status=result.status,
         user_id=current_user.id
     )
@@ -710,17 +707,19 @@ def _log_to_audit_logs(self, step: SkillStep, result: StepResult):
 
 ---
 
-## 4. Agent Tool Gateway（Agent工具网关）
+## 4. Capability Gateway（能力网关）
 
 ### 4.1 职责
 
 | 职责 | 说明 |
 |------|------|
-| **工具注册** | 注册Agent可调用的受控工具 |
-| **权限控制** | 控制Agent可以调用哪些工具 |
+| **能力注册** | 注册 Agent、诊断中心、任务中心和 MCP 可消费的受控能力 |
+| **授权过滤** | 按用户、集群、scope、角色和能力策略过滤可见/可执行能力 |
+| **可用性过滤** | 按目标平台、架构、分发状态、连接和依赖检查能力是否就绪 |
 | **参数校验** | 校验工具调用参数 |
-| **执行代理** | 代理执行工具调用 |
-| **审计记录** | 记录所有Agent工具调用 |
+| **SafetyGate 集成** | 计算风险、确认要求、禁止项和审计上下文 |
+| **执行交接** | 将正式执行交给 Task Center，返回 `task_logs.id` 对应的 `run_id` |
+| **审计记录** | 记录所有能力查询、拒绝、确认和执行交接 |
 
 ### 4.2 受控工具清单
 
@@ -746,32 +745,32 @@ def _log_to_audit_logs(self, step: SkillStep, result: StepResult):
 ### 4.4 Gateway实现
 
 ```python
-class AgentToolGateway:
-    """Agent工具网关 - 控制Agent可调用的工具"""
+class CapabilityGateway:
+    """能力网关 - 控制所有调用方可见和可执行的平台注册能力"""
     
-    # 注册的受控工具
+    # 注册表只保存治理元数据，不保存可被直接调用的 handler
     REGISTERED_TOOLS = {
         'execute_capability': {
-            'handler': self._execute_capability,
             'params_schema': {...},
             'risk_level': 'medium',
-            'requires_confirmation': True
+            'requires_confirmation': True,
+            'execution_source': 'diagnosis_capability',
         },
         'get_pod_status': {
-            'handler': self._get_pod_status,
             'params_schema': {...},
             'risk_level': 'low',
-            'requires_confirmation': False
+            'requires_confirmation': False,
+            'execution_source': 'platform_tool',
         },
         # ... 其他工具
     }
     
-    def register_tool(self, name: str, handler: callable, schema: dict, risk: str):
+    def register_tool(self, name: str, schema: dict, risk: str, execution_source: str):
         """注册工具"""
         self.REGISTERED_TOOLS[name] = {
-            'handler': handler,
             'params_schema': schema,
-            'risk_level': risk
+            'risk_level': risk,
+            'execution_source': execution_source,
         }
     
     async def execute_tool(self, tool_name: str, params: dict, user_id: int) -> dict:
@@ -787,36 +786,58 @@ class AgentToolGateway:
         if not self._validate_params(params, tool['params_schema']):
             return {'error': 'Invalid parameters'}
         
-        # 3. 权限检查
-        if not self._check_permission(tool_name, user_id):
+        # 3. authorization
+        if not AuthorizationService.can_execute(user_id, tool_name, params):
             return {'error': 'Permission denied'}
         
-        # 4. 执行工具
-        result = await tool['handler'](params)
+        # 4. availability
+        availability = CapabilityAvailability.check(tool_name, params)
+        if not availability.ready:
+            return {'status': 'unavailable', 'reason': availability.reason}
+
+        # 5. SafetyGate
+        safety = SafetyGate.evaluate(user_id=user_id, tool=tool, params=params)
+        if safety.decision != 'allow':
+            return {'status': safety.decision, 'confirmation': safety.confirmation}
+
+        # 6. one Task Center run
+        run_context = TaskCenter.create_run(
+            execution_source=tool['execution_source'],
+            source_id=params['source_id'],
+            params=params,
+            user_id=user_id,
+        )
+
+        # 7. 统一执行边界；Workflow steps 共享同一个 run_context
+        result = await TaskExecutionGateway.execute(
+            run_context=run_context,
+            capability_id=params['source_id'],
+            params=params,
+        )
         
         # 5. 记录审计日志
         AuditService.log_agent_tool_call(
             tool_name=tool_name,
+            run_id=run_context.run_id,
             params=params,
             result=result,
             user_id=user_id
         )
         
-        return result
-    
-    async def _execute_capability(self, params: dict) -> dict:
-        """执行诊断能力"""
-        return await SkillOrchestrator(
-            skill_id=params['capability_id'],
-            connection_id=params['connection_id'],
-            params=params.get('params', {})
-        ).execute()
+        return {
+            'run_id': run_context.run_id,
+            'status': result.status,
+            'evidence_refs': result.evidence_refs,
+            'artifacts': result.artifacts,
+        }
 ```
 
-### 4.5 与Agent SDK集成
+上述代码表达唯一规范链路：**authorization → availability → SafetyGate → one Task Center run → shared `run_context` → Workflow steps → Evidence refs / artifacts**。兼容接口可以适配参数，但不得保留直接 handler 或直接工具执行旁路。
+
+### 4.5 与受控调用方集成
 
 ```python
-# 通过Agent SDK的MCP配置注册工具
+# Agent SDK 是 Capability Gateway 的一个受控调用方
 from codebuddy_agent_sdk import CodeBuddyAgentOptions
 
 options = CodeBuddyAgentOptions(
@@ -831,8 +852,8 @@ options = CodeBuddyAgentOptions(
     }
 )
 
-# Agent只能调用注册的工具
-# 不能执行任意命令
+# 所有调用方只能使用注册且当前可用的工具
+# 不能执行任意命令；正式动作交接 Task Center
 ```
 
 ---
@@ -846,65 +867,58 @@ options = CodeBuddyAgentOptions(
 ```
 用户
     │
-    │  1. POST /api/diagnosis/capabilities/{id}/execute
+    │  1. 提交 capability_id、target、params
     ▼
-diagnosis_capabilities (生产执行态)
+Capability Gateway
     │
-    │  2. 获取capability定义
+    │  2. authorization / availability / 参数校验
+    │  3. SafetyGate 风险与确认
     ▼
-Workflow Engine (P0)
+Task Center
     │
-    │  3. 解析DSL
-    │  4. 执行步骤
-    ▼
-step executor (Arthas/kubectl)
-    │
-    │  5. 执行命令
-    ▼
-存储层
-    │
-    │  6. 记录task_logs (run级)
-    │  7. 记录step_logs (step级)
-    │  8. 记录audit_logs
-    ▼
-返回结果给前端
-```
-
-#### 5.1.2 Agent执行流程（P2）
-
-```
-Agent SDK
-    │
-    │  1. 调用工具: execute_capability
-    ▼
-Agent Tool Gateway (P2)
-    │
-    │  2. 校验工具注册
-    │  3. 校验参数
-    │  4. 权限检查
-    ▼
-execute_capability(capability_id, connection_id, params)
-    │
-    │  5. 获取capability定义
+    │  4. 创建一个 task_logs.id（对外 run_id）和 shared run_context
     ▼
 Workflow Engine
     │
-    │  6. 解析DSL
-    │  7. 执行步骤
+    │  5. 在 run_context 中解析 DSL
+    │  6. 通过 TaskExecutionGateway 执行步骤
     ▼
-step executor (Arthas/kubectl)
+Task Center / Evidence Store
     │
-    │  8. 执行命令
+    │  7. 更新同一 run、step logs、Evidence refs、artifacts、audit logs
     ▼
-存储层
+返回 run_id、状态、Evidence refs 和 artifacts 给前端
+```
+
+#### 5.1.2 产品 Agent 能力交接流程
+
+```
+Diagnosis Agent Harness（会话、问题理解与诊断角色路由由 15 号文档定义）
     │
-    │  9. 记录task_logs
-    │  10. 记录step_logs
-    │  11. 记录audit_logs
+    │  1. 提交已确认的 DiagnosisAction
     ▼
-返回结果给Agent
+Capability Gateway
     │
-    │  12. Agent继续分析
+    │  2. 校验能力注册和参数
+    │  3. authorization / availability
+    │  4. SafetyGate 风险与确认检查
+    ▼
+Task Center
+    │
+    │  5. 创建一个 task_logs.id（对外 run_id）和 shared run_context
+    ▼
+Workflow Engine
+    │
+    │  6. 在 run_context 中解析 DSL
+    │  7. 通过 TaskExecutionGateway 执行步骤
+    ▼
+Task Center / Evidence Store
+    │
+    │  8. 更新同一 run、step logs、Evidence refs、artifacts、audit logs
+    ▼
+返回运行状态、Evidence 引用和 artifacts
+    │
+    │  9. Harness 继续假设验证、下一动作决策和报告生成（不属于本文）
     ▼
 返回给用户
 ```
@@ -943,7 +957,7 @@ diagnosis_capabilities (生产执行态)
 |------|------|---------|
 | **Skill Registry** | Skill导入、校验、版本、发布 | 不执行Skill |
 | **Workflow Engine** | 执行已发布capability的DSL | 不管理Skill生命周期 |
-| **Agent Tool Gateway** | 让Agent以受控方式调用capability | 不执行Skill、不管理Skill |
+| **Capability Gateway** | 注册、过滤和受控交接 capability | 不拥有产品 Agent 会话、诊断角色协调、问题理解、报告或记忆 |
 | **diagnosis_capabilities** | 存储生产执行态能力 | 不存储管理态Skill |
 | **task_logs** | 记录run级执行日志 | 不记录step级细节 |
 | **step_logs** | 记录step级执行日志 | 不记录run级汇总 |
@@ -981,7 +995,7 @@ CREATE TABLE skill_registry (
 > {
 >   "mode": "resume",  // resume: 从失败步骤继续 | restart: 重新开始
 >   "max_retries": 3,
->   "retryable_step_types": ["arthas_command", "llm_analysis", "get_pod_status"],
+>   "retryable_step_types": ["arthas_command", "evidence_bundle", "get_pod_status"],
 >   "non_retryable_step_types": ["redefine", "mc"]
 > }
 > ```
@@ -996,7 +1010,7 @@ CREATE TABLE skill_registry (
 |-----------|--------|------|---------|
 | `arthas_command` (只读) | ✅ 幂等 | dashboard、thread、jmap等 | 安全重试 |
 | `arthas_command` (有副作用) | ❌ 非幂等 | redefine、mc等 | 需要确认 |
-| `llm_analysis` | ✅ 幂等 | 纯分析，不执行 | 安全重试 |
+| `evidence_bundle` | ✅ 幂等 | 汇总事实和产物引用 | 安全重试 |
 | `get_pod_status` | ✅ 幂等 | 只读操作 | 安全重试 |
 | `get_pod_metrics` | ✅ 幂等 | 只读操作 | 安全重试 |
 
@@ -1014,7 +1028,7 @@ retry_policy:
   # 可重试的步骤类型
   retryable_step_types:
     - arthas_command  # 只读命令
-    - llm_analysis
+    - evidence_bundle
     - get_pod_status
     - get_pod_metrics
   
@@ -1120,8 +1134,10 @@ GET /api/skills/registry/{id}
 
 ### 7.2 Workflow Engine API
 
+> `POST /api/skills/orchestrator/execute` 是 compatibility-only 适配器（非独立执行入口）。外部调用不得直接调用 Workflow Engine；适配器必须委托完整的 **authorization → availability → SafetyGate → one Task Center run** 链路，创建 `task_logs.id`（对外 `run_id`）和 shared `run_context` 后，才允许 Workflow 执行步骤。
+
 ```
-# 执行Skill
+# 兼容执行 Skill；请求会转换为受治理 capability action
 POST /api/skills/orchestrator/execute
 Body: {
   "skill_id": 1,
@@ -1129,21 +1145,39 @@ Body: {
   "params": {...}
 }
 
-# 查询执行状态
+# 内部委托语义（不是第二个公开执行路径）
+Capability Gateway
+  -> authorization / availability
+  -> SafetyGate
+  -> Task Center.create_run
+  -> task_logs.id（对外 run_id）+ shared run_context
+  -> Workflow Engine(run_context)
+
+# 响应至少返回
+{
+  "run_id": "task_logs.id",
+  "status": "queued|running|completed|failed",
+  "evidence_refs": [],
+  "artifacts": []
+}
+
+# 查询执行状态（委托 Task Center run）
 GET /api/skills/orchestrator/runs/{run_id}/status
 
-# 取消执行
+# 取消执行（委托 Task Center cancel）
 POST /api/skills/orchestrator/runs/{run_id}/cancel
 ```
 
-### 7.3 Agent Tool Gateway API
+内部 Workflow 方法只接受 Task Center 已创建的 shared `run_context`；缺少有效 `task_logs.id` 对应 `run_id`、授权/availability 结果或 SafetyGate 决策时必须拒绝执行。
+
+### 7.3 Capability Gateway API
 
 ```
 # 列出可用工具
 GET /api/agent/tools
 
-# 执行工具（Agent调用）
-POST /api/agent/tools/{tool_name}/execute
+# 执行工具（受控调用方）
+POST /api/capability-gateway/tools/{tool_name}/execute
 Body: {
   "params": {...},
   "connection_id": "conn_123"
@@ -1163,7 +1197,7 @@ GET /api/agent/tools/history
 |------|--------|--------|
 | **Skill Registry** | 导入、校验、发布到capabilities | 版本管理、草稿箱 |
 | **Workflow Engine** | 基础步骤执行、错误处理 | 条件分支、参数传递 |
-| **Agent Tool Gateway** | 受控工具注册、参数校验 | 权限组、动态注册 |
+| **Capability Gateway** | 能力注册、参数校验、授权/可用性过滤、SafetyGate、Task Center 交接 | 跨产品会话、诊断角色协调、报告或记忆 |
 
 ### 8.2 实施顺序
 
@@ -1178,7 +1212,7 @@ Phase 2: Workflow Engine基础
 ├── 步骤执行
 └── 执行记录
 
-Phase 3: Agent Tool Gateway基础
+Phase 3: Capability Gateway 基础
 ├── 工具注册
 ├── 参数校验
 └── 审计记录
@@ -1189,6 +1223,20 @@ Phase 4: 增强功能（P1/P2）
 ├── 权限组
 └── 动态注册
 ```
+
+## AgentScope Skill 资产对齐与版本门禁
+
+`agentscope-ai/skills` 是编码助手知识包仓库，不是 AgentScope Python 运行时，也不是本项目的 Skill Marketplace。可选运行时锁定为 `agentscope==2.0.4.post1`，运行基线为 `Python 3.11` 或更高；本文不拥有产品 Agent 会话或推理编排。
+
+可信运行时仅按 `agentscope.agent.Agent + ChatModelBase + Toolkit + AgentState + ContextConfig + ReActConfig` 构建。`Agent.__init__` 不接收独立 `formatter` 参数；Toolkit 必须通过 `Toolkit(tools=..., skills_or_loaders=..., mcps=..., tool_groups=...)` 装配。P0 的 `AgentCoordinator` 仍确定性协调，单个诊断角色才可由受控 2.x Agent adapter 执行。
+
+`agentscope.skill.LocalSkillLoader` 解析 `SKILL.md` frontmatter，并将 Markdown 正文写入 `Skill.markdown`。`agentscope.tool._builtin.SkillViewer` 是 Toolkit 内建的只读、非 MCP 内部工具，只返回目标 Skill 的 `markdown` 正文；它不自动执行 `scripts/`，也不读取所有资源。
+
+`agentscope.workspace.LocalWorkspace` 复制完整 Skill 目录，并持久化 `.mcp`、`skills/`、`sessions/`。该实现的 SHA-256 重复检测仅覆盖 `SKILL.md` 内容；平台来源与版本的**全目录 digest**必须覆盖整个 Skill 包，不能复用该去重 hash。
+
+标准/外部 Skill 仍必须保留完整 instruction asset（`SKILL.md`、Markdown 正文、`references/`、`scripts/`、资源、来源、版本、风险与 Evidence metadata）和发布后的 execution capability 两层。当前 Marketplace/Registry 仍是 frontmatter-only：只保存 frontmatter，会丢失正文与目录资源；完整导入尚未实现，不得写成已完成。
+
+AgentScope `Toolkit` 只能获得 instruction cards、纯数据 capability descriptors 与 proposal/delegation 工具，不得获得 Skill handler、shell/kubectl/Arthas executor、`ActionExecutor`、Task Center runner、凭据、数据库对象或 Evidence writer。即使 AgentScope `MCPClient` 能被 Toolkit 直接调用，生产 P0 也不得传入 live MCP client，仍只传递 capability descriptors/proposals。真实动作继续经过 `CapabilityRegistry -> SafetyGate -> ActionExecutor -> Task Center -> task_logs.id（对外 run_id） -> Evidence`。
 
 ---
 

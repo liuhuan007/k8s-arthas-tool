@@ -102,7 +102,7 @@ def _get_connection(conn_id: str):
             return None, "连接不存在"
 
         # 权限检查
-        if not current_user.is_admin and entry.get('user_id') != current_user.id:
+        if not current_user.is_admin and entry.get('owner_user_id') != current_user.id:
             return None, "无权操作此连接"
 
         conn = entry.get('conn')

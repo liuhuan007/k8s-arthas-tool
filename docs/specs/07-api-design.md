@@ -274,163 +274,101 @@ POST /api/admin/external-menu/links/{id}/toggle  # 启停
 
 ---
 
-## 8. Agent 工作台 API
+## Agent Session API（P0 目标契约）
 
-> Agent/Skill/MCP/Memory 相关接口以 `docs/specs/15-jvm-diagnosis-agent-platform.md` 为权威语义。本文补充 API 契约，确保前后端不再按 Arthas / K8s / MCP 分组暴露 AI 助手，而是以 Java Service Diagnosis Workspace 组织诊断。
+> 产品 Agent 语义以 `docs/specs/15-intelligent-diagnosis-agent-platform.md` 为权威；本节是 07 的 canonical `/api/agent/*` REST 契约。Skill/MCP/Capability Gateway 治理以 12 号文档为准。
 
-### 8.1 创建服务诊断会话
+### 8.1 创建 scope-centered session
 
-```
-POST /api/agent/sessions
-```
+`POST /api/agent/sessions`
 
-**请求体**：
+请求体：
 
 ```json
 {
-  "service_name": "order-service",
-  "cluster_name": "prod-k8s",
-  "namespace": "order",
+  "scope_type": "service",
+  "scope": {
+    "cluster_name": "prod-k8s",
+    "namespace": "order",
+    "service_name": "order-service"
+  },
   "problem": "CPU 又高了，帮我定位",
-  "connection_id": "optional-current-connection",
-  "preferred_pod_name": "optional-current-pod"
-}
-```
-
-**响应示例**：
-
-```json
-{
-  "session_id": "agent-session-xxx",
-  "service_key": "prod-k8s/order/order-service",
-  "workspace_status": {
-    "profile": "ready",
-    "memory": "ready",
-    "mcp": "service_scope_available",
-    "arthas": "connected"
+  "context_hints": {
+    "connection_id": "optional-current-connection",
+    "preferred_pod_name": "optional-current-pod"
   }
 }
 ```
 
-### 8.2 问题分析与本体识别
+- `scope_type` 支持 `service/workload/pod/node/cluster/incident`。
+- `scope` 是会话、计划、action、Evidence、reports 和 cases 的稳定 envelope。
+- service/workload 在正式执行前解析当前 Pods；context hints 不是长期主键。
 
-```
-POST /api/agent/sessions/{session_id}/analyze
-```
-
-此接口只做问题理解，不执行工具。
-
-**响应示例**：
+响应：
 
 ```json
 {
-  "problem": {
-    "raw_text": "CPU 又高了，帮我定位",
-    "service_name": "order-service"
-  },
-  "symptom": {
-    "type": "cpu_high",
-    "confidence": 85
-  },
-  "intent": "root_cause_analysis",
-  "hypotheses": [
-    {
-      "id": "h1",
-      "title": "热点线程消耗 CPU",
-      "confidence": 70,
-      "required_evidence": ["jvm.dashboard", "thread.top"]
-    }
-  ],
-  "missing_context": []
+  "session_id": "agent-session-xxx",
+  "scope_type": "service",
+  "scope_key": "prod-k8s/order/order-service",
+  "workspace_status": {
+    "profile": "ready",
+    "runtime_context": "ready",
+    "capabilities": "ready"
+  }
 }
 ```
 
-### 8.3 生成诊断计划
+### 8.2 发送消息并推进 Harness
 
-```
-POST /api/agent/sessions/{session_id}/plan
-```
+`POST /api/agent/sessions/{session_id}/messages`
 
-**响应示例**：
+请求携带用户消息、可选 context update 和 client event cursor。Harness 通过事件流返回问题理解、hypotheses、DiagnosisPlan 和需要确认的 DiagnosisAction；消息接口本身不接受自由工具命令。
 
-```json
-{
-  "plan_id": "plan-xxx",
-  "steps": [
-    {
-      "id": "s1",
-      "hypothesis_id": "h1",
-      "capability_type": "skill",
-      "capability_name": "cpu-high-thread-stack-trace",
-      "risk_level": "low",
-      "requires_confirmation": false
-    },
-    {
-      "id": "s2",
-      "capability_type": "arthas",
-      "capability_name": "trace",
-      "risk_level": "medium",
-      "requires_confirmation": true
-    }
-  ]
-}
-```
+### 8.3 action confirmation 与正式执行
 
-### 8.4 执行与确认
+`POST /api/agent/sessions/{session_id}/actions/{action_id}/confirm`
 
-```
-POST /api/agent/sessions/{session_id}/confirm-action
-POST /api/agent/sessions/{session_id}/execute
-```
+- `action_id` 必须来自当前 session 的 DiagnosisPlan。
+- 低风险 action 可按策略自动 handoff；需要确认的 action 只有在该接口确认后才能执行。
+- 正式链路固定为 Capability Gateway → SafetyGate → Task Center → TaskExecutionGateway。
+- Task Center 必须创建一个 `task_logs.id`；API 以同一值返回 `run_id`，所有 step logs、Evidence refs、artifacts、events 和 report refs 关联该 run。
+- 响应至少包含 `action_id`、`run_id`、status 和 event cursor，不允许只返回模型摘要。
 
-执行约束：
+### 8.4 事件流
 
-- 低风险动作可由计划自动执行。
-- 中高风险动作必须先通过 `confirm-action`。
-- 所有动作必须通过 Agent Tool Gateway。
-- 执行结果必须返回 Evidence，并写入 `task_logs` / `step_logs`。
+`GET /api/agent/sessions/{session_id}/events`
 
-### 8.5 服务工作台
+P0 使用 SSE，事件至少包括：
 
-```
-GET /api/services/{service_name}/workspace?cluster_name=prod-k8s&namespace=order
-PUT /api/services/{service_name}/workspace
-POST /api/services/{service_name}/resolve-connection
-```
-
-工作台响应需要包含：
-
-- 服务画像状态。
-- 已挂载 Skill。
-- 可用 MCP Tool。
-- CLI Adapter 状态。
-- 当前解析 Pod 和 Arthas 连接状态。
-- 服务记忆摘要。
-- 历史案例命中摘要。
-
-### 8.6 诊断流事件
-
-P0 使用 SSE：
-
-```
-GET /api/agent/sessions/{session_id}/events
-```
-
-事件类型：
-
-| 事件 | 说明 |
+| Event | Contract |
 |---|---|
-| `analysis` | 问题理解、服务上下文、症状和意图 |
-| `hypothesis` | 诊断假设和待验证证据 |
-| `plan` | 计划步骤、能力类型、风险等级 |
-| `need_confirm` | 中高风险动作确认 |
-| `tool_start` | 工具开始执行 |
-| `evidence` | 结构化证据 |
-| `report` | 诊断报告 |
-| `memory_candidate` | 候选记忆 |
-| `error` | 受控错误 |
+| `analysis` | scope、问题理解和缺失上下文 |
+| `hypothesis` | 候选假设、置信度和所需 Evidence |
+| `plan` | plan/action IDs、capability refs 和风险 |
+| `need_confirm` | action_id、影响和确认要求 |
+| `run_status` | action_id、`task_logs.id` 对应的 run_id 和 Task Center 状态 |
+| `evidence` | facts/source refs/artifacts |
+| `report` | report_id/version/Evidence refs |
+| `memory_candidate` | candidate_id、scope 和审核状态 |
+| `error` | 受控错误和可恢复建议 |
+
+### 8.5 版本化报告
+
+`GET /api/agent/sessions/{session_id}/reports`
+
+返回 report_id、version、status、facts、inferences、unresolved_items、Evidence refs、关联 run IDs 和案例/记忆候选引用。获取单一版本可使用 `GET /api/agent/sessions/{session_id}/reports/{report_id}/versions/{version}`。
+
+### 8.6 Scope Workspace 查询
+
+`GET /api/agent/scopes/{scope_type}/workspace?scope_key={encoded_scope_key}`
+
+响应包含 Scope Profile、runtime context、related scopes、capability readiness、confirmed memory/candidates、reports、cases 和当前 target snapshots。service 旧工作台接口若保留，只能作为该契约的 compatibility adapter。
+
+旧分段式“单独分析、单独计划、独立执行”接口不再是权威方向；兼容实现只能转发到 session message/action/run 契约，不得形成第二套 Agent API。
 
 ---
+
 
 ## 9. WebSocket 演进（P2 目标态）
 

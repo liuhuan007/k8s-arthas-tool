@@ -1,0 +1,21 @@
+{
+  "role_key": "diagnosis-orchestrator-role",
+  "name": "Diagnosis Orchestrator",
+  "description": "Coordinates broad, unknown, incident, and multi-domain diagnosis.",
+  "domain": "diagnosis",
+  "symptom_types": ["unknown", "broad", "multi_domain"],
+  "supported_scope_types": ["service", "workload", "pod", "node", "cluster", "incident"],
+  "prompt_files": ["diagnosis/roles/diagnosis-orchestrator.md"],
+  "skill_refs": [],
+  "mcp_tool_refs": [],
+  "tool_refs": [],
+  "routing_priority": 20,
+  "collaboration_policy": {"mode": "coordinate", "parallel_execution": false},
+  "risk_policy": {"default_level": "low", "direct_execution": "forbidden", "requires_safety_gate": true},
+  "input_schema": {"type": "object", "properties": {"problem": {"type": "string"}, "scope": {"type": "object"}, "context": {"type": "object"}}},
+  "output_schema": {"type": "object", "properties": {"hypotheses": {"type": "array"}, "observations": {"type": "array"}, "inferences": {"type": "array"}, "capability_requests": {"type": "array"}, "unresolved_items": {"type": "array"}, "confidence": {"type": "number"}}, "required": ["hypotheses", "observations", "inferences", "capability_requests", "unresolved_items", "confidence"], "additionalProperties": false},
+  "version": "1.0.0",
+  "status": "published",
+  "scenes": ["diagnosis", "triage", "incident", "multi_domain"],
+  "tags": ["broad", "unknown", "multi-domain", "coordination"]
+}

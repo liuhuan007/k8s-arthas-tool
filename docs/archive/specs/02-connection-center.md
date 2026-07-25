@@ -1,7 +1,7 @@
 # 合并状态说明
 
 > **状态**: Constrained / 运行时连接职责保留  
-> **当前权威**: `docs/specs/15-jvm-diagnosis-agent-platform.md` ADR-001、ADR-006，`docs/specs/16-diagnosis-ontology-model.md`  
+> **当前权威**: `docs/specs/15-intelligent-diagnosis-agent-platform.md` ADR-001、ADR-006，`docs/specs/16-diagnosis-ontology-model.md`
 > **处理规则**: 本文仍是 Pod、Arthas、port-forward、连接生命周期的设计依据；但连接中心不再定义长期诊断主语。`connection_id`、`pod_name` 是 RuntimeTarget / 运行时快照字段，服务记忆、服务级 MCP 和 Agent 工作台以 `cluster + namespace + service_name` 为长期对象。
 
 ---

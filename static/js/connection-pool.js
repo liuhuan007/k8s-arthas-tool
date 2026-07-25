@@ -386,9 +386,12 @@ class ConnectionPoolUI {
             + 新连接
           </button>
         </div>
-        <input type="text" class="pool-search" placeholder="搜索 Pod..." 
-               name="pool_search_${Date.now()}"
-               autocomplete="new-password"
+        <input type="search" class="pool-search" placeholder="搜索 Pod..."
+               name=""
+               inputmode="search"
+               autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false"
+               data-lpignore="true" data-1p-ignore="true" data-bwignore="true" data-form-type="other"
+               readonly onfocus="this.removeAttribute('readonly')"
                oninput="connectionPoolUI._filterConnections(this.value)">
         <div class="pool-list">
     `;
@@ -436,6 +439,29 @@ class ConnectionPoolUI {
     html += '</div></div>';
     
     container.innerHTML = html;
+    this._hardenPoolSearch(container.querySelector('.pool-search'));
+  }
+
+  _hardenPoolSearch(input) {
+    if (!input) return;
+    input.setAttribute('name', '');
+    input.setAttribute('autocomplete', 'off');
+    input.setAttribute('autocorrect', 'off');
+    input.setAttribute('autocapitalize', 'off');
+    input.setAttribute('spellcheck', 'false');
+    input.setAttribute('data-lpignore', 'true');
+    input.setAttribute('data-1p-ignore', 'true');
+    input.setAttribute('data-bwignore', 'true');
+    input.setAttribute('data-form-type', 'other');
+    const clearIfUnexpected = () => {
+      const value = (input.value || '').trim().toLowerCase();
+      if (value === 'admin' || value === 'administrator' || value.includes('@')) {
+        input.value = '';
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+      }
+    };
+    clearIfUnexpected();
+    [120, 350, 800].forEach(delay => setTimeout(clearIfUnexpected, delay));
   }
   
   _renderConnectionCard(conn) {

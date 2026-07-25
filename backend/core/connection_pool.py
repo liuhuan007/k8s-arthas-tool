@@ -83,7 +83,7 @@ class PoolConnection:
     """连接池中的连接条目"""
     conn_id: str
     conn: Any  # ArthasConnection
-    user_id: Optional[int] = None
+    owner_user_id: Optional[int] = None
     state: ConnectionState = ConnectionState.DISCONNECTED
     last_heartbeat: Optional[float] = None
     heartbeat_failures: int = 0
@@ -109,10 +109,11 @@ class PoolConnection:
     
     def to_dict(self) -> dict:
         """转换为字典（用于 API 响应）"""
+        target = getattr(self.conn, 'target', None)
         return {
-            "conn_id": self.conn_id,
-            "state": self.state.value,
-            "user_id": self.user_id,
+            "id": self.conn_id,
+            "status": self.state.value,
+            "owner_user_id": self.owner_user_id,
             "is_alive": self.is_alive,
             "last_heartbeat": self.last_heartbeat,
             "heartbeat_failures": self.heartbeat_failures,
@@ -125,9 +126,10 @@ class PoolConnection:
             "java_pid": getattr(self.conn, 'java_pid', None),
             "arthas_version": getattr(self.conn, 'arthas_version', None),
             "arthas_address": getattr(self.conn, 'arthas_address', None),
-            "pod_name": getattr(getattr(self.conn, 'target', None), 'pod_name', ''),
-            "namespace": getattr(getattr(self.conn, 'target', None), 'namespace', ''),
-            "cluster_name": getattr(getattr(self.conn, 'target', None), 'cluster_name', ''),
+            "pod_name": getattr(target, 'pod_name', ''),
+            "namespace": getattr(target, 'namespace', ''),
+            "cluster_name": getattr(target, 'cluster_name', ''),
+            "container_name": getattr(target, 'container', ''),
         }
 
 
@@ -142,7 +144,7 @@ class ConnectionPool:
     
     使用方式：
         pool = ConnectionPool(state_manager)
-        pool.add("cluster/ns/pod", conn, user_id=1)
+        pool.add("cluster/ns/pod", conn, owner_user_id=1)
         pool.set_focus("cluster/ns/pod")  # 零延迟切换
         focused = pool.get_focused()
     """
@@ -172,14 +174,14 @@ class ConnectionPool:
     
     # ── 连接管理 ──────────────────────────────────────────────────────────────
     
-    def add(self, conn_id: str, conn: Any, user_id: Optional[int] = None,
+    def add(self, conn_id: str, conn: Any, owner_user_id: Optional[int] = None,
             mcp_available: bool = False, level: Optional[str] = None) -> bool:
         """添加连接到池中
         
         Args:
             conn_id: 连接 ID (格式: cluster/namespace/pod)
             conn: ArthasConnection 对象
-            user_id: 用户 ID
+            owner_user_id: 连接所有者用户 ID
             mcp_available: MCP 端点是否可用
             
         Returns:
@@ -198,7 +200,7 @@ class ConnectionPool:
             pool_conn = PoolConnection(
                 conn_id=conn_id,
                 conn=conn,
-                user_id=user_id,
+                owner_user_id=owner_user_id,
                 state=ConnectionState.ARTHAS_READY,  # 假设添加时已就绪
                 mcp_available=mcp_available,
                 level=level,
@@ -219,7 +221,7 @@ class ConnectionPool:
             
             return True
     
-    def upsert(self, conn_id: str, conn: Any, user_id: Optional[int] = None,
+    def upsert(self, conn_id: str, conn: Any, owner_user_id: Optional[int] = None,
                mcp_available: bool = False,
                state: ConnectionState = ConnectionState.ARTHAS_READY,
                level: Optional[str] = None) -> bool:
@@ -232,7 +234,7 @@ class ConnectionPool:
             pool_conn = self._connections.get(conn_id)
             if pool_conn:
                 pool_conn.conn = conn
-                pool_conn.user_id = user_id
+                pool_conn.owner_user_id = owner_user_id
                 pool_conn.mcp_available = mcp_available
                 pool_conn.state = state
                 pool_conn.level = level
@@ -249,7 +251,7 @@ class ConnectionPool:
             self._connections[conn_id] = PoolConnection(
                 conn_id=conn_id,
                 conn=conn,
-                user_id=user_id,
+                owner_user_id=owner_user_id,
                 state=state,
                 mcp_available=mcp_available,
                 level=level,
@@ -456,7 +458,7 @@ class ConnectionPool:
         Returns:
             符合条件的连接列表
         """
-        return [c for c in self.list_all() if c['state'] == state.value]
+        return [c for c in self.list_all() if c['status'] == state.value]
     
     def count(self) -> int:
         """获取连接总数"""

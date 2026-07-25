@@ -136,7 +136,7 @@ All outputs saved to `data/profiler/`.
 
 ## Dependencies
 
-- Python 3.10+
+- Python 3.11+
 - kubectl 1.20+
 - Target Pod: Java 8+ with exec permissions
 - Arthas JAR 3.7+
@@ -199,3 +199,7 @@ See `deploy/rbac.yaml` for minimal permissions:
 - 涉及前端页面/组件/UI功能时，必须调用 `ui-ux-pro-max` skill
 - 涉及前端设计/样式/交互时，必须调用 `frontend-design` skill
 - 必要时给出可运行的 demo HTML 交互页面，供用户预览确认后再正式实现。demo 需遵循项目规范：原生 JavaScript（不用框架）、暗色主题、CSS 变量、与现有 static/ 结构一致。统一入口：`http://127.0.0.1:5005/demo.html`，demo 文件存放于 `static/demo/`
+
+## 方向性架构决策门禁
+
+涉及框架大版本、Python 最低版本、同进程/隔离部署、数据库权威、兼容与迁移策略时，Codex 必须先询问用户并获得确认，再写入设计或实施。

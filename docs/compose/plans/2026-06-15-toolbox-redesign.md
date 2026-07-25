@@ -1,5 +1,7 @@
 # 工具箱（Toolbox）重设计 Implementation Plan
 
+> **历史计划，禁止执行**：本文依赖的 `script_tools / quick_actions / tool_distributions` 已被方案 C 取代。当前实施入口为 `docs/plans/03-task-center-plan.md` 的 F11 和 `docs/plans/04-toolbox-plan.md`；本文仅保留早期方案上下文。
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use compose:subagent (recommended) or compose:execute to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Redesign the toolbox feature with capability-aware single/batch tool distribution to Pods, reorganized sidebar navigation, and card-based UI for binary tools, script tools, and quick actions.

@@ -43,60 +43,6 @@ OPERATORS = {
 }
 
 # ── 默认 P0 规则 ─────────────────────────────────────────────────────────────
-DEFAULT_RULES = [
-    {
-        "name": "CPU使用率过高",
-        "metric": "cpu.usagePercent",
-        "operator": ">",
-        "threshold": 80,
-        "duration": 300,
-        "severity": SEVERITY_CRITICAL,
-        "enabled": True,
-        "description": "CPU 使用率 > 80% 持续 5 分钟",
-    },
-    {
-        "name": "内存使用率过高",
-        "metric": "memory.usagePercent",
-        "operator": ">",
-        "threshold": 85,
-        "duration": 0,
-        "severity": SEVERITY_CRITICAL,
-        "enabled": True,
-        "description": "内存使用率 > 85%",
-    },
-    {
-        "name": "GC暂停时间过长",
-        "metric": "jvm.gcPauseMs",
-        "operator": ">",
-        "threshold": 500,
-        "duration": 0,
-        "severity": SEVERITY_WARNING,
-        "enabled": True,
-        "description": "GC 暂停时间 > 500ms",
-    },
-    {
-        "name": "线程数过多",
-        "metric": "jvm.threadCount",
-        "operator": ">",
-        "threshold": 500,
-        "duration": 0,
-        "severity": SEVERITY_CRITICAL,
-        "enabled": True,
-        "description": "线程数 > 500",
-    },
-    {
-        "name": "堆内存使用率过高",
-        "metric": "jvm.heapUsagePercent",
-        "operator": ">",
-        "threshold": 90,
-        "duration": 0,
-        "severity": SEVERITY_CRITICAL,
-        "enabled": True,
-        "description": "堆内存使用率 > 90%",
-    },
-]
-
-
 def _get_nested_value(obj: Any, path: str) -> Optional[float]:
     """从嵌套字典中通过点号路径获取数值。
 
@@ -165,18 +111,7 @@ class AnomalyDetector:
             规则列表
         """
         db = self._get_db()
-        rows = db.fetch_all(
-            "SELECT * FROM alert_rules ORDER BY created_at DESC"
-        )
-
-        # 如果数据库中没有规则，初始化默认规则
-        if not rows:
-            self._init_default_rules()
-            rows = db.fetch_all(
-                "SELECT * FROM alert_rules ORDER BY created_at DESC"
-            )
-
-        return rows
+        return db.fetch_all("SELECT * FROM alert_rules ORDER BY created_at DESC")
 
     def get_rule_by_id(self, rule_id: int) -> Optional[Dict]:
         """根据 ID 获取单条规则。
@@ -819,113 +754,6 @@ class AnomalyDetector:
             log.debug("WebSocket 推送失败: %s", e)
 
     # ── 数据库初始化 ──────────────────────────────────────────────────────────
-
-    def init_tables(self):
-        """初始化异常检测相关的数据库表。"""
-        db = self._get_db()
-        with db.connection() as conn:
-            cursor = conn.cursor()
-
-            # anomaly_events 表
-            cursor.execute("""
-                CREATE TABLE IF NOT EXISTS anomaly_events (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    cluster TEXT NOT NULL DEFAULT '',
-                    namespace TEXT NOT NULL DEFAULT '',
-                    pod TEXT NOT NULL DEFAULT '',
-                    rule_name TEXT NOT NULL DEFAULT '',
-                    severity TEXT NOT NULL DEFAULT 'warning',
-                    message TEXT NOT NULL DEFAULT '',
-                    metrics_json TEXT DEFAULT '{}',
-                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-                )
-            """)
-            cursor.execute(
-                "CREATE INDEX IF NOT EXISTS idx_anomaly_events_cluster "
-                "ON anomaly_events(cluster)"
-            )
-            cursor.execute(
-                "CREATE INDEX IF NOT EXISTS idx_anomaly_events_severity "
-                "ON anomaly_events(severity)"
-            )
-            cursor.execute(
-                "CREATE INDEX IF NOT EXISTS idx_anomaly_events_created "
-                "ON anomaly_events(created_at DESC)"
-            )
-            cursor.execute(
-                "CREATE INDEX IF NOT EXISTS idx_anomaly_events_pod_rule "
-                "ON anomaly_events(pod, rule_name, created_at DESC)"
-            )
-            log.info("数据库表 anomaly_events 已初始化")
-
-            # alert_rules 表
-            cursor.execute("""
-                CREATE TABLE IF NOT EXISTS alert_rules (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    name TEXT NOT NULL DEFAULT '',
-                    metric TEXT NOT NULL DEFAULT '',
-                    operator TEXT NOT NULL DEFAULT '>',
-                    threshold REAL NOT NULL DEFAULT 0,
-                    duration INTEGER NOT NULL DEFAULT 0,
-                    severity TEXT NOT NULL DEFAULT 'warning',
-                    enabled INTEGER NOT NULL DEFAULT 1,
-                    description TEXT DEFAULT '',
-                    created_by TEXT DEFAULT '',
-                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-                )
-            """)
-            cursor.execute(
-                "CREATE INDEX IF NOT EXISTS idx_alert_rules_enabled "
-                "ON alert_rules(enabled)"
-            )
-            log.info("数据库表 alert_rules 已初始化")
-
-            # alert_notifications 表
-            cursor.execute("""
-                CREATE TABLE IF NOT EXISTS alert_notifications (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    user_id INTEGER NOT NULL DEFAULT 0,
-                    event_id INTEGER,
-                    title TEXT NOT NULL DEFAULT '',
-                    message TEXT NOT NULL DEFAULT '',
-                    cluster TEXT DEFAULT '',
-                    namespace TEXT DEFAULT '',
-                    pod TEXT DEFAULT '',
-                    severity TEXT NOT NULL DEFAULT 'warning',
-                    is_read INTEGER NOT NULL DEFAULT 0,
-                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-                    FOREIGN KEY (event_id) REFERENCES anomaly_events(id) ON DELETE SET NULL
-                )
-            """)
-            cursor.execute(
-                "CREATE INDEX IF NOT EXISTS idx_alert_notif_user_read "
-                "ON alert_notifications(user_id, is_read)"
-            )
-            cursor.execute(
-                "CREATE INDEX IF NOT EXISTS idx_alert_notif_created "
-                "ON alert_notifications(created_at DESC)"
-            )
-            log.info("数据库表 alert_notifications 已初始化")
-
-    def _init_default_rules(self):
-        """初始化内置 P0 默认规则。"""
-        db = self._get_db()
-        now = datetime.now().isoformat()
-        for rule_data in DEFAULT_RULES:
-            db.insert("alert_rules", {
-                "name": rule_data["name"],
-                "metric": rule_data["metric"],
-                "operator": rule_data["operator"],
-                "threshold": float(rule_data["threshold"]),
-                "duration": int(rule_data["duration"]),
-                "severity": rule_data["severity"],
-                "enabled": 1,
-                "description": rule_data.get("description", ""),
-                "created_by": "system",
-                "created_at": now,
-            })
-        log.info("已初始化 %d 条默认告警规则", len(DEFAULT_RULES))
-
 
 # ── 单例 ──────────────────────────────────────────────────────────────────────
 

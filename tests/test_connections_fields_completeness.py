@@ -22,7 +22,7 @@ class TestConnectionsFieldsCompleteness(unittest.TestCase):
     REQUIRED_FIELDS = [
         'id', 'cluster_name', 'namespace', 'pod_name', 'container_name',
         'level', 'local_port', 'java_pid', 'arthas_version',
-        'last_ping_at', 'user_id', 'status', 'updated_at'
+        'last_ping_at', 'owner_user_id', 'status', 'updated_at'
     ]
 
     # ── server.py 写入路径 ─────────────────────────────────────────────────

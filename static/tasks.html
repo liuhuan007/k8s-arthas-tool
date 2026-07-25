@@ -311,7 +311,7 @@ function navigateToTaskCenter(panel) {
               </div>
               <div class="tc-filter-group tc-filter-search">
                 <label class="tc-filter-label">搜索</label>
-                <input id="tcLogSearchFilter" type="text" class="tc-input" placeholder="搜索任务名称..." oninput="applyLogFilters()">
+                <input id="tcLogSearchFilter" type="search" class="tc-input" placeholder="搜索任务名称..." oninput="applyLogFilters()" name="" inputmode="search" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" data-lpignore="true" data-1p-ignore="true" data-bwignore="true" data-form-type="other" readonly onfocus="this.removeAttribute('readonly')">
               </div>
               <button class="tc-btn tc-btn-ghost" onclick="resetLogFilters()" title="重置筛选">
                 <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="1 4 1 10 7 10"/><path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"/></svg>
@@ -587,10 +587,30 @@ PageLoader.loadScripts([
   'js/components/task-center.js',
   'js/layout-loader.js'
 ]).then(function() {
+  function hardenTaskSearchAutofill() {
+    document.querySelectorAll('input[type=search][data-form-type="other"]').forEach(function(input) {
+      input.setAttribute('name', '');
+      input.setAttribute('autocomplete', 'off');
+      input.setAttribute('autocorrect', 'off');
+      input.setAttribute('autocapitalize', 'off');
+      input.setAttribute('spellcheck', 'false');
+      input.setAttribute('data-lpignore', 'true');
+      input.setAttribute('data-1p-ignore', 'true');
+      input.setAttribute('data-bwignore', 'true');
+      input.setAttribute('data-form-type', 'other');
+      if (/^(admin|administrator)$/i.test((input.value || '').trim()) || (input.value || '').indexOf('@') >= 0) {
+        input.value = '';
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+      }
+    });
+  }
   if (typeof checkServerHealth === 'function') checkServerHealth();
   if (typeof initUserDisplay === 'function') initUserDisplay();
   if (typeof highlightActiveNav === 'function') highlightActiveNav('task-center');
   if (typeof loadExternalLinks === 'function') loadExternalLinks();
+  hardenTaskSearchAutofill();
+  setTimeout(hardenTaskSearchAutofill, 250);
+  setTimeout(hardenTaskSearchAutofill, 800);
   var hash = location.hash.replace('#', '');
   if (hash === 'toolbox' || hash === 'toolchain-center') {
     switchTasksTab('toolchain-center');

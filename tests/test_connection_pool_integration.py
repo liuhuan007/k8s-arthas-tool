@@ -137,15 +137,15 @@ def test_upsert_replaces_existing_connection_and_preserves_focus():
     arthas_conn = _dummy_conn()
     arthas_conn.local_port = 32001
 
-    assert pool.upsert("cluster/ns/pod", pod_conn, user_id=7) is True
+    assert pool.upsert("cluster/ns/pod", pod_conn, owner_user_id=7) is True
     assert pool.set_focus("cluster/ns/pod") is True
 
-    assert pool.upsert("cluster/ns/pod", arthas_conn, user_id=7, mcp_available=True) is False
+    assert pool.upsert("cluster/ns/pod", arthas_conn, owner_user_id=7, mcp_available=True) is False
 
     focused = pool.get_focused()
     assert focused is not None
     assert focused.conn is arthas_conn
-    assert focused.user_id == 7
+    assert focused.owner_user_id == 7
     assert focused.mcp_available is True
     assert pool.stats()["total_connections"] == 1
     pod_conn.disconnect.assert_not_called()
@@ -164,7 +164,7 @@ def test_app_context_register_keeps_compat_dict_and_pool_in_sync():
         app_context.register_connection(
             "cluster/ns/pod",
             conn,
-            user_id=42,
+            owner_user_id=42,
             level="arthas",
             mcp_available=True,
         )
@@ -175,7 +175,7 @@ def test_app_context_register_keeps_compat_dict_and_pool_in_sync():
 
         entry = app_context.get_connection_entry("cluster/ns/pod")
         assert entry["conn"] is conn
-        assert entry["user_id"] == 42
+        assert entry["owner_user_id"] == 42
         assert entry["level"] == "arthas"
 
         assert app_context.unregister_connection("cluster/ns/pod") is conn

@@ -1,7 +1,7 @@
 # 合并状态说明
 
 > **状态**: Partially Superseded Plan / 前端入口需重写  
-> **当前权威**: `docs/specs/15-jvm-diagnosis-agent-platform.md` §9、`docs/specs/16-diagnosis-ontology-model.md` §8、`docs/specs/08-frontend-design.md` 顶部合并说明  
+> **当前权威**: `docs/specs/15-intelligent-diagnosis-agent-platform.md` §9、`docs/specs/16-diagnosis-ontology-model.md` §8、`docs/specs/08-frontend-design.md` 顶部合并说明
 > **处理规则**: 本计划中的基础布局、任务轮询、操作反馈可复用；但 AI 助手页面和工具分组交互需改为服务诊断工作台。入口围绕 `workspace_id={cluster}/{namespace}/{service_name}`，展示服务画像、记忆、专家、Skill、MCP、证据和报告。
 
 ---

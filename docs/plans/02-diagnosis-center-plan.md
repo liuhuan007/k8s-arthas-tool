@@ -8,6 +8,8 @@
 
 **Tech Stack:** Python, Flask, SQLite, 原生 JavaScript, HTML, CSS
 
+> **方案 C 对齐说明（2026-07-17）**：本文件保留早期诊断中心任务拆分用于追溯，但 Phase 0 的旧表重命名、逐列迁移和拆表 SQL 已失效，不得执行。当前数据库与执行闭环以 `docs/specs/06-data-model.md`、`docs/plans/03-task-center-plan.md` 和 `docs/superpowers/plans/2026-07-17-task-center-toolbox-closed-loop-implementation-plan.md` 为准。
+
 ---
 
 ## 1. 目标
@@ -22,7 +24,7 @@
 
 | 阶段 | 名称 | 工期 | 交付物 | 优先级 | 状态 |
 |------|------|------|--------|--------|------|
-| **Phase 0** | 数据库迁移 | 2 天 | 数据库迁移脚本 + 测试 | P0 | ✅ 已完成 |
+| **Phase 0** | 最终 Schema 收敛 | 2 天 | 最终建表逻辑 + Schema 测试 | P0 | 待按方案 C 重做 |
 | **Phase 1** | 诊断能力框架 | 3 天 | 后端 API + 数据模型 | P0 | ✅ 已完成 |
 | **Phase 2** | 统一执行器 | 3 天 | ArthasCommandExecutor | P0 | ✅ 已完成 |
 | **Phase 3** | 即时诊断执行 | 3 天 | 即时诊断 API + 前端 | P0 | ✅ 已完成 |
@@ -33,24 +35,22 @@
 
 **总计**：22 个工作日（约 4.5 周）
 
-## 4. Phase 0：数据库迁移（2 天）
+## 4. Phase 0：最终 Schema 收敛（2 天）
 
 ### 4.1 任务清单
 
 | 任务 ID | 任务名称 | 工作量 | 负责人 | 状态 |
 |---------|---------|--------|--------|------|
-| P0-1 | 创建 `diagnosis_capabilities` 表 | 2h | 后端 | ⏳ |
-| P0-2 | 重命名 `task_runs` → `task_logs` | 1h | 后端 | ⏳ |
-| P0-3 | 扩展 `task_logs` 表字段 | 2h | 后端 | ⏳ |
-| P0-4 | 创建 `arthas_command_templates` 表 | 1h | 后端 | ⏳ |
-| P0-5 | 创建 `diagnosis_scenario_steps` 表 | 1h | 后端 | ⏳ |
-| P0-6 | 创建 `ai_diagnosis_handlers` 表 | 1h | 后端 | ⏳ |
-| P0-7 | 重命名 `arthas_commands` → `arthas_command_logs` | 1h | 后端 | ⏳ |
-| P0-8 | 扩展 `arthas_command_logs` 表字段 | 1h | 后端 | ⏳ |
-| P0-9 | 添加 `task_id`/`capability_id` 互斥约束 | 1h | 后端 | ⏳ |
-| P0-10 | 编写数据库迁移测试 | 3h | 测试 | ⏳ |
+| P0-1 | 直接创建最终 `diagnosis_capabilities` | 2h | 后端 | ⏳ |
+| P0-2 | 直接创建最终 `task_logs` | 2h | 后端 | ⏳ |
+| P0-3 | 创建 `task_definitions/task_schedules` | 2h | 后端 | ⏳ |
+| P0-4 | 创建四类执行来源约束 | 2h | 后端 | ⏳ |
+| P0-5 | 删除旧表、旧字段和兼容分支 | 2h | 后端 | ⏳ |
+| P0-6 | 编写新库 Schema 测试 | 3h | 测试 | ⏳ |
 
-### 4.2 详细任务分解
+### 4.2 历史任务分解（不可执行）
+
+以下 SQL 是早期评审记录，仅用于说明当时的拆表思路。方案 C 已明确不创建 `arthas_command_templates/diagnosis_scenario_steps/ai_diagnosis_handlers` 空壳表，也不执行任何旧表迁移；实现者必须跳过本小节代码，以当前权威数据模型为准。
 
 #### 任务 P0-1：创建 `diagnosis_capabilities` 表
 
@@ -196,33 +196,15 @@ def init_diagnosis_tables(cursor):
     cursor.execute('CREATE INDEX IF NOT EXISTS idx_arthas_cmd_templates_category ON arthas_command_templates(command_category)')
 ```
 
-#### 步骤 2：迁移现有表
+#### 步骤 2：按方案 C 创建最终 Schema
 
-```sql
--- 重命名 task_runs → task_logs
-ALTER TABLE task_runs RENAME TO task_logs;
+本系统处于新开发阶段，本步骤不再执行旧表重命名、逐列 `ALTER TABLE` 或历史数据复制。实现时以 `docs/specs/06-data-model.md` 为权威：
 
--- 新增字段
-ALTER TABLE task_logs ADD COLUMN capability_id INTEGER REFERENCES diagnosis_capabilities(id);
-ALTER TABLE task_logs ADD COLUMN execution_type TEXT;
-ALTER TABLE task_logs ADD COLUMN retention_days INTEGER DEFAULT 30;
-ALTER TABLE task_logs ADD COLUMN is_archived INTEGER DEFAULT 0;
-
--- 添加互斥约束
-ALTER TABLE task_logs ADD CONSTRAINT chk_task_source CHECK (
-    (task_id IS NULL AND capability_id IS NOT NULL) OR
-    (task_id IS NOT NULL)
-);
-
--- 重命名 arthas_commands → arthas_command_logs
-ALTER TABLE arthas_commands RENAME TO arthas_command_logs;
-
--- 新增字段
-ALTER TABLE arthas_command_logs ADD COLUMN template_id INTEGER REFERENCES arthas_command_templates(id);
-ALTER TABLE arthas_command_logs ADD COLUMN step_order INTEGER;
-ALTER TABLE arthas_command_logs ADD COLUMN command_type TEXT;
-ALTER TABLE arthas_command_logs ADD COLUMN duration_ms INTEGER;
-```
+- 直接创建 `task_logs`，不创建或读取 `task_runs`。
+- 运行来源统一使用 `execution_source + source_id + source_snapshot_json`，不增加 `capability_id/capability_name/capability_version` 重复列。
+- 执行类型统一使用 `execution_type`，不保留 `run_type`。
+- 保留策略来自 `system_configs`，不在运行主表增加 `retention_days/is_archived`。
+- `arthas_commands` 仅按最终数据模型补充审计语义，不通过重命名制造第二套历史表。
 
 #### 步骤 3：创建扩展表
 
@@ -254,12 +236,11 @@ CREATE TABLE ai_diagnosis_handlers (
 
 ### 4.3 验收标准
 
-- [ ] 所有表创建成功
-- [ ] 索引创建成功
-- [ ] 外键约束生效
-- [ ] 互斥约束生效
-- [ ] 数据迁移测试通过
-- [ ] 旧数据无损迁移
+- [ ] 新建数据库可一次性创建最终 Schema 和索引
+- [ ] 新建数据库不存在 `task_runs/script_tools/quick_actions/tool_distributions`
+- [ ] `task_logs` 只保留最终来源、幂等、快照、状态、日志和结果字段
+- [ ] 四类 `execution_source` 与来源 ID 约束生效
+- [ ] Schema 测试不依赖任何旧数据库或迁移脚本
 
 ## 5. Phase 1：诊断能力框架（3 天）
 
@@ -640,8 +621,8 @@ async def execute_scenario(capability, extension, task_def, connection):
 
 | 风险项 | 影响 | 概率 | 缓解措施 |
 |--------|------|------|----------|
-| 数据库迁移失败 | 高 | 低 | 备份数据库，支持回滚 |
-| 旧数据兼容问题 | 中 | 中 | 编写数据迁移测试 |
+| 最终 Schema 与代码初始化不一致 | 高 | 中 | 以 `06-data-model.md` 为权威并运行新库 Schema 测试 |
+| 旧表或兼容分支被继续调用 | 高 | 中 | 静态扫描旧表名和旧字段，开发数据库只允许重建 |
 | 场景方案跨步数据传递实现复杂 | 中 | 高 | 使用 JSONPath 库简化 |
 | 定时任务并发冲突 | 高 | 中 | 分布式锁控制 |
 | `task_logs` 单表性能瓶颈 | 中 | 低 | 定时清理 + 索引优化 |
@@ -667,7 +648,7 @@ async def execute_scenario(capability, extension, task_def, connection):
 
 ### 11.3 数据验收
 
-- [ ] 旧数据无损迁移
-- [ ] `task_logs` 互斥约束生效
-- [ ] 外键约束生效
-- [ ] 定时清理无数据丢失
+- [ ] 新建数据库只包含最终 Schema
+- [ ] `execution_source/source_id` 条件约束生效
+- [ ] `idempotency_key` 唯一约束和重试引用生效
+- [ ] 文件保留策略不会删除 `task_logs` 审计元数据

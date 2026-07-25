@@ -1,511 +1,2316 @@
-/**
- * agent-chat.js — AI Agent 对话组件
- *
- * 功能：
- * 1. 与后端 AI Agent 进行流式对话
- * 2. 展示用户消息和 AI 回复（含 Markdown 渲染）
- * 3. 支持快捷问题按钮
- * 4. 对话历史持久化到 localStorage
- * 5. 支持清空对话
- */
+/* Shared Session-backed intelligent diagnosis workbench. */
 (function () {
   'use strict';
 
-  // ── 状态 ──────────────────────────────────────────────────────────────
-  let _messages = [];           // 对话历史 [{role, content}]
-  let _isStreaming = false;
-  let _abortController = null;
-  let _sessionId = null;  // Agent SDK 会话 ID（Phase 7 新增）
-  const _STORAGE_KEY = 'dc_agent_chat_history';
-  const _MAX_MESSAGES = 50;
+  var SCOPE_TYPES = ['service', 'workload', 'pod', 'node', 'cluster', 'incident'];
+  var EVENT_TYPES = ['analysis', 'role_start', 'role_result', 'plan', 'need_confirmation', 'need_action', 'tool_start', 'evidence', 'failed', 'correlation', 'report', 'error'];
+  var EVENT_LABELS = {
+    analysis: '问题分析',
+    role_start: '诊断角色开始分析',
+    role_result: '诊断角色分析完成',
+    plan: '诊断计划',
+    need_confirmation: '等待人工确认',
+    need_action: '需要人工处理',
+    tool_start: '任务开始执行',
+    evidence: '诊断证据已生成',
+    failed: '执行失败',
+    correlation: '证据关联完成',
+    report: '报告已更新',
+    error: '诊断异常'
+  };
+  var SCOPE_LABELS = {
+    scope_type: '诊断范围',
+    cluster_name: '集群',
+    namespace: '命名空间',
+    service_name: '服务名',
+    workload_kind: '工作负载类型',
+    workload_name: '工作负载名称',
+    pod_name: 'Pod',
+    node_name: '节点',
+    incident_id: '事件 ID'
+  };
+  var PROBLEM_SAMPLES = [
+    'CPU 持续升高，并且接口 P99 同时上涨，请定位 JVM 根因。',
+    'Old GC 频率突然升高，请判断是内存泄漏还是流量变化。',
+    '请求线程大量阻塞，请定位锁竞争或下游等待位置。',
+    '服务接口周期性变慢，请结合 JVM、Pod 和历史证据分析。'
+  ];
 
-  // ════════════════════════════════════════════════════════════════════════
-  // 公开 API
-  // ════════════════════════════════════════════════════════════════════════
-
-  /**
-   * 发送消息
-   */
-  window.dcAgentSend = async function () {
-    var input = document.getElementById('dcChatInput');
-    if (!input) return;
-
-    var message = input.value.trim();
-    if (!message) return;
-    if (_isStreaming) return;
-
-    // 清空欢迎页
-    var welcome = document.getElementById('dcChatWelcome');
-    if (welcome) welcome.remove();
-
-    // 添加用户消息
-    input.value = '';
-    input.style.height = 'auto';
-    _addMessage('user', message);
-    _messages.push({ role: 'user', content: message });
-    _saveHistory();
-
-    // 开始流式对话
-    _isStreaming = true;
-    var sendBtn = document.getElementById('dcChatSendBtn');
-    if (sendBtn) sendBtn.disabled = true;
-
-    var assistantEl = _addMessage('assistant', '', true);
-
-    // 获取连接 ID
-    var connId = '';
-    if (window.ConnectionStore && typeof ConnectionStore.getCurrentConnId === 'function') {
-      connId = ConnectionStore.getCurrentConnId() || '';
-    } else if (window._currentConnId) {
-      connId = window._currentConnId;
-    }
-    var serviceContext = _getAgentServiceContext(connId);
-
-    try {
-      _abortController = new AbortController();
-      // 120 秒超时保护，防止 _isStreaming 卡死
-      var _timeoutId = setTimeout(function() { _abortController.abort(); }, 120000);
-
-      // Phase 7：调用 Agent SDK 接口
-      var r = await fetch('/api/agent/send_message', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        credentials: 'include',
-        body: JSON.stringify({
-          message: message,
-          session_id: _sessionId,
-          connection_id: connId,
-          service_name: serviceContext.service_name,
-          cluster_name: serviceContext.cluster_name,
-          namespace: serviceContext.namespace,
-          preferred_pod_name: serviceContext.preferred_pod_name,
-          stream: true,
-        }),
-        signal: _abortController.signal,
-      });
-
-      if (!r.ok) {
-        var errBody = await r.json().catch(function () { return { error: 'HTTP ' + r.status }; });
-        throw new Error(errBody.error || 'HTTP ' + r.status);
-      }
-
-      var reader = r.body.getReader();
-      var decoder = new TextDecoder();
-      var fullContent = '';
-      var buffer = '';
-
-      while (true) {
-        var chunk = await reader.read();
-        if (chunk.done) break;
-
-        buffer += decoder.decode(chunk.value, { stream: true });
-        var lines = buffer.split('\n');
-        buffer = lines.pop() || '';
-
-        for (var i = 0; i < lines.length; i++) {
-          var line = lines[i];
-          if (!line.startsWith('data: ')) continue;
-          var dataStr = line.slice(6).trim();
-          if (!dataStr) continue;
-
-          try {
-            var data = JSON.parse(dataStr);
-
-            if (data.type === 'content') {
-              fullContent += data.content;
-              _updateMessage(assistantEl, fullContent, true);
-            } else if (data.type === 'anomaly_events') {
-              _renderAnomalyCards(assistantEl, data.events || []);
-            } else if (data.type === 'analysis') {
-              _renderAnalysisCard(assistantEl, data.payload || {});
-            } else if (data.type === 'tool_start') {
-              fullContent += '\n\n🔧 执行工具: **' + (data.name || '') + '**\n';
-              if (data.args && data.args.command) {
-                fullContent += '📝 命令: `' + data.args.command + '`\n';
-              }
-              _updateMessage(assistantEl, fullContent, true);
-            } else if (data.type === 'tool_result') {
-              fullContent += '✓ 工具执行完成\n\n';
-              _updateMessage(assistantEl, fullContent, true);
-            } else if (data.type === 'done') {
-              // 完成
-            } else if (data.error) {
-              fullContent += '\n\n❌ 错误: ' + data.error;
-              _updateMessage(assistantEl, fullContent, true);
-            }
-          } catch (_) { /* 忽略解析错误 */ }
-        }
-      }
-
-      _updateMessage(assistantEl, fullContent, false);
-      _messages.push({ role: 'assistant', content: fullContent });
-      _saveHistory();
-
-    } catch (e) {
-      if (e.name === 'AbortError') {
-        _updateMessage(assistantEl, fullContent || '（已取消）', false);
-      } else {
-        _updateMessage(assistantEl, '❌ 请求失败: ' + e.message, false);
-      }
-    } finally {
-      clearTimeout(_timeoutId);
-      _isStreaming = false;
-      if (sendBtn) sendBtn.disabled = false;
-      _abortController = null;
-    }
+  var state = {
+    sessionId: null,
+    scope: { scope_type: 'service', cluster_name: '', namespace: '', service_name: '', runtime_target: {} },
+    runtimeTarget: {},
+    problem: '',
+    analysis: null,
+    plan: null,
+    events: [],
+    evidenceItems: [],
+    evidenceSignature: '',
+    activeEvidenceId: null,
+    correlation: null,
+    correlationLoading: false,
+    correlationError: '',
+    correlationGeneration: 0,
+    correlationOperationToken: null,
+    correlationSessionId: null,
+    correlationEvidenceSignature: '',
+    correlationEventFloor: 0,
+    correlationEventSequence: 0,
+    runDetails: null,
+    runArtifacts: [],
+    loadingRunId: null,
+    runLoadGeneration: 0,
+    runLoadRunId: null,
+    runLoadOperationToken: null,
+    runLoadSessionId: null,
+    runDetailsError: '',
+    runArtifactsError: '',
+    reports: [],
+    activeReport: null,
+    reportStatus: 'not_generated',
+    lastSequence: 0,
+    stableScope: false,
+    loading: false,
+    error: '',
+    executingActionId: null,
+    confirmingActionId: null,
+    promoting: false,
+    creatingMemory: false,
+    loadingVersion: false,
+    knowledge: [],
+    activeTab: 'evidence',
+    composerExpanded: true,
+    mobileStage: 'process',
+    mounts: [],
+    subscribers: [],
+    polling: null,
+    eventKeys: {},
+    actionStates: {},
+    actionPlanRevision: '',
+    operationToken: 0,
+    followupDraft: '',
+    sessions: [],
+    sessionsLoading: false,
+    sessionsError: '',
+    switchingSessionId: null,
+    deletingSessionId: null,
+    pendingDeleteSessionId: null,
+    sessionListGeneration: 0,
+    sessionsExpanded: false
   };
 
-  /**
-   * 快捷问题
-   */
-  window.dcAgentQuickAsk = function (question) {
-    var input = document.getElementById('dcChatInput');
-    if (input) {
-      input.value = question;
-      input.style.height = 'auto';
-      input.style.height = Math.min(input.scrollHeight, 120) + 'px';
-    }
-    dcAgentSend();
-  };
+  function safeText(value) {
+    return value === null || value === undefined ? '' : String(value);
+  }
 
-  /**
-   * 清空对话
-   */
-  window.dcAgentClearChat = function () {
-    _messages = [];
-    _saveHistory();
+  function el(tag, className, value) {
+    var node = document.createElement(tag);
+    if (className) node.className = className;
+    if (value !== undefined) node.textContent = safeText(value);
+    return node;
+  }
 
-    var container = document.getElementById('dcChatMessages');
-    if (container) {
-      container.innerHTML = '<div class="dc-chat-welcome" id="dcChatWelcome">'
-        + '<div class="dc-chat-welcome-icon">🤖</div>'
-        + '<div class="dc-chat-welcome-title">AI 诊断助手</div>'
-        + '<div class="dc-chat-welcome-desc">我可以帮你分析 Java 应用性能问题，自动执行诊断并生成分析报告。</div>'
-        + '<div class="dc-chat-quick-actions">'
-        + '<button class="dc-chat-quick-btn" onclick="dcAgentQuickAsk(\'CPU 占用很高怎么排查？\')">🔥 CPU 飙高排查</button>'
-        + '<button class="dc-chat-quick-btn" onclick="dcAgentQuickAsk(\'接口响应慢如何定位？\')">⏱️ 接口慢定位</button>'
-        + '<button class="dc-chat-quick-btn" onclick="dcAgentQuickAsk(\'内存泄漏怎么排查？\')">💾 内存泄漏排查</button>'
-        + '<button class="dc-chat-quick-btn" onclick="dcAgentQuickAsk(\'线程死锁怎么检测？\')">🔒 线程死锁检测</button>'
-        + '</div></div>';
-    }
-  };
+  function button(label, handler, className) {
+    var node = el('button', className || 'diagnosis-agent-button', label);
+    node.type = 'button';
+    node.setAttribute('aria-label', label);
+    node.addEventListener('click', handler);
+    return node;
+  }
 
-  /**
-   * 停止当前流式响应
-   */
-  window.dcAgentStop = function () {
-    if (_abortController) {
-      _abortController.abort();
-    }
-  };
+  function notify() {
+    state.mounts = state.mounts.filter(function (mount) { return mount && mount.isConnected; });
+    state.mounts.forEach(renderMount);
+    state.subscribers.slice().forEach(function (listener) { listener(state); });
+  }
 
-  /**
-   * 初始化：加载历史对话
-   */
-  window.dcAgentInit = function () {
-    _loadHistory();
-  };
+  function error(message) {
+    state.error = safeText(message);
+    notify();
+  }
 
-  // ════════════════════════════════════════════════════════════════════════
-  // 异常事件卡片渲染
-  // ════════════════════════════════════════════════════════════════════════
-
-  var _SEVERITY_COLORS = {
-    critical: '#ef4444',
-    high: '#f97316',
-    medium: '#eab308',
-    low: '#3b82f6',
-    info: '#6b7280',
-  };
-
-  function _renderAnomalyCards (assistantEl, events) {
-    if (!assistantEl || !events || events.length === 0) return;
-
-    var wrapper = document.createElement('div');
-    wrapper.className = 'dc-anomaly-cards';
-    wrapper.style.cssText = 'margin-bottom:8px;display:flex;flex-wrap:wrap;gap:6px;';
-
-    events.forEach(function (evt) {
-      var color = _SEVERITY_COLORS[(evt.severity || '').toLowerCase()] || '#6b7280';
-      var card = document.createElement('div');
-      card.className = 'dc-anomaly-card';
-      card.style.cssText = 'display:inline-flex;align-items:center;gap:6px;padding:4px 10px;'
-        + 'border-radius:6px;font-size:12px;cursor:pointer;border:1px solid ' + color + '30;'
-        + 'background:' + color + '15;color:' + color + ';transition:background 0.15s;';
-      card.title = (evt.message || evt.rule_name || '') + '\n点击查看详情';
-
-      card.innerHTML = '<span style="font-weight:600;">' + _esc((evt.severity || 'INFO').toUpperCase()) + '</span>'
-        + '<span>' + _esc(evt.rule_name || '未知规则') + '</span>'
-        + (evt.created_at ? '<span style="opacity:0.7;">' + _esc(evt.created_at.replace(/T/, ' ').substring(0, 19)) + '</span>' : '');
-
-      card.addEventListener('mouseenter', function () { card.style.background = color + '30'; });
-      card.addEventListener('mouseleave', function () { card.style.background = color + '15'; });
-      card.addEventListener('click', function () {
-        // 打开异常事件页面，按当前连接过滤
-        var connId = '';
-        if (window.ConnectionStore && typeof ConnectionStore.getCurrentConnectionId === 'function') {
-          connId = ConnectionStore.getCurrentConnectionId() || '';
-        }
-        if (window.showAnomalyEvents) {
-          window.showAnomalyEvents(connId);
-        } else {
-          // 回退：导航到异常事件页面
-          window.open('/static/anomaly-events.html' + (connId ? '?connection_id=' + encodeURIComponent(connId) : ''), '_blank');
-        }
-      });
-
-      wrapper.appendChild(card);
+  async function request(url, options) {
+    var config = options || {};
+    var response = await fetch(url, {
+      method: config.method || 'GET',
+      credentials: 'include',
+      headers: { 'Content-Type': 'application/json' },
+      body: config.body === undefined ? undefined : JSON.stringify(config.body)
     });
-
-    // 插入到 assistant 消息气泡中，内容区域之前
-    var bubble = assistantEl.querySelector('.dc-chat-bubble');
-    if (bubble) {
-      var contentDiv = bubble.querySelector('.dc-chat-content');
-      if (contentDiv) {
-        bubble.insertBefore(wrapper, contentDiv);
-      } else {
-        bubble.insertBefore(wrapper, bubble.firstChild);
-      }
+    var data = await response.json().catch(function () { return {}; });
+    if (!response.ok || data.success === false) {
+      var failure = new Error(data.error || data.message || ('HTTP ' + response.status));
+      failure.data = data;
+      failure.status = response.status;
+      throw failure;
     }
+    return data;
   }
 
-  // ════════════════════════════════════════════════════════════════════════
-  // 消息渲染
-  // ════════════════════════════════════════════════════════════════════════
+  function scopeFields(type) {
+    var common = ['cluster_name'];
+    if (type === 'service') return common.concat(['namespace', 'service_name']);
+    if (type === 'workload') return common.concat(['namespace', 'workload_kind', 'workload_name']);
+    if (type === 'pod') return common.concat(['namespace', 'pod_name']);
+    if (type === 'node') return common.concat(['node_name']);
+    if (type === 'incident') return common.concat(['incident_id']);
+    return common;
+  }
 
-  function _renderAnalysisCard (assistantEl, analysis) {
-    if (!assistantEl || !analysis) return;
-
-    var problem = analysis.problem || {};
-    var service_key = problem.service_key || {};
-    var symptom = analysis.symptom || {};
-    var intent = analysis.intent || {};
-    var hypotheses = Array.isArray(analysis.hypotheses) ? analysis.hypotheses : [];
-    var missing = Array.isArray(analysis.missing_context) ? analysis.missing_context : [];
-
-    var serviceName = service_key.service_name || '未识别服务';
-    var clusterName = service_key.cluster_name || '未知集群';
-    var namespace = service_key.namespace || 'default';
-    var symptomText = _formatAnalysisType(symptom.type, {
-      cpu_high: 'CPU 飙高',
-      slow_request: '接口慢',
-      memory: '内存异常',
-      gc: 'GC 异常',
-      thread: '线程异常',
-      unknown: '待确认',
+  function requiredScopeFields(scope) {
+    return scopeFields(scope.scope_type).filter(function (field) {
+      return field !== 'cluster_name' || scope.scope_type !== 'incident';
     });
-    var intentText = _formatAnalysisType(intent.type, {
-      root_cause_analysis: '根因定位',
+  }
+
+  function parseObject(value) {
+    if (typeof value !== 'string') return value && typeof value === 'object' ? value : {};
+    try { return JSON.parse(value); } catch (_) { return {}; }
+  }
+
+  function normalizeScope(input) {
+    var raw = input && (input.scope || input) || {};
+    var source = typeof raw === 'string' ? parseObject(raw) : raw;
+    var type = SCOPE_TYPES.indexOf(source.scope_type) >= 0 ? source.scope_type : 'service';
+    var scope = {
+      scope_type: type,
+      cluster_name: source.cluster_name || source.cluster || '',
+      namespace: source.namespace || '',
+      service_name: source.service_name || '',
+      workload_kind: source.workload_kind || '',
+      workload_name: source.workload_name || '',
+      pod_name: source.pod_name || '',
+      container_name: source.container_name || source.container || parseObject(source.runtime_target).container_name || '',
+      node_name: source.node_name || '',
+      incident_id: source.incident_id || '',
+      runtime_target: parseObject(source.runtime_target),
+      metadata: parseObject(source.metadata)
+    };
+    var identifier = source.identifier || '';
+    var target = { service: 'service_name', workload: 'workload_name', pod: 'pod_name', node: 'node_name', incident: 'incident_id' }[type];
+    if (target && !scope[target]) scope[target] = identifier;
+    return scope;
+  }
+
+  function scopeKey(scope) {
+    return [scope.scope_type].concat(scopeFields(scope.scope_type).map(function (field) { return scope[field] || ''; })).join('|');
+  }
+
+  function runtimeAnchorKey(scope) {
+    var target = parseObject(scope && scope.runtime_target);
+    return [target.connection_id || '', scope && scope.container_name || target.container_name || ''].join('|');
+  }
+
+  function sameDiagnosisContext(left, right) {
+    if (scopeKey(left) !== scopeKey(right)) return false;
+    if (left.scope_type !== 'pod' && right.scope_type !== 'pod') return true;
+    return runtimeAnchorKey(left) === runtimeAnchorKey(right);
+  }
+
+  function validateScope(scope) {
+    var missing = requiredScopeFields(scope).filter(function (field) { return !safeText(scope[field]).trim(); });
+    if (missing.length) throw new Error('请填写范围字段：' + missing.map(function (field) { return SCOPE_LABELS[field] || field; }).join('、'));
+  }
+
+  function scopeIdentity(scope) {
+    if (scope.scope_type === 'service') return scope.service_name || '未选择服务';
+    if (scope.scope_type === 'workload') return [scope.workload_kind, scope.workload_name].filter(Boolean).join('/') || '未选择工作负载';
+    if (scope.scope_type === 'pod') return scope.pod_name || '未选择 Pod';
+    if (scope.scope_type === 'node') return scope.node_name || '未选择节点';
+    if (scope.scope_type === 'incident') return scope.incident_id || '未选择事件';
+    return scope.cluster_name || '未选择集群';
+  }
+
+  function scopePath(scope) {
+    return [scope.scope_type, scope.cluster_name, scope.namespace, scopeIdentity(scope)].filter(Boolean).join(' / ');
+  }
+
+  function parseSseFrames(raw) {
+    return safeText(raw).split(/\r?\n\r?\n/).reduce(function (events, frame) {
+      var data = frame.split(/\r?\n/).filter(function (line) { return line.indexOf('data:') === 0; }).map(function (line) { return line.slice(5).trim(); }).join('\n');
+      if (!data) return events;
+      try { events.push(JSON.parse(data)); } catch (_) {}
+      return events;
+    }, []);
+  }
+
+  function addEvent(event) {
+    var sequence = Number(event.sequence_no || event.sequence || event.seq || 0);
+    var actionId = eventActionId(event);
+    var eventRevision = eventPlanRevision(event) || state.actionPlanRevision;
+    var key = sequence
+      ? 'sequence:' + sequence
+      : (event.event_id || (actionId ? 'plan:' + eventRevision + '|action:' + actionId + '|type:' + safeText(event.type) + '|status:' + safeText(event.status || event.payload && event.payload.status) + '|run:' + safeText(event.run_id || event.payload && event.payload.run_id) : JSON.stringify(event)));
+    if (state.eventKeys[key]) return false;
+    state.eventKeys[key] = true;
+    var normalized = Object.assign({}, event, {
+      sequence_no: sequence,
+      plan_revision: eventRevision,
+      payload: event.payload && typeof event.payload === 'object' ? event.payload : {}
     });
-    var firstHypothesis = hypotheses[0] || {};
-    var evidence = Array.isArray(firstHypothesis.required_evidence)
-      ? firstHypothesis.required_evidence.join(' · ')
-      : '';
-
-    var card = document.createElement('div');
-    card.className = 'dc-agent-analysis-card';
-    card.setAttribute('role', 'status');
-    card.setAttribute('aria-label', 'AI 已完成问题识别');
-    card.style.cssText = 'margin-bottom:10px;padding:10px 12px;border-radius:10px;'
-      + 'border:1px solid rgba(21,128,61,0.38);background:linear-gradient(135deg,rgba(21,128,61,0.18),rgba(15,23,42,0.86));'
-      + 'box-shadow:0 0 0 1px rgba(255,255,255,0.03),0 8px 22px rgba(0,0,0,0.22);color:#e5f7ea;';
-
-    card.innerHTML = ''
-      + '<div style="display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:8px;">'
-      + '<div style="font-size:12px;font-weight:700;letter-spacing:.08em;color:#86efac;text-transform:uppercase;">Analysis</div>'
-      + '<div style="font-size:11px;color:#bbf7d0;">' + _esc(String(symptom.confidence || intent.confidence || 0)) + '% confidence</div>'
-      + '</div>'
-      + '<div style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin-bottom:8px;">'
-      + _analysisMetric('服务', serviceName)
-      + _analysisMetric('症状', symptomText)
-      + _analysisMetric('意图', intentText)
-      + '</div>'
-      + '<div style="font-size:12px;color:#cbd5e1;margin-bottom:6px;">'
-      + '<span style="color:#94a3b8;">范围</span> '
-      + '<code style="color:#fbbf24;background:rgba(217,119,6,0.12);border:1px solid rgba(217,119,6,0.22);border-radius:5px;padding:1px 5px;">'
-      + _esc(clusterName + ' / ' + namespace)
-      + '</code>'
-      + '</div>'
-      + (firstHypothesis.title
-        ? '<div style="font-size:12px;color:#dbeafe;margin-bottom:4px;"><span style="color:#94a3b8;">假设</span> ' + _esc(firstHypothesis.title) + '</div>'
-        : '')
-      + (evidence
-        ? '<div style="font-size:11px;color:#93c5fd;"><span style="color:#64748b;">证据</span> ' + _esc(evidence) + '</div>'
-        : '')
-      + (missing.length
-        ? '<div style="margin-top:7px;font-size:11px;color:#fcd34d;">缺少上下文：' + _esc(missing.join('、')) + '</div>'
-        : '');
-
-    var bubble = assistantEl.querySelector('.dc-chat-bubble');
-    if (bubble) {
-      var oldCard = bubble.querySelector('.dc-agent-analysis-card');
-      if (oldCard) oldCard.remove();
-      var contentDiv = bubble.querySelector('.dc-chat-content');
-      if (contentDiv) {
-        bubble.insertBefore(card, contentDiv);
-      } else {
-        bubble.insertBefore(card, bubble.firstChild);
+    state.events.push(normalized);
+    state.lastSequence = Math.max(state.lastSequence, sequence);
+    recordActionState(normalized);
+    if (normalized.type === 'analysis') state.analysis = normalized.payload;
+    if (normalized.type === 'plan') {
+      var previousPlanId = currentPlanId();
+      adoptPlan(normalized.payload.plan || normalized.payload);
+      if (currentPlanId() !== previousPlanId) {
+        state.correlationEventFloor = Math.max(state.correlationEventFloor, sequence);
+        clearCorrelation();
+        restoreCorrelationFromEvents();
       }
     }
+    if (normalized.type === 'correlation') applyCorrelation(normalized.payload, sequence);
+    return true;
   }
 
-  function _analysisMetric (label, value) {
-    return '<div style="min-width:0;padding:7px 8px;border-radius:8px;background:rgba(15,31,43,0.78);border:1px solid rgba(255,255,255,0.06);">'
-      + '<div style="font-size:10px;color:#94a3b8;margin-bottom:3px;">' + _esc(label) + '</div>'
-      + '<div style="font-size:12px;font-weight:650;color:#f8fafc;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;" title="' + _esc(value) + '">' + _esc(value) + '</div>'
-      + '</div>';
+  function actionRunId(event, previous) {
+    var payload = event.payload || {};
+    return event.run_id || payload.run_id || event.profiler_task_id || payload.profiler_task_id || previous && previous.run_id || '';
   }
 
-  function _formatAnalysisType (type, labels) {
-    if (!type) return '待确认';
-    return labels[type] || String(type).replace(/_/g, ' ');
+  function planRevision(plan) {
+    var value = plan || {};
+    var planId = safeText(value.plan_id || value.id).trim();
+    var version = value.version !== undefined && value.version !== null
+      ? safeText(value.version).trim()
+      : safeText(value.plan_version || value.revision).trim();
+    return planId || version ? 'plan:' + planId + '|version:' + version : '';
   }
 
-  function _addMessage (role, content, streaming) {
-    var container = document.getElementById('dcChatMessages');
-    if (!container) return null;
+  function eventPlanRevision(event) {
+    if (event && event.plan_revision) return safeText(event.plan_revision).trim();
+    var payload = event && event.payload && typeof event.payload === 'object' ? event.payload : {};
+    return planRevision({
+      plan_id: event && (event.plan_id || event.plan && event.plan.plan_id) || payload.plan_id || payload.plan && payload.plan.plan_id,
+      version: event && (event.plan_version || event.version || event.plan && event.plan.version) || payload.plan_version || payload.version || payload.plan && payload.plan.version
+    });
+  }
 
-    var div = document.createElement('div');
-    div.className = 'dc-chat-msg ' + role;
-
-    if (role === 'user') {
-      div.innerHTML = '<div class="dc-chat-avatar">👤</div>'
-        + '<div class="dc-chat-bubble">' + _esc(content) + '</div>';
-    } else if (role === 'assistant') {
-      div.innerHTML = '<div class="dc-chat-avatar">🤖</div>'
-        + '<div class="dc-chat-bubble"><div class="dc-chat-content">' + _renderMd(content) + '</div>'
-        + (streaming ? '<span class="dc-chat-typing"><span></span><span></span><span></span></span>' : '')
-        + '</div>';
-    } else {
-      div.innerHTML = '<div class="dc-chat-bubble">' + _esc(content) + '</div>';
+  function adoptPlan(plan) {
+    var nextPlan = plan || {};
+    var nextRevision = planRevision(nextPlan);
+    if (nextRevision && nextRevision !== state.actionPlanRevision) {
+      state.actionStates = {};
+      state.actionPlanRevision = nextRevision;
     }
-
-    container.appendChild(div);
-    container.scrollTop = container.scrollHeight;
-    return div;
+    state.plan = nextPlan;
   }
 
-  function _updateMessage (el, content, streaming) {
-    if (!el) return;
-    var bubble = el.querySelector('.dc-chat-bubble');
-    if (bubble) {
-      var contentHtml = _renderMd(content)
-        + (streaming ? '<span class="dc-chat-typing"><span></span><span></span><span></span></span>' : '');
-      var contentDiv = bubble.querySelector('.dc-chat-content');
-      if (contentDiv) {
-        contentDiv.innerHTML = contentHtml;
-      } else {
-        bubble.innerHTML = contentHtml;
-      }
-    }
-    var container = document.getElementById('dcChatMessages');
-    if (container) container.scrollTop = container.scrollHeight;
-  }
-
-  // ════════════════════════════════════════════════════════════════════════
-  // Markdown 渲染
-  // ════════════════════════════════════════════════════════════════════════
-
-  function _renderMd (text) {
-    if (!text) return '';
-    var html = _esc(text);
-    // 代码块
-    html = html.replace(/```(\w*)\n([\s\S]*?)```/g, '<pre>$2</pre>');
-    // 行内代码
-    html = html.replace(/`([^`]+)`/g, '<code>$1</code>');
-    // 加粗
-    html = html.replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>');
-    // 换行
-    html = html.replace(/\n/g, '<br>');
-    return html;
-  }
-
-  // ════════════════════════════════════════════════════════════════════════
-  // 历史持久化
-  // ════════════════════════════════════════════════════════════════════════
-
-  function _saveHistory () {
-    try {
-      var trimmed = _messages.slice(-_MAX_MESSAGES).map(function (m) {
-        return { role: m.role, content: (m.content || '').substring(0, 2000) };
-      });
-      localStorage.setItem(_STORAGE_KEY, JSON.stringify(trimmed));
-    } catch (_) { /* 忽略存储错误 */ }
-  }
-
-  function _loadHistory () {
-    try {
-      var raw = localStorage.getItem(_STORAGE_KEY);
-      if (!raw) return;
-      var msgs = JSON.parse(raw);
-      if (!Array.isArray(msgs) || msgs.length === 0) return;
-
-      _messages = msgs;
-      var container = document.getElementById('dcChatMessages');
-      if (!container) return;
-
-      // 移除欢迎页
-      var welcome = document.getElementById('dcChatWelcome');
-      if (welcome) welcome.remove();
-
-      msgs.forEach(function (m) {
-        _addMessage(m.role, m.content, false);
-      });
-    } catch (_) { /* 忽略解析错误 */ }
-  }
-
-  // ════════════════════════════════════════════════════════════════════════
-  // 工具
-  // ════════════════════════════════════════════════════════════════════════
-
-  function _getAgentServiceContext (connId) {
-    var conn = null;
-    if (window.ConnectionStore) {
-      if (typeof ConnectionStore.getFocusConnection === 'function') {
-        conn = ConnectionStore.getFocusConnection();
-      }
-      if (!conn && typeof ConnectionStore.getCurrentConnection === 'function') {
-        conn = ConnectionStore.getCurrentConnection();
-      }
-      if (!conn && connId && typeof ConnectionStore.getConnection === 'function') {
-        conn = ConnectionStore.getConnection(connId);
-      }
-    }
-    if (!conn && typeof window.getCurrentConnection === 'function') {
-      conn = window.getCurrentConnection();
-    }
-
-    var podName = (conn && (conn.pod_name || conn.pod)) || '';
-    return {
-      service_name: (conn && (conn.service_name || conn.app_name || conn.workload_name)) || _inferServiceNameFromPod(podName),
-      cluster_name: (conn && (conn.cluster_name || conn.cluster)) || '',
-      namespace: (conn && conn.namespace) || '',
-      preferred_pod_name: podName,
+  function recordActionState(event) {
+    var actionId = eventActionId(event);
+    if (!actionId) return;
+    var previous = state.actionStates[actionId] || {};
+    var revision = event.plan_revision || eventPlanRevision(event) || state.actionPlanRevision;
+    if (revision && state.actionPlanRevision && revision !== state.actionPlanRevision) return;
+    var sequence = Number(event.sequence_no || event.sequence || event.seq || 0);
+    if (sequence && previous.sequence && sequence < previous.sequence) return;
+    var payload = event.payload || {};
+    var type = safeText(event.type).toLowerCase();
+    var status = safeText(event.status || payload.status).toLowerCase();
+    var next = null;
+    if (type === 'need_confirmation' || type === 'need_action') next = 'pending';
+    if (type === 'tool_start' || type === 'running' || status === 'running' || payload.running === true) next = 'running';
+    if (type === 'evidence' || type === 'failed' || (type === 'error' && actionId) || status === 'failed') next = 'terminal';
+    if (!next) return;
+    var ranks = { idle: 0, pending: 1, running: 2, terminal: 3 };
+    if (ranks[next] < ranks[previous.state || 'idle']) return;
+    state.actionStates[actionId] = {
+      action_id: actionId,
+      state: next,
+      sequence: sequence || previous.sequence || 0,
+      run_id: actionRunId(event, previous),
+      profiler_task_id: event.profiler_task_id || payload.profiler_task_id || previous.profiler_task_id || '',
+      outcome: next === 'terminal' ? (previous.state === 'terminal' && previous.outcome ? previous.outcome : (type === 'failed' || type === 'error' || status === 'failed' ? 'failed' : 'success')) : '',
+      reason: payload.reason || event.reason || previous.reason || '',
+      plan_revision: revision
     };
   }
 
-  function _inferServiceNameFromPod (podName) {
-    if (!podName) return '';
-    var name = String(podName);
-    if (/^(.+)-[a-f0-9]{8,10}-[a-z0-9]{5}$/.test(name)) {
-      return name.replace(/-[a-f0-9]{8,10}-[a-z0-9]{5}$/, '');
-    }
-    if (/^(.+)-[0-9]+$/.test(name)) {
-      return name.replace(/-[0-9]+$/, '');
-    }
-    return name;
+  function setActionRunning(actionId, data) {
+    if (!actionId) return;
+    var previous = state.actionStates[actionId] || {};
+    if (previous.state === 'terminal') return;
+    var payload = data || {};
+    state.actionStates[actionId] = {
+      action_id: actionId,
+      state: 'running',
+      sequence: previous.sequence || 0,
+      run_id: payload.run_id || payload.id || payload.profiler_task_id || previous.run_id || '',
+      profiler_task_id: payload.profiler_task_id || previous.profiler_task_id || '',
+      outcome: '',
+      reason: previous.reason || '',
+      plan_revision: state.actionPlanRevision
+    };
   }
 
-  function _esc (text) {
-    if (text === null || text === undefined) return '';
-    var d = document.createElement('div');
-    d.textContent = String(text);
-    return d.innerHTML;
+  function actionStatus(actionId) {
+    return state.actionStates[actionId] || { action_id: actionId || '', state: 'idle', run_id: '', profiler_task_id: '', outcome: '' };
   }
 
-  // 页面加载时初始化
+  function applyPlanResponse(data) {
+    var response = data || {};
+    adoptPlan(response.plan || response);
+    (Array.isArray(response.execution_events) ? response.execution_events : []).forEach(addEvent);
+    var pending = response.pending_confirmation;
+    if (pending && pending.action_id && actionStatus(pending.action_id).state !== 'pending') {
+      addEvent({
+        event_id: 'pending_confirmation:' + state.actionPlanRevision + ':' + pending.action_id,
+        type: 'need_confirmation',
+        action_id: pending.action_id,
+        plan_revision: state.actionPlanRevision,
+        payload: pending
+      });
+    }
+  }
+
+  function sessionOperationIsCurrent(operationToken, sessionId) {
+    return operationToken === state.operationToken && sessionId === state.sessionId;
+  }
+
+  async function streamEvents(operationToken, sessionId) {
+    operationToken = operationToken === undefined ? state.operationToken : operationToken;
+    sessionId = sessionId || state.sessionId;
+    if (!sessionId || !sessionOperationIsCurrent(operationToken, sessionId)) return [];
+    var endpoint = '/api/agent/sessions/' + encodeURIComponent(sessionId) + '/events?after_sequence=' + encodeURIComponent(state.lastSequence || 0);
+    var response = await fetch(endpoint, { credentials: 'include', headers: { 'Content-Type': 'application/json' } });
+    if (!response.ok) throw new Error('事件流请求失败：HTTP ' + response.status);
+    var raw = '';
+    if (response.body && response.body.getReader) {
+      var reader = response.body.getReader();
+      var decoder = new TextDecoder();
+      var read;
+      while (!(read = await reader.read()).done) raw += decoder.decode(read.value, { stream: true });
+      raw += decoder.decode();
+    } else {
+      raw = await response.text();
+    }
+    if (!sessionOperationIsCurrent(operationToken, sessionId)) return [];
+    var events = parseSseFrames(raw);
+    var changed = events.reduce(function (result, event) { return addEvent(event) || result; }, false);
+    if (changed) notify();
+    return events;
+  }
+
+  function stopPolling() {
+    if (state.polling) {
+      window.clearTimeout(state.polling);
+      state.polling = null;
+    }
+  }
+
+  function pollEvents(operationToken, sessionId) {
+    operationToken = operationToken === undefined ? state.operationToken : operationToken;
+    sessionId = sessionId || state.sessionId;
+    stopPolling();
+    if (!sessionId || !sessionOperationIsCurrent(operationToken, sessionId)) return;
+    state.polling = window.setTimeout(function () {
+      if (!sessionOperationIsCurrent(operationToken, sessionId)) return;
+      Promise.all([streamEvents(operationToken, sessionId), loadEvidence(operationToken, sessionId)]).catch(function (reason) {
+        if (!sessionOperationIsCurrent(operationToken, sessionId)) return;
+        state.error = reason.message;
+        notify();
+      }).finally(function () {
+        if (sessionOperationIsCurrent(operationToken, sessionId)) pollEvents(operationToken, sessionId);
+      });
+    }, 3000);
+  }
+
+  function parseReport(item) {
+    var content = item && item.report_json;
+    if (typeof content === 'string') {
+      try { content = JSON.parse(content); } catch (_) { content = {}; }
+    }
+    content = content && typeof content === 'object' ? content : {};
+    return Object.assign({}, item || {}, content, {
+      report_id: item && item.report_id,
+      status: item && item.status || 'not_generated',
+      error_message: item && item.error_message || content.error_message || ''
+    });
+  }
+
+  function applyReports(data) {
+    var statusInfo = data.status && typeof data.status === 'object' ? data.status : {};
+    state.reportStatus = typeof data.status === 'string' ? data.status : (statusInfo.status || 'not_generated');
+    state.reports = (data.reports || []).map(parseReport).sort(function (left, right) { return Number(left.version || 0) - Number(right.version || 0); });
+    var authoritativeId = statusInfo.report_id || data.report_id;
+    var latest = data.latest || state.reports.find(function (item) { return item.report_id === authoritativeId; }) || state.reports[state.reports.length - 1] || null;
+    state.activeReport = latest ? parseReport(latest) : null;
+    if (state.activeReport) state.reportStatus = state.activeReport.status || state.reportStatus;
+    notify();
+  }
+
+  async function loadReports(operationToken, sessionId) {
+    operationToken = operationToken === undefined ? state.operationToken : operationToken;
+    sessionId = sessionId || state.sessionId;
+    if (!sessionId || !sessionOperationIsCurrent(operationToken, sessionId)) return;
+    var data = await request('/api/agent/sessions/' + encodeURIComponent(sessionId) + '/reports');
+    if (sessionOperationIsCurrent(operationToken, sessionId)) applyReports(data);
+  }
+
+  async function selectReport(reportId) {
+    state.activeTab = 'report';
+    state.mobileStage = 'results';
+    var local = state.reports.find(function (item) { return item.report_id === reportId; });
+    if (local) {
+      state.activeReport = local;
+      notify();
+      return;
+    }
+    var operationToken = state.operationToken;
+    var sessionId = state.sessionId;
+    state.loadingVersion = true;
+    notify();
+    try {
+      var data = await request('/api/agent/sessions/' + encodeURIComponent(sessionId) + '/reports/' + encodeURIComponent(reportId));
+      if (operationToken === state.operationToken && sessionId === state.sessionId) state.activeReport = parseReport(data.report);
+    } finally {
+      if (operationToken === state.operationToken && sessionId === state.sessionId) {
+        state.loadingVersion = false;
+        notify();
+      }
+    }
+  }
+
+  function applyEvidence(data) {
+    var items = Array.isArray(data && data.evidence_items) ? data.evidence_items : data && data.evidence ? [data.evidence] : [];
+    var normalizedItems = items.filter(function (item) { return item && item.evidence_id; }).map(function (item) {
+      return Object.assign({}, item, {
+        target_snapshot: item.target_snapshot && typeof item.target_snapshot === 'object' ? item.target_snapshot : {},
+        scope_snapshot: item.scope_snapshot && typeof item.scope_snapshot === 'object' ? item.scope_snapshot : {},
+        time_range: item.time_range && typeof item.time_range === 'object' ? item.time_range : {},
+        attributes: item.attributes && typeof item.attributes === 'object' ? item.attributes : {}
+      });
+    });
+    var signature = JSON.stringify(normalizedItems);
+    if (signature === state.evidenceSignature) return false;
+    if (state.evidenceSignature) state.correlationEventFloor = Math.max(state.correlationEventFloor, state.lastSequence);
+    state.evidenceItems = normalizedItems;
+    state.evidenceSignature = signature;
+    if (!state.evidenceItems.some(function (item) { return item.evidence_id === state.activeEvidenceId; })) {
+      state.activeEvidenceId = state.evidenceItems.length ? state.evidenceItems[0].evidence_id : null;
+    }
+    clearCorrelation();
+    restoreCorrelationFromEvents();
+    clearRunInspector();
+    notify();
+    return true;
+  }
+
+  function correlationEvidenceIds(correlation) {
+    return Array.isArray(correlation && correlation.evidence_ids)
+      ? correlation.evidence_ids.filter(function (item) { return safeText(item).trim(); }).map(String).sort()
+      : [];
+  }
+
+  function currentEvidenceIds() {
+    return state.evidenceItems.map(function (item) { return String(item.evidence_id); }).sort();
+  }
+
+  function currentPlanId() {
+    return safeText(state.plan && state.plan.plan_id).trim();
+  }
+
+  function correlationMatchesPlan(correlation) {
+    var planId = currentPlanId();
+    return !planId || safeText(correlation && correlation.plan_id).trim() === planId;
+  }
+
+  function correlationMatchesEvidence(correlation) {
+    var expected = correlationEvidenceIds(correlation);
+    var current = currentEvidenceIds();
+    return expected.length === current.length && expected.every(function (id, index) { return id === current[index]; });
+  }
+
+  function clearCorrelation() {
+    state.correlationGeneration += 1;
+    state.correlation = null;
+    state.correlationLoading = false;
+    state.correlationError = '';
+    state.correlationOperationToken = null;
+    state.correlationSessionId = null;
+    state.correlationEvidenceSignature = '';
+    state.correlationEventSequence = 0;
+  }
+
+  function applyCorrelation(correlation, sequence) {
+    var eventSequence = Number(sequence || 0);
+    if (!correlation || typeof correlation !== 'object' || !correlationMatchesPlan(correlation) || !correlationMatchesEvidence(correlation)) {
+      return false;
+    }
+    if (eventSequence && eventSequence <= state.correlationEventFloor) return false;
+    state.correlation = correlation;
+    state.correlationEventSequence = eventSequence;
+    state.correlationError = '';
+    return true;
+  }
+
+  function restoreCorrelationFromEvents() {
+    var latest = null;
+    state.events.forEach(function (event) {
+      var sequence = Number(event.sequence_no || 0);
+      if (event.type === 'correlation'
+        && sequence > state.correlationEventFloor
+        && event.payload
+        && correlationMatchesPlan(event.payload)
+        && correlationMatchesEvidence(event.payload)
+        && (!latest || sequence > latest.sequence)) {
+        latest = { correlation: event.payload, sequence: sequence };
+      }
+    });
+    if (latest) applyCorrelation(latest.correlation, latest.sequence);
+  }
+
+  function correlationRequestIsCurrent(operationToken, sessionId, evidenceSignature, correlationGeneration) {
+    return operationToken === state.operationToken
+      && sessionId === state.sessionId
+      && evidenceSignature === state.evidenceSignature
+      && correlationGeneration === state.correlationGeneration;
+  }
+
+  async function correlate() {
+    if (state.correlationLoading) return null;
+    if (!state.sessionId) {
+      state.correlationError = '请先创建或恢复诊断会话，再关联 Evidence。';
+      notify();
+      return null;
+    }
+    var evidenceIds = currentEvidenceIds();
+    if (!evidenceIds.length) {
+      state.correlationError = '当前计划没有正式 Evidence，无法执行关联分析。';
+      notify();
+      return null;
+    }
+    var operationToken = state.operationToken;
+    var sessionId = state.sessionId;
+    var evidenceSignature = state.evidenceSignature;
+    var correlationGeneration = state.correlationGeneration + 1;
+    var eventFloor = state.lastSequence;
+    state.correlationGeneration = correlationGeneration;
+    state.correlationEventFloor = Math.max(state.correlationEventFloor, eventFloor);
+    state.correlation = null;
+    state.correlationLoading = true;
+    state.correlationError = '';
+    state.correlationOperationToken = operationToken;
+    state.correlationSessionId = sessionId;
+    state.correlationEvidenceSignature = evidenceSignature;
+    notify();
+    try {
+      var data = await request('/api/agent/sessions/' + encodeURIComponent(sessionId) + '/correlate', {
+        method: 'POST',
+        body: { evidence_ids: evidenceIds }
+      });
+      if (!correlationRequestIsCurrent(operationToken, sessionId, evidenceSignature, correlationGeneration)) return null;
+      if (state.correlationEventSequence > eventFloor) return state.correlation;
+      var correlation = data.correlation || data;
+      if (correlation && typeof correlation === 'object' && !correlation.plan_id && data.plan_id) {
+        correlation = Object.assign({}, correlation, { plan_id: data.plan_id });
+      }
+      applyCorrelation(correlation);
+      return state.correlation;
+    } catch (reason) {
+      if (correlationRequestIsCurrent(operationToken, sessionId, evidenceSignature, correlationGeneration)) {
+        state.correlationError = reason.message || 'Evidence 关联分析失败。';
+      }
+      return null;
+    } finally {
+      if (correlationRequestIsCurrent(operationToken, sessionId, evidenceSignature, correlationGeneration)) {
+        state.correlationLoading = false;
+        notify();
+      }
+    }
+  }
+
+  async function loadEvidence(operationToken, sessionId) {
+    operationToken = operationToken === undefined ? state.operationToken : operationToken;
+    sessionId = sessionId || state.sessionId;
+    if (!sessionId || !sessionOperationIsCurrent(operationToken, sessionId)) return;
+    try {
+      var data = await request('/api/agent/sessions/' + encodeURIComponent(sessionId) + '/evidence');
+      if (!sessionOperationIsCurrent(operationToken, sessionId)) return;
+      var evidenceChanged = applyEvidence(data);
+      var active = activeEvidence();
+      var runId = active && active.run_id;
+      if (safeText(runId).trim() && (evidenceChanged || runInspectorNeedsLoad(runId, operationToken, sessionId))) {
+        return loadRunInspector(runId);
+      }
+      return active;
+    } catch (reason) {
+      if (/current_plan_missing|session has no current plan/i.test(reason.message || '')) return;
+      throw reason;
+    }
+  }
+
+  function activeEvidence() {
+    return state.evidenceItems.find(function (item) { return item.evidence_id === state.activeEvidenceId; }) || state.evidenceItems[0] || null;
+  }
+
+  function clearRunInspector() {
+    state.runLoadGeneration += 1;
+    state.runDetails = null;
+    state.runArtifacts = [];
+    state.loadingRunId = null;
+    state.runLoadRunId = null;
+    state.runLoadOperationToken = null;
+    state.runLoadSessionId = null;
+    state.runDetailsError = '';
+    state.runArtifactsError = '';
+  }
+
+  function runInspectorNeedsLoad(runId, operationToken, sessionId) {
+    return state.runLoadRunId !== safeText(runId)
+      || state.runLoadOperationToken !== operationToken
+      || state.runLoadSessionId !== sessionId;
+  }
+
+  function runRequestIsCurrent(operationToken, sessionId, runId, runLoadGeneration) {
+    var active = activeEvidence();
+    return operationToken === state.operationToken
+      && sessionId === state.sessionId
+      && runLoadGeneration === state.runLoadGeneration
+      && active
+      && safeText(active.run_id) === safeText(runId);
+  }
+
+  function runErrorMessage(result, fallback) {
+    return result && result.reason && result.reason.message || fallback;
+  }
+
+  async function loadRunInspector(runId) {
+    if (!safeText(runId).trim()) {
+      clearRunInspector();
+      notify();
+      return;
+    }
+    var operationToken = state.operationToken;
+    var sessionId = state.sessionId;
+    var runLoadGeneration = state.runLoadGeneration + 1;
+    var encodedRunId = encodeURIComponent(runId);
+    state.runLoadGeneration = runLoadGeneration;
+    state.runDetails = null;
+    state.runArtifacts = [];
+    state.runDetailsError = '';
+    state.runArtifactsError = '';
+    state.loadingRunId = safeText(runId);
+    state.runLoadRunId = safeText(runId);
+    state.runLoadOperationToken = operationToken;
+    state.runLoadSessionId = sessionId;
+    notify();
+    var results = await Promise.allSettled([
+      request('/api/tasks/runs/' + encodedRunId + '/logs'),
+      request('/api/tasks/runs/' + encodedRunId + '/artifacts')
+    ]);
+    if (!runRequestIsCurrent(operationToken, sessionId, runId, runLoadGeneration)) return;
+    var logs = results[0];
+    var artifacts = results[1];
+    state.runDetails = logs.status === 'fulfilled' ? logs.value.run || null : null;
+    state.runArtifacts = artifacts.status === 'fulfilled' && Array.isArray(artifacts.value.artifacts) ? artifacts.value.artifacts : [];
+    state.runDetailsError = logs.status === 'rejected' ? runErrorMessage(logs, '运行详情加载失败') : '';
+    state.runArtifactsError = artifacts.status === 'rejected' ? runErrorMessage(artifacts, '运行产物加载失败') : '';
+    state.loadingRunId = null;
+    notify();
+  }
+
+  function selectEvidence(evidenceId) {
+    var selected = state.evidenceItems.find(function (item) { return item.evidence_id === evidenceId; });
+    if (!selected) return Promise.resolve();
+    state.activeEvidenceId = evidenceId;
+    state.activeTab = 'evidence';
+    state.mobileStage = 'results';
+    return loadRunInspector(selected.run_id);
+  }
+
+  function applySession(session) {
+    state.sessionId = session.session_id || session.id || null;
+    if (!state.sessionId) throw new Error('服务未返回 session.session_id');
+    state.scope = normalizeScope(session.scope || session.scope_json || session);
+    state.runtimeTarget = parseObject(session.runtime_target || state.scope.runtime_target);
+    state.scope.runtime_target = state.runtimeTarget;
+    state.problem = safeText(session.problem || session.question || state.problem);
+    state.stableScope = true;
+    state.sessionsExpanded = false;
+    try { localStorage.setItem('diagnosis_agent_session_id', state.sessionId); } catch (_) {}
+  }
+
+  function sessionIdOf(session) {
+    return safeText(session && (session.session_id || session.id)).trim();
+  }
+
+  function sessionScope(session) {
+    return normalizeScope(session && (session.scope || session.scope_json || session));
+  }
+
+  function sessionSelectable(session) {
+    if (!sessionIdOf(session) || session && session.scope_corrupt) return false;
+    var scope = sessionScope(session);
+    return requiredScopeFields(scope).every(function (field) { return safeText(scope[field]).trim(); });
+  }
+
+  function upsertSession(session) {
+    var sessionId = sessionIdOf(session);
+    if (!sessionId) return;
+    var index = state.sessions.findIndex(function (item) { return sessionIdOf(item) === sessionId; });
+    if (index < 0) state.sessions.unshift(session);
+    else state.sessions[index] = Object.assign({}, state.sessions[index], session);
+  }
+
+  function removeSession(sessionId) {
+    state.sessions = state.sessions.filter(function (item) { return sessionIdOf(item) !== sessionId; });
+  }
+
+  async function loadSessions() {
+    var generation = ++state.sessionListGeneration;
+    state.sessionsLoading = true;
+    state.sessionsError = '';
+    notify();
+    try {
+      var data = await request('/api/agent/sessions?limit=200');
+      if (generation !== state.sessionListGeneration) return state.sessions;
+      state.sessions = Array.isArray(data.sessions) ? data.sessions : [];
+      return state.sessions;
+    } catch (reason) {
+      if (generation === state.sessionListGeneration) state.sessionsError = reason.message || '诊断会话列表加载失败。';
+      return null;
+    } finally {
+      if (generation === state.sessionListGeneration) {
+        state.sessionsLoading = false;
+        notify();
+      }
+    }
+  }
+
+  function applyResolvedScope(scopePayload) {
+    if (!scopePayload) return false;
+    var next = normalizeScope(scopePayload);
+    if (state.stableScope && !sameDiagnosisContext(next, state.scope)) return false;
+    state.scope = next;
+    state.runtimeTarget = next.runtime_target || {};
+    return true;
+  }
+
+  function reset(context) {
+    stopPolling();
+    state.switchingSessionId = null;
+    state.pendingDeleteSessionId = null;
+    state.sessionId = null;
+    state.scope = normalizeScope(context || {});
+    state.runtimeTarget = state.scope.runtime_target || {};
+    state.problem = safeText(context && context.problem);
+    state.analysis = null;
+    state.plan = null;
+    state.events = [];
+    state.evidenceItems = [];
+    state.evidenceSignature = '';
+    state.activeEvidenceId = null;
+    clearCorrelation();
+    clearRunInspector();
+    state.reports = [];
+    state.activeReport = null;
+    state.reportStatus = 'not_generated';
+    state.lastSequence = 0;
+    state.correlationEventFloor = 0;
+    state.stableScope = false;
+    state.eventKeys = {};
+    state.actionStates = {};
+    state.actionPlanRevision = '';
+    state.knowledge = [];
+    state.activeTab = 'evidence';
+    state.composerExpanded = true;
+    state.mobileStage = 'process';
+    state.sessionsExpanded = false;
+    state.error = '';
+    state.loading = false;
+    state.executingActionId = null;
+    state.confirmingActionId = null;
+    state.promoting = false;
+    state.creatingMemory = false;
+    state.loadingVersion = false;
+    state.followupDraft = '';
+    state.operationToken += 1;
+    notify();
+  }
+
+  function newDiagnosis(context) {
+    try { localStorage.removeItem('diagnosis_agent_session_id'); } catch (_) {}
+    reset(context || {});
+  }
+
+  async function switchSession(sessionId) {
+    var session = state.sessions.find(function (item) { return sessionIdOf(item) === sessionId; });
+    if (!session) return;
+    if (!sessionSelectable(session)) {
+      state.sessionsError = '该会话的诊断范围已损坏或不完整，不能切换，但仍可删除。';
+      notify();
+      return;
+    }
+    reset(session);
+    var operationToken = state.operationToken;
+    applySession(session);
+    state.composerExpanded = false;
+    state.mobileStage = 'process';
+    state.switchingSessionId = sessionId;
+    state.sessionsError = '';
+    notify();
+    try {
+      var results = await Promise.allSettled([
+        streamEvents(operationToken, sessionId),
+        loadReports(operationToken, sessionId),
+        loadEvidence(operationToken, sessionId)
+      ]);
+      if (sessionOperationIsCurrent(operationToken, sessionId)) {
+        var labels = ['事件', '报告', '证据'];
+        var failures = results.reduce(function (items, result, index) {
+          if (result.status === 'rejected') items.push(labels[index]);
+          return items;
+        }, []);
+        state.sessionsError = failures.length ? '会话恢复部分失败：' + failures.join('、') + '。' : '';
+        pollEvents(operationToken, sessionId);
+      }
+    } finally {
+      if (operationToken === state.operationToken && state.sessionId === sessionId) {
+        state.switchingSessionId = null;
+        notify();
+      }
+    }
+  }
+
+  function requestDeleteSession(sessionId) {
+    if (!state.sessions.some(function (item) { return sessionIdOf(item) === sessionId; })) return;
+    state.pendingDeleteSessionId = state.pendingDeleteSessionId === sessionId ? null : sessionId;
+    notify();
+  }
+
+  async function deleteSession(sessionId) {
+    if (state.deletingSessionId || !state.sessions.some(function (item) { return sessionIdOf(item) === sessionId; })) return;
+    var operationToken = state.operationToken;
+    var activeSessionId = state.sessionId;
+    state.deletingSessionId = sessionId;
+    state.pendingDeleteSessionId = null;
+    state.sessionsError = '';
+    notify();
+    try {
+      var result = await request('/api/agent/sessions/' + encodeURIComponent(sessionId), { method: 'DELETE' });
+      if (!result || result.deleted !== true) throw new Error('删除诊断会话未完成。');
+      removeSession(sessionId);
+      if (operationToken === state.operationToken && activeSessionId === sessionId && state.sessionId === sessionId) {
+        try { localStorage.removeItem('diagnosis_agent_session_id'); } catch (_) {}
+        reset(resolveDiagnosisAgentContext());
+      }
+    } catch (reason) {
+      state.sessionsError = reason.message || '删除诊断会话失败。';
+    } finally {
+      if (state.deletingSessionId === sessionId) {
+        state.deletingSessionId = null;
+        notify();
+      }
+    }
+  }
+
+  async function start(problem) {
+    if (state.loading) return;
+    var nextProblem = safeText(problem || state.problem).trim();
+    if (!nextProblem) return error('请描述需要诊断的问题。');
+    var operationToken = ++state.operationToken;
+    state.problem = nextProblem;
+    clearCorrelation();
+    clearRunInspector();
+    state.loading = true;
+    state.error = '';
+    notify();
+    try {
+      if (!state.sessionId) {
+        validateScope(state.scope);
+        var created = await request('/api/agent/sessions', { method: 'POST', body: { scope: state.scope, problem: state.problem } });
+        if (operationToken !== state.operationToken) return;
+        applySession(created.session || {});
+        upsertSession(created.session || {});
+        state.analysis = created.analysis || state.analysis;
+      } else {
+        var analysis = await request('/api/agent/sessions/' + encodeURIComponent(state.sessionId) + '/analyze', { method: 'POST', body: { problem: state.problem } });
+        if (operationToken !== state.operationToken) return;
+        applyResolvedScope(analysis.scope);
+        state.analysis = analysis.analysis || analysis;
+      }
+      var plan = await request('/api/agent/sessions/' + encodeURIComponent(state.sessionId) + '/plan', { method: 'POST', body: {} });
+      if (operationToken !== state.operationToken) return;
+      applyResolvedScope(plan.scope);
+      applyPlanResponse(plan);
+      var sessionId = state.sessionId;
+      state.composerExpanded = false;
+      notify();
+      var refreshResults = await Promise.allSettled([streamEvents(operationToken, sessionId), loadReports(operationToken, sessionId), loadEvidence(operationToken, sessionId)]);
+      if (sessionOperationIsCurrent(operationToken, sessionId)) {
+        var refreshLabels = ['事件', '报告', '证据'];
+        var refreshFailures = refreshResults.reduce(function (items, result, index) {
+          if (result.status === 'rejected') items.push(refreshLabels[index]);
+          return items;
+        }, []);
+        state.error = refreshFailures.length ? '诊断计划已生成，但' + refreshFailures.join('、') + '加载失败；可继续执行已生成计划。' : '';
+        pollEvents();
+      }
+    } catch (reason) {
+      if (operationToken === state.operationToken) state.error = reason.message || '诊断请求失败';
+    } finally {
+      if (operationToken === state.operationToken) {
+        state.loading = false;
+        notify();
+      }
+    }
+  }
+
+  async function execute(actionId) {
+    if (!actionId || state.executingActionId) return;
+    var operationToken = state.operationToken;
+    var sessionId = state.sessionId;
+    state.executingActionId = actionId;
+    state.error = '';
+    notify();
+    try {
+      var data = await request('/api/agent/sessions/' + encodeURIComponent(sessionId) + '/execute', { method: 'POST', body: { action_id: actionId } });
+      if (operationToken !== state.operationToken || sessionId !== state.sessionId) return null;
+      if (data.event) addEvent(data.event);
+      await Promise.all([streamEvents(), loadReports(), loadEvidence()]);
+      return data;
+    } catch (reason) {
+      if (operationToken === state.operationToken && sessionId === state.sessionId) {
+        if (reason.data && reason.data.event) addEvent(reason.data.event);
+        state.error = reason.message;
+      }
+      return null;
+    } finally {
+      if (operationToken === state.operationToken && sessionId === state.sessionId) {
+        state.executingActionId = null;
+        notify();
+      }
+    }
+  }
+
+  async function confirm(actionId) {
+    if (!actionId || state.confirmingActionId || actionStatus(actionId).state === 'running') return;
+    var operationToken = state.operationToken;
+    var sessionId = state.sessionId;
+    state.confirmingActionId = actionId;
+    state.error = '';
+    notify();
+    try {
+      var data = await request('/api/agent/sessions/' + encodeURIComponent(sessionId) + '/actions/' + encodeURIComponent(actionId) + '/confirm', { method: 'POST' });
+      if (operationToken !== state.operationToken || sessionId !== state.sessionId) return null;
+      if (data.event) addEvent(data.event);
+      if (data && (data.status === 'running' || data.running === true || data.tool_start || data.run_id || data.profiler_task_id)) setActionRunning(actionId, data.run || data);
+      await Promise.all([streamEvents(), loadReports(), loadEvidence()]);
+      return data;
+    } catch (reason) {
+      if (operationToken === state.operationToken && sessionId === state.sessionId) {
+        if (reason.data && reason.data.event) addEvent(reason.data.event);
+        state.error = reason.message;
+      }
+      return null;
+    } finally {
+      if (operationToken === state.operationToken && sessionId === state.sessionId) {
+        state.confirmingActionId = null;
+        notify();
+      }
+    }
+  }
+
+  async function generate(regenerate) {
+    if (state.loading || !state.sessionId) return;
+    if (!state.evidenceItems.length) return error('至少需要一条正式 Evidence 才能生成诊断报告。');
+    var operationToken = state.operationToken;
+    var sessionId = state.sessionId;
+    state.activeTab = 'report';
+    state.mobileStage = 'results';
+    state.loading = true;
+    state.reportStatus = 'generating';
+    state.error = '';
+    notify();
+    try {
+      await request('/api/agent/sessions/' + encodeURIComponent(sessionId) + (regenerate ? '/report/regenerate' : '/report'), { method: 'POST', body: {} });
+      if (operationToken !== state.operationToken || sessionId !== state.sessionId) return;
+      await loadReports();
+    } catch (reason) {
+      if (operationToken === state.operationToken && sessionId === state.sessionId) {
+        state.error = reason.message || '报告生成失败，请稍后重试。';
+        state.reportStatus = 'failed';
+      }
+    } finally {
+      if (operationToken === state.operationToken && sessionId === state.sessionId) {
+        state.loading = false;
+        notify();
+      }
+    }
+  }
+
+  function knowledgeRunIds(item) {
+    var value = item && (item.evidence_run_ids !== undefined ? item.evidence_run_ids : item.evidence_run_ids_json);
+    if (typeof value === 'string') {
+      try { value = JSON.parse(value); } catch (_) { value = []; }
+    }
+    if (!Array.isArray(value)) value = item && (Array.isArray(item.run_ids) ? item.run_ids : item.run_id ? [item.run_id] : []);
+    return value.filter(function (runId) { return runId !== null && runId !== undefined && String(runId).trim(); }).map(String);
+  }
+
+  async function knowledge(path, flag) {
+    var reportId = state.activeReport && state.activeReport.report_id;
+    if (!reportId || state[flag]) return;
+    var operationToken = state.operationToken;
+    var sessionId = state.sessionId;
+    state[flag] = true;
+    notify();
+    try {
+      var data = await request('/api/agent/sessions/' + encodeURIComponent(sessionId) + path, { method: 'POST', body: { report_id: reportId } });
+      if (operationToken !== state.operationToken || sessionId !== state.sessionId) return;
+      var candidates = data.candidates;
+      if (candidates && Array.isArray(candidates.candidates)) {
+        candidates.candidates.forEach(function (candidate) {
+          state.knowledge.push(Object.assign({}, candidate, {
+            path: candidates.path || 'CANDIDATES.md',
+            candidate_ids: candidates.candidate_ids || [],
+            appended: candidates.appended,
+            evidence_run_ids: knowledgeRunIds(candidate)
+          }));
+        });
+      } else {
+        state.knowledge.push(data.case || data.candidate || data.memory_candidate || data);
+      }
+    } catch (reason) {
+      if (operationToken === state.operationToken && sessionId === state.sessionId) state.error = reason.message;
+    } finally {
+      if (operationToken === state.operationToken && sessionId === state.sessionId) {
+        state[flag] = false;
+        notify();
+      }
+    }
+  }
+
+  async function restore() {
+    var operationToken = state.operationToken;
+    var saved;
+    try { saved = localStorage.getItem('diagnosis_agent_session_id'); } catch (_) {}
+    var sessions = await loadSessions();
+    if (operationToken !== state.operationToken || state.sessionId || !sessions || !saved) return;
+    var session = sessions.find(function (item) { return sessionIdOf(item) === saved; });
+    if (!session || !sessionSelectable(session)) {
+      try { localStorage.removeItem('diagnosis_agent_session_id'); } catch (_) {}
+      if (session) {
+        state.sessionsError = '已保存的诊断会话范围已损坏或不完整，已回到新建诊断。';
+        notify();
+      }
+      return;
+    }
+    await switchSession(sessionIdOf(session));
+  }
+
+  function setContext(context) {
+    var source = context && (context.scope || context);
+    var meaningful = source && (SCOPE_TYPES.indexOf(source.scope_type) >= 0 || scopeFields(source.scope_type || 'service').some(function (field) { return Boolean(source[field] || source.identifier); }));
+    if (!meaningful) return;
+    var next = normalizeScope(context);
+    if (state.sessionId && state.stableScope && !sameDiagnosisContext(next, state.scope)) {
+      reset(context);
+      return;
+    }
+    if (!state.sessionId) {
+      state.scope = next;
+      state.runtimeTarget = next.runtime_target || {};
+    }
+    if (context && context.problem) state.problem = safeText(context.problem);
+  }
+
+  function eventSummary(event) {
+    var payload = event.payload || {};
+    return payload.summary || payload.message || payload.reason || payload.reason_text || event.summary || event.message || event.status || '已更新';
+  }
+
+  function sessionStatus(session) {
+    return safeText(session && (session.status || session.current_stage) || '状态未提供');
+  }
+
+  function sessionUpdatedAt(session) {
+    return safeText(session && (session.updated_at || session.created_at) || '时间未提供');
+  }
+
+  function renderSessions(container) {
+    var section = el('section', 'diagnosis-agent-sessions');
+    section.setAttribute('aria-label', '诊断会话');
+    var header = el('div', 'diagnosis-agent-sessions-head');
+    var toggle = button('诊断会话', function () {
+      state.sessionsExpanded = !state.sessionsExpanded;
+      notify();
+    }, 'diagnosis-agent-sessions-toggle');
+    toggle.setAttribute('aria-expanded', String(state.sessionsExpanded));
+    if (state.sessionsExpanded) toggle.setAttribute('aria-controls', 'diagnosis-agent-sessions-list');
+    header.appendChild(toggle);
+    var actions = el('div', 'diagnosis-agent-sessions-actions');
+    var refresh = button(state.sessionsLoading ? '正在刷新' : '刷新', loadSessions, 'diagnosis-agent-button diagnosis-agent-session-refresh');
+    refresh.disabled = state.sessionsLoading;
+    refresh.setAttribute('aria-busy', String(state.sessionsLoading));
+    actions.appendChild(refresh);
+    var create = button('新建诊断', function () { newDiagnosis(state.scope); }, 'diagnosis-agent-button diagnosis-agent-session-new');
+    create.disabled = Boolean(state.loading);
+    actions.appendChild(create);
+    header.appendChild(actions);
+    section.appendChild(header);
+    if (!state.sessionsExpanded) {
+      container.appendChild(section);
+      return;
+    }
+    var list = el('div', 'diagnosis-agent-sessions-list');
+    list.id = 'diagnosis-agent-sessions-list';
+    list.setAttribute('role', 'list');
+    list.setAttribute('aria-busy', String(state.sessionsLoading));
+    state.sessions.forEach(function (session) {
+      var sessionId = sessionIdOf(session);
+      var selectable = sessionSelectable(session);
+      var active = sessionId === state.sessionId;
+      var card = el('article', 'diagnosis-agent-session-card' + (active ? ' is-active' : '') + (!selectable ? ' is-unavailable' : ''));
+      card.setAttribute('role', 'listitem');
+      var sessionLabel = session.problem || session.question || '未命名诊断';
+      var main = button('', function () { switchSession(sessionId); }, 'diagnosis-agent-session-select');
+      main.disabled = !selectable || state.switchingSessionId === sessionId || state.deletingSessionId === sessionId;
+      main.setAttribute('aria-current', active ? 'true' : 'false');
+      main.setAttribute('aria-label', '切换诊断会话：' + sessionLabel);
+      main.setAttribute('aria-busy', String(state.switchingSessionId === sessionId));
+      main.appendChild(el('span', 'diagnosis-agent-session-problem', sessionLabel));
+      main.appendChild(el('span', 'diagnosis-agent-session-scope', selectable ? scopePath(sessionScope(session)) : '诊断范围不可用'));
+      card.appendChild(main);
+      var meta = el('div', 'diagnosis-agent-session-meta');
+      meta.appendChild(el('span', 'diagnosis-agent-status-pill' + (active ? ' diagnosis-agent-status-good' : ''), sessionStatus(session)));
+      meta.appendChild(el('time', '', sessionUpdatedAt(session)));
+      card.appendChild(meta);
+      var controls = el('div', 'diagnosis-agent-session-controls');
+      if (state.pendingDeleteSessionId === sessionId) {
+        var confirm = button('确认删除', function () { deleteSession(sessionId); }, 'diagnosis-agent-button diagnosis-agent-session-delete-confirm');
+        confirm.disabled = state.deletingSessionId === sessionId;
+        controls.appendChild(confirm);
+        controls.appendChild(button('取消', function () { requestDeleteSession(sessionId); }, 'diagnosis-agent-button diagnosis-agent-session-cancel'));
+      } else {
+        var remove = button('删除', function () { requestDeleteSession(sessionId); }, 'diagnosis-agent-button diagnosis-agent-session-delete');
+        remove.disabled = state.deletingSessionId === sessionId || state.switchingSessionId === sessionId;
+        remove.setAttribute('aria-busy', String(state.deletingSessionId === sessionId));
+        controls.appendChild(remove);
+      }
+      card.appendChild(controls);
+      list.appendChild(card);
+    });
+    if (!state.sessionsLoading && !state.sessions.length) list.appendChild(el('p', 'diagnosis-agent-empty', '暂无可恢复的诊断会话。新建诊断后会显示在这里。'));
+    section.appendChild(list);
+    if (state.sessionsError) {
+      var message = el('p', 'diagnosis-agent-sessions-error', state.sessionsError);
+      message.setAttribute('role', 'status');
+      message.setAttribute('aria-live', 'polite');
+      section.appendChild(message);
+    }
+    container.appendChild(section);
+  }
+
+  function eventActionId(event) {
+    return event.action_id || event.payload && event.payload.action_id || '';
+  }
+
+  function pendingConfirmation(actionId) {
+    var action = actionStatus(actionId);
+    if (action.state !== 'pending') return null;
+    var latest = null;
+    var latestSequence = -1;
+    var latestIndex = -1;
+    state.events.forEach(function (event, index) {
+      if (eventActionId(event) !== actionId) return;
+      if (event.type !== 'need_confirmation' && event.type !== 'need_action') return;
+      if (event.plan_revision && state.actionPlanRevision && event.plan_revision !== state.actionPlanRevision) return;
+      var sequence = Number(event.sequence_no || event.sequence || event.seq || 0);
+      if (sequence > latestSequence || (sequence === latestSequence && index > latestIndex)) {
+        latest = event;
+        latestSequence = sequence;
+        latestIndex = index;
+      }
+    });
+    return latest || { type: 'need_confirmation', action_id: actionId, payload: { reason: action.reason || '' } };
+  }
+
+  function planSteps() {
+    var plan = state.plan || {};
+    return plan.steps || plan.actions || [];
+  }
+
+  function isBlockedStep(step) {
+    return safeText(step && step.execution_state).trim().toLowerCase() === 'blocked';
+  }
+
+  function blockingReasonText(step, event) {
+    var payload = event && event.payload || {};
+    var code = safeText(
+      step && step.blocking_reason_code
+      || payload.reason_code
+      || event && event.reason_code
+    ).trim().toLowerCase();
+    var reasons = {
+      capability_unavailable: '所需诊断能力当前不可用',
+      risk_policy_conflict: '能力风险策略与固定诊断计划冲突'
+    };
+    return reasons[code] || safeText(payload.reason || event && event.reason || '需要先处理运行条件');
+  }
+
+  function hasValidProblem() {
+    return Boolean(safeText(state.problem).trim());
+  }
+
+  function hasActionEvent(types) {
+    return state.events.some(function (event) { return types.indexOf(event.type) >= 0; });
+  }
+
+  function taskStages() {
+    var steps = planSteps();
+    var hasPending = steps.some(function (step) { return actionStatus(step.action_id).state === 'pending'; });
+    var hasNeedAction = steps.some(function (step) {
+      if (isBlockedStep(step)) return true;
+      var pending = pendingConfirmation(step.action_id);
+      return pending && pending.type === 'need_action';
+    });
+    var confirmedStepsComplete = steps.filter(function (step) { return step.requires_confirmation; }).every(function (step) {
+      return actionStatus(step.action_id).state === 'terminal';
+    });
+    var completed = [
+      Boolean(state.analysis || steps.length || hasActionEvent(['analysis', 'role_result'])),
+      steps.length > 0,
+      !hasNeedAction && (state.evidenceItems.length > 0 || hasActionEvent(['tool_start', 'evidence', 'failed'])),
+      !hasNeedAction && !hasPending && confirmedStepsComplete,
+      state.evidenceItems.length > 0,
+      state.reportStatus === 'generated'
+    ];
+    var currentIndex = completed.indexOf(false);
+    if (currentIndex < 0) currentIndex = completed.length - 1;
+    var labels = ['问题分析', '诊断计划', '自动执行', '待确认', 'Evidence', '诊断报告'];
+    return labels.map(function (label, index) {
+      return {
+        key: ['analysis', 'plan', 'execution', 'confirmation', 'evidence', 'report'][index],
+        label: label,
+        complete: completed[index],
+        current: index === currentIndex,
+        status: index === currentIndex ? (completed[index] ? '已完成' : '进行中') : (completed[index] ? '已完成' : '待开始')
+      };
+    });
+  }
+
+  function isProfilerCpu(step) {
+    var value = [step && step.source_id, step && step.reference_id, step && step.name, step && step.display && step.display.name].filter(Boolean).join(' ').toLowerCase();
+    return value.indexOf('profiler_cpu') >= 0;
+  }
+
+  function profilerMetadata(step) {
+    var params = step && (step.params || step.tool_params || step.parameters) || {};
+    var runtime = state.runtimeTarget || state.scope.runtime_target || {};
+    var pod = runtime.pod_name || state.scope.pod_name || '';
+    var container = runtime.container_name || state.scope.container_name || '';
+    var action = actionStatus(step && step.action_id);
+    var runId = action.run_id || '{run_id}';
+    var podTemplate = pod || '{pod}';
+    var artifactTemplate = 'data/profiler/{run_id}/arthas-profiler-{pod}-{timestamp}.html';
+    return {
+      duration: safeText(params.duration || 30) + 's',
+      event: safeText(params.event || 'cpu'),
+      target: pod ? ('Pod ' + pod + (container ? ' / container ' + container : '')) : 'service scope',
+      risk: safeText(step && step.risk_level || 'medium'),
+      output: 'HTML CPU flame graph',
+      artifact: artifactTemplate.replace('{run_id}', runId).replace('{pod}', podTemplate),
+      running: action.state === 'running'
+    };
+  }
+
+  function cpuEvidenceLabel(item) {
+    var type = safeText(item && (item.evidence_type || item.type || item.source_id)).toLowerCase();
+    if (type.indexOf('jvm') >= 0) return 'JVM 概览';
+    if (type.indexOf('top_cpu_threads') >= 0 || type.indexOf('thread_top') >= 0 || type.indexOf('hot_thread') >= 0) return '热点线程';
+    if (type.indexOf('thread_stack') >= 0 || type.indexOf('stack') >= 0) return '线程堆栈';
+    if (type.indexOf('gc') >= 0) return 'GC 摘要';
+    if (type.indexOf('cpu_profile') >= 0 || type.indexOf('profiler_cpu') >= 0) return 'CPU 火焰图';
+    return '诊断 Evidence';
+  }
+
+  function evidenceStatusLabel(item) {
+    var status = safeText(item && item.status).toLowerCase();
+    return status === 'failed' || status === 'error' ? '采集失败' : (status || '已采集');
+  }
+
+  function resultSummary() {
+    var summary = {
+      label: '等待问题描述',
+      tone: 'waiting',
+      planCount: planSteps().length,
+      evidenceCount: state.evidenceItems.length,
+      reportCount: state.reports.length
+    };
+    if (hasValidProblem() && state.loading) {
+      summary.label = 'Agent 正在分析';
+      summary.tone = 'running';
+    } else if (state.reportStatus === 'generated') {
+      summary.label = '正式报告已生成';
+      summary.tone = 'success';
+    } else if (state.evidenceItems.length) {
+      summary.label = '初步结论，待生成报告';
+      summary.tone = 'pending';
+    } else if (planSteps().length) {
+      summary.label = '计划已生成，等待证据';
+      summary.tone = 'pending';
+    } else if (hasValidProblem()) {
+      summary.label = '等待开始诊断';
+      summary.tone = 'waiting';
+    }
+    return summary;
+  }
+
+  function stepTitle(step, index) {
+    return step.display && (step.display.name || step.display.title) || step.title || step.name || ('诊断步骤 ' + (index + 1));
+  }
+
+  function stepRisk(step) {
+    var risk = safeText(step.risk_level || step.risk || '').toLowerCase();
+    return ['low', 'medium', 'high'].indexOf(risk) >= 0 ? risk : 'unknown';
+  }
+
+  function stepSource(step) {
+    return [step.execution_source || step.source, step.source_id].filter(Boolean).join(' / ');
+  }
+
+  function stepEvidenceExpectation(step) {
+    var expected = step.evidence_expectation || step.evidence_expectations || [];
+    return Array.isArray(expected) ? expected.join('、') : safeText(expected);
+  }
+
+  function evidenceForStep(step) {
+    return state.evidenceItems.find(function (item) {
+      return (step.action_id && item.action_id === step.action_id) || (step.plan_step_id && item.plan_step_id === step.plan_step_id);
+    }) || null;
+  }
+
+  function renderProfilerCard(card, step) {
+    if (!isProfilerCpu(step)) return;
+    var metadata = profilerMetadata(step);
+    var panel = el('section', 'diagnosis-agent-profiler-card');
+    panel.setAttribute('aria-label', 'CPU 采样只读执行参数');
+    panel.appendChild(el('strong', '', 'CPU Profiler 采样参数（服务端已持久化）'));
+    var facts = el('dl', 'diagnosis-agent-profiler-facts');
+    [
+      ['时长', metadata.duration],
+      ['事件', metadata.event],
+      ['目标', metadata.target],
+      ['风险', metadata.risk],
+      ['预计产物', metadata.output],
+      ['产物路径', metadata.artifact]
+    ].forEach(function (row) {
+      facts.appendChild(el('dt', '', row[0]));
+      facts.appendChild(el('dd', '', row[1]));
+    });
+    panel.appendChild(facts);
+    panel.appendChild(el('p', 'diagnosis-agent-profiler-impact', '采样期间会增加目标 JVM 的 CPU 与 I/O 开销；参数由服务端计划固定，前端不可编辑。'));
+    card.appendChild(panel);
+  }
+
+  function appendSectionHeading(container, title, note) {
+    var heading = el('div', 'diagnosis-agent-section-heading');
+    heading.appendChild(el('h3', '', title));
+    if (note) heading.appendChild(el('span', '', note));
+    container.appendChild(heading);
+  }
+
+  function renderContextBanner(container) {
+    var banner = el('section', 'diagnosis-agent-context-banner');
+    var main = el('div', 'diagnosis-agent-context-main');
+    var runtime = state.runtimeTarget || state.scope.runtime_target || {};
+    var runtimeName = runtime.pod_name || runtime.workload_name || runtime.node_name || '';
+    var contextCopy = el('div', '');
+    contextCopy.appendChild(el('strong', '', (state.stableScope ? '已绑定 ' : '准备绑定 ') + scopeIdentity(state.scope) + ' 诊断上下文'));
+    contextCopy.appendChild(el('span', 'diagnosis-agent-context-path', scopePath(state.scope) + (runtimeName ? ' · 当前运行目标 ' + runtimeName : '')));
+    if (runtime.source === 'connection_pool') contextCopy.appendChild(el('span', 'diagnosis-agent-context-source', '由连接池当前连接提供运行目标'));
+    main.appendChild(contextCopy);
+    banner.appendChild(main);
+    var badges = el('div', 'diagnosis-agent-context-badges');
+    var runtimeStatus = safeText(runtime.status || (runtimeName ? 'resolved' : 'unresolved')).toLowerCase();
+    var runtimeResolved = runtimeStatus === 'resolved' || runtimeStatus === 'ready';
+    var runtimeLabel = runtimeResolved
+      ? (state.scope.scope_type === 'service' ? '运行目标已按服务解析' : '运行目标已解析')
+      : '运行目标未解析';
+    badges.appendChild(el('span', 'diagnosis-agent-status-pill ' + (runtimeResolved ? 'diagnosis-agent-status-good' : 'diagnosis-agent-status-warning'), runtimeLabel));
+    badges.appendChild(el('span', 'diagnosis-agent-status-pill', state.sessionId ? '会话已持久化' : '等待创建会话'));
+    banner.appendChild(badges);
+    container.appendChild(banner);
+  }
+
+  function renderScope(container) {
+    var details = el('details', 'diagnosis-agent-scope');
+    details.open = !state.stableScope;
+    var summary = el('summary', '', state.stableScope ? '查看诊断范围' : '设置诊断范围');
+    details.appendChild(summary);
+    var fields = el('div', 'diagnosis-agent-scope-fields');
+    var type = document.createElement('select');
+    type.disabled = state.stableScope;
+    type.setAttribute('aria-label', '诊断范围类型');
+    type.setAttribute('data-agent-focus', 'scope-type');
+    SCOPE_TYPES.forEach(function (value) {
+      var option = el('option', '', value);
+      option.value = value;
+      option.selected = state.scope.scope_type === value;
+      type.appendChild(option);
+    });
+    type.addEventListener('change', function () {
+      state.scope = normalizeScope({ scope_type: type.value, cluster_name: state.scope.cluster_name });
+      notify();
+    });
+    fields.appendChild(type);
+    scopeFields(state.scope.scope_type).forEach(function (field) {
+      var input = document.createElement('input');
+      input.value = state.scope[field] || '';
+      input.placeholder = SCOPE_LABELS[field] || field;
+      input.setAttribute('aria-label', SCOPE_LABELS[field] || field);
+      input.setAttribute('data-agent-focus', 'scope-' + field);
+      input.disabled = state.stableScope;
+      input.addEventListener('input', function () { state.scope[field] = input.value; });
+      fields.appendChild(input);
+    });
+    fields.appendChild(button('新建诊断', function () { newDiagnosis({}); }, 'diagnosis-agent-button'));
+    details.appendChild(fields);
+    container.appendChild(details);
+  }
+
+  function renderTaskProgress(container) {
+    var section = el('section', 'diagnosis-agent-task-progress');
+    section.setAttribute('aria-label', '诊断任务进度');
+    section.setAttribute('role', 'status');
+    section.setAttribute('aria-live', 'polite');
+    appendSectionHeading(section, '任务进度', '问题分析 → 诊断计划 → 自动执行 → 待确认 → Evidence → 诊断报告');
+    var list = el('ol', 'diagnosis-agent-task-stage-list');
+    taskStages().forEach(function (stage, index) {
+      var className = 'diagnosis-agent-task-stage';
+      if (stage.complete) className += ' is-complete';
+      if (stage.current) className += ' is-current';
+      var item = el('li', className);
+      item.appendChild(el('span', 'diagnosis-agent-task-stage-index', String(index + 1).padStart(2, '0')));
+      item.appendChild(el('strong', '', stage.label));
+      item.appendChild(el('span', 'diagnosis-agent-task-stage-status', stage.status));
+      list.appendChild(item);
+    });
+    section.appendChild(list);
+    container.appendChild(section);
+  }
+
+  function renderMobileNavigation(container) {
+    var navigation = el('nav', 'diagnosis-agent-mobile-nav');
+    navigation.setAttribute('aria-label', '诊断阶段导航');
+    [
+      ['process', '过程'],
+      ['plan', '计划'],
+      ['results', '结果'],
+      ['followup', '追问']
+    ].forEach(function (item) {
+      var stage = item[0];
+      var control = button(item[1], function () {
+        state.mobileStage = stage;
+        notify();
+      }, 'diagnosis-agent-mobile-stage-button');
+      control.setAttribute('aria-pressed', String(state.mobileStage === stage));
+      navigation.appendChild(control);
+    });
+    container.appendChild(navigation);
+  }
+
+  function renderComposer(container) {
+    var composer = el('section', 'diagnosis-agent-composer' + (state.composerExpanded ? '' : ' is-collapsed'));
+    composer.setAttribute('data-mobile-panel', 'process');
+    if (!state.composerExpanded) {
+      var summary = el('div', 'diagnosis-agent-problem-summary');
+      var summaryCopy = el('div', 'diagnosis-agent-problem-summary-copy');
+      summaryCopy.appendChild(el('strong', '', '当前问题摘要'));
+      summaryCopy.appendChild(el('p', 'diagnosis-agent-problem-summary-text', state.problem || '等待问题描述'));
+      summary.appendChild(summaryCopy);
+      summary.appendChild(button('编辑问题', function () {
+        state.composerExpanded = true;
+        state.mobileStage = 'process';
+        notify();
+      }, 'diagnosis-agent-button diagnosis-agent-problem-edit'));
+      composer.appendChild(summary);
+      container.appendChild(composer);
+      return;
+    }
+    var head = el('div', 'diagnosis-agent-composer-head');
+    var copy = el('div', '');
+    copy.appendChild(el('strong', '', state.sessionId ? '继续描述或补充问题' : '描述需要诊断的问题'));
+    copy.appendChild(el('span', '', 'Agent 会结合当前 Scope、专家、Skill、MCP 描述和平台工具生成受治理计划。'));
+    head.appendChild(copy);
+    head.appendChild(el('span', 'diagnosis-agent-status-pill diagnosis-agent-status-ai', 'Agent 生成计划 · 执行受 SafetyGate 管控'));
+    composer.appendChild(head);
+    var problem = document.createElement('textarea');
+    problem.value = state.problem;
+    problem.placeholder = '例如：payment-service CPU 持续超过 80%，接口 P99 同时升高，请定位最可能原因。';
+    problem.setAttribute('aria-label', '诊断问题描述');
+    problem.setAttribute('data-agent-focus', 'problem');
+    problem.addEventListener('input', function () { state.problem = problem.value; });
+    composer.appendChild(problem);
+    var actions = el('div', 'diagnosis-agent-composer-actions');
+    var suggestions = el('div', 'diagnosis-agent-suggestions');
+    PROBLEM_SAMPLES.forEach(function (sample, index) {
+      var labels = ['CPU 突增', 'GC 异常', '线程阻塞', '接口变慢'];
+      suggestions.appendChild(button(labels[index], function () {
+        problem.value = sample;
+        state.problem = sample;
+        problem.focus();
+      }, 'diagnosis-agent-chip'));
+    });
+    actions.appendChild(suggestions);
+    var startButton = button(state.loading ? '诊断处理中…' : state.sessionId ? '更新诊断计划' : '开始智能诊断', function () { start(problem.value); }, 'diagnosis-agent-primary');
+    startButton.disabled = state.loading;
+    actions.appendChild(startButton);
+    composer.appendChild(actions);
+    container.appendChild(composer);
+  }
+
+  function renderTimeline(container) {
+    var pane = el('section', 'diagnosis-agent-timeline');
+    pane.setAttribute('data-mobile-panel', 'process');
+    pane.setAttribute('role', 'status');
+    pane.setAttribute('aria-live', 'polite');
+    appendSectionHeading(pane, '诊断过程', state.events.length ? '实时事件 ' + state.events.length : '等待开始');
+    state.events.slice(-20).forEach(function (event) {
+      var type = EVENT_TYPES.indexOf(event.type) >= 0 ? event.type : 'analysis';
+      var card = el('article', 'diagnosis-agent-event diagnosis-agent-event-' + type);
+      var header = el('div', 'diagnosis-agent-event-head');
+      header.appendChild(el('strong', '', EVENT_LABELS[event.type] || event.type || '诊断事件'));
+      header.appendChild(el('span', '', event.sequence_no ? '#' + event.sequence_no : safeText(event.status || '')));
+      card.appendChild(header);
+      card.appendChild(el('p', '', eventSummary(event)));
+      var payload = event.payload || {};
+      if (event.type === 'analysis' && Array.isArray(payload.hypotheses) && payload.hypotheses.length) {
+        card.appendChild(el('p', 'diagnosis-agent-event-detail', '假设：' + payload.hypotheses.map(function (item) { return item.title || item.summary || item; }).join('；')));
+      }
+      if (event.type === 'role_result') card.appendChild(el('p', 'diagnosis-agent-event-detail', '诊断角色：' + (payload.role_name || payload.role_key || event.role_key || '已完成')));
+      if (event.type === 'evidence') card.appendChild(el('p', 'diagnosis-agent-event-detail', '运行锚点：' + (event.run_id || payload.run_id || '外部证据')));
+      if (event.type === 'need_action') {
+        var target = payload.navigation || payload.target;
+        if (target === 'advanced-diagnosis' && typeof window.navigateToDiagnosis === 'function') {
+          card.appendChild(button('前往高级诊断', function () { window.navigateToDiagnosis('quick'); }, 'diagnosis-agent-button'));
+        } else if (state.sessionId) {
+          card.appendChild(button('问题处理后重新规划', function () { start(state.problem); }, 'diagnosis-agent-button'));
+        }
+      }
+      pane.appendChild(card);
+    });
+    if (state.events.length === 0) pane.appendChild(el('p', 'diagnosis-agent-empty', 'Agent 尚未开始分析。创建会话后会显示问题理解、诊断角色输出、计划、执行和 Evidence 事件。'));
+    container.appendChild(pane);
+  }
+
+  function renderPlan(container) {
+    var pane = el('section', 'diagnosis-agent-plan');
+    pane.setAttribute('data-mobile-panel', 'plan');
+    var steps = planSteps();
+    appendSectionHeading(pane, '诊断计划', steps.length ? steps.length + ' 个受控步骤' : '等待生成');
+    var hypotheses = state.plan && state.plan.hypotheses || state.analysis && state.analysis.hypotheses || [];
+    if (hypotheses.length) pane.appendChild(el('p', 'diagnosis-agent-plan-hypotheses', '当前假设：' + hypotheses.map(function (item) { return item.title || item.summary || item; }).join('；')));
+    var grid = el('div', 'diagnosis-agent-plan-grid');
+    steps.forEach(function (step, index) {
+      var evidence = evidenceForStep(step);
+      var pending = pendingConfirmation(step.action_id);
+      var action = actionStatus(step.action_id);
+      var risk = stepRisk(step);
+      var needsAction = isBlockedStep(step) || Boolean(pending && pending.type === 'need_action');
+      var card = el('article', 'diagnosis-agent-step' + (needsAction ? ' diagnosis-agent-step-blocked' : evidence ? ' diagnosis-agent-step-complete' : action.state === 'running' ? ' diagnosis-agent-step-running' : pending ? ' diagnosis-agent-step-confirm' : action.state === 'terminal' && action.outcome === 'failed' ? ' diagnosis-agent-step-failed' : ''));
+      var header = el('div', 'diagnosis-agent-step-head');
+      header.appendChild(el('span', 'diagnosis-agent-step-index', 'STEP ' + String(index + 1).padStart(2, '0')));
+      header.appendChild(el('span', 'diagnosis-agent-risk diagnosis-agent-risk-' + risk, risk === 'high' ? '高风险' : risk === 'medium' ? '中风险' : risk === 'low' ? '低风险' : '风险未知'));
+      card.appendChild(header);
+      card.appendChild(el('strong', 'diagnosis-agent-step-title', stepTitle(step, index)));
+      card.appendChild(el('p', '', step.description || step.summary || step.display && step.display.description || '由诊断计划生成的受控能力调用。'));
+      renderProfilerCard(card, step);
+      var meta = el('div', 'diagnosis-agent-step-meta');
+      meta.appendChild(el('span', '', '来源 ' + (stepSource(step) || '平台能力')));
+      meta.appendChild(el('span', '', '证据预期 ' + (stepEvidenceExpectation(step) || '运行事实')));
+      meta.appendChild(el('span', '', '超时 ' + safeText(step.timeout_seconds || 60) + ' 秒'));
+      meta.appendChild(el('span', '', '人工确认 ' + (step.requires_confirmation ? '需要' : '不需要')));
+      card.appendChild(meta);
+      if (needsAction) {
+        card.appendChild(el('span', 'diagnosis-agent-step-state diagnosis-agent-step-state-blocked', '需要处理 · ' + blockingReasonText(step, pending)));
+      } else if (evidence) {
+        card.appendChild(el('span', 'diagnosis-agent-step-state diagnosis-agent-step-state-complete', '已生成证据 ' + evidence.evidence_id));
+        card.appendChild(button('查看证据', function () { selectEvidence(evidence.evidence_id); }, 'diagnosis-agent-button'));
+      } else if (action.state === 'running') {
+        card.appendChild(el('span', 'diagnosis-agent-step-state diagnosis-agent-step-state-running', isProfilerCpu(step) ? '采样运行中' : '执行运行中'));
+        var runningButton = button(isProfilerCpu(step) ? '采样运行中' : '执行运行中', function () {}, 'diagnosis-agent-button');
+        runningButton.disabled = true;
+        card.appendChild(runningButton);
+      } else if (action.state === 'terminal') {
+        if (action.outcome === 'failed') {
+          card.appendChild(el('span', 'diagnosis-agent-step-state diagnosis-agent-step-state-failed', isProfilerCpu(step) ? 'CPU 采样失败，可重试' : '执行失败，可重试'));
+          card.appendChild(button(isProfilerCpu(step) ? '重试 CPU 采样' : '重试执行', function () { execute(step.action_id); }, 'diagnosis-agent-button'));
+        } else {
+          card.appendChild(el('span', 'diagnosis-agent-step-state diagnosis-agent-step-state-complete', '执行完成，等待 Evidence 归档'));
+        }
+      } else if (pending) {
+        card.appendChild(el('span', 'diagnosis-agent-step-state diagnosis-agent-step-state-confirm', '等待人工确认'));
+        var confirmLabel = state.confirmingActionId === step.action_id ? '确认处理中…' : (isProfilerCpu(step) ? '确认并开始 30 秒 CPU 采样' : '确认并执行');
+        var confirmButton = button(confirmLabel, function () { confirm(step.action_id); }, 'diagnosis-agent-primary');
+        confirmButton.disabled = state.confirmingActionId === step.action_id;
+        card.appendChild(confirmButton);
+      } else if (step.action_id) {
+        var executeButton = button(risk === 'unknown' ? '风险未知，禁止执行' : state.executingActionId === step.action_id ? '预检与执行中…' : step.requires_confirmation ? '查看风险并准备执行' : '执行低风险步骤', function () { execute(step.action_id); }, step.requires_confirmation ? 'diagnosis-agent-button' : 'diagnosis-agent-primary');
+        executeButton.disabled = risk === 'unknown' || state.executingActionId === step.action_id;
+        card.appendChild(executeButton);
+      }
+      grid.appendChild(card);
+    });
+    if (!steps.length) {
+      grid.appendChild(el('p', 'diagnosis-agent-empty', state.sessionId ? '当前专家没有匹配到可执行能力，或运行目标尚未解析。请检查工具分发、能力适配和 Scope 状态。' : '描述问题后，Agent 会基于专家假设和 Capability Registry 生成计划。'));
+      if (state.sessionId && typeof window.navigateToDiagnosis === 'function') {
+        grid.appendChild(button('转到高级人工诊断', function () { window.navigateToDiagnosis('quick'); }, 'diagnosis-agent-button'));
+      }
+    }
+    pane.appendChild(grid);
+    container.appendChild(pane);
+  }
+
+  function renderDecision(container) {
+    var decision = el('section', 'diagnosis-agent-decision');
+    var steps = planSteps();
+    var nextStep = steps.find(function (step) { return !evidenceForStep(step); });
+    var copy = el('div', 'diagnosis-agent-decision-copy');
+    copy.appendChild(el('span', 'diagnosis-agent-decision-kicker', '推荐下一步'));
+    if (!nextStep) {
+      copy.appendChild(el('strong', '', steps.length ? '诊断步骤已完成，可生成或更新报告' : state.sessionId ? '当前没有可执行计划' : '等待 Agent 生成诊断计划'));
+      copy.appendChild(el('p', '', steps.length ? '正式报告只引用当前会话的 Evidence，不把模型文本当作执行事实。' : state.sessionId ? '检查运行目标和能力适配，或转到高级人工诊断继续处理。' : '先描述问题并确认稳定诊断范围。'));
+    } else {
+      var pending = pendingConfirmation(nextStep.action_id);
+      var nextAction = actionStatus(nextStep.action_id);
+      copy.appendChild(el('strong', '', nextAction.state === 'running' ? (isProfilerCpu(nextStep) ? 'CPU 采样运行中' : '执行运行中') : pending ? '确认执行：' + stepTitle(nextStep, steps.indexOf(nextStep)) : stepTitle(nextStep, steps.indexOf(nextStep))));
+      copy.appendChild(el('p', '', nextAction.state === 'terminal' ? (nextAction.outcome === 'failed' ? '执行失败，请通过明确的重试操作重新发起。' : '执行已完成，等待 Evidence 归档。') : pending ? eventSummary(pending) : '该步骤将先经过 Capability Registry、SafetyGate 和 Task Center，完成后生成可追溯 Evidence。'));
+      var facts = el('div', 'diagnosis-agent-decision-facts');
+      facts.appendChild(el('span', '', '风险 ' + (stepRisk(nextStep) === 'unknown' ? '未知（禁止执行）' : stepRisk(nextStep))));
+      facts.appendChild(el('span', '', '超时 ' + safeText(nextStep.timeout_seconds || 60) + ' 秒'));
+      facts.appendChild(el('span', '', '目标 ' + safeText(nextStep.target || scopeIdentity(state.scope))));
+      facts.appendChild(el('span', '', '产出 ' + (stepEvidenceExpectation(nextStep) || 'Evidence')));
+      copy.appendChild(facts);
+    }
+    decision.appendChild(copy);
+    var actions = el('div', 'diagnosis-agent-decision-actions');
+    if (nextStep && nextStep.action_id) {
+      var confirmation = pendingConfirmation(nextStep.action_id);
+      var nextActionStatus = actionStatus(nextStep.action_id);
+      if (nextActionStatus.state === 'running') {
+        var running = button(isProfilerCpu(nextStep) ? '采样运行中' : '执行运行中', function () {}, 'diagnosis-agent-primary');
+        running.disabled = true;
+        actions.appendChild(running);
+      } else if (nextActionStatus.state === 'terminal' && nextActionStatus.outcome === 'failed') {
+        actions.appendChild(button(isProfilerCpu(nextStep) ? '重试 CPU 采样' : '重试执行', function () { execute(nextStep.action_id); }, 'diagnosis-agent-primary'));
+      } else if (nextActionStatus.state !== 'terminal') {
+        var actionButton = confirmation
+          ? button(state.confirmingActionId === nextStep.action_id ? '确认处理中…' : (isProfilerCpu(nextStep) ? '确认并开始 30 秒 CPU 采样' : '确认并执行'), function () { confirm(nextStep.action_id); }, 'diagnosis-agent-primary')
+          : button(state.executingActionId === nextStep.action_id ? '处理中…' : nextStep.requires_confirmation ? '查看风险并准备执行' : '执行推荐步骤', function () { execute(nextStep.action_id); }, 'diagnosis-agent-primary');
+        actionButton.disabled = stepRisk(nextStep) === 'unknown' || state.confirmingActionId === nextStep.action_id || state.executingActionId === nextStep.action_id;
+        actions.appendChild(actionButton);
+      }
+    } else if (steps.length && state.sessionId) {
+      var reportButton = button(state.reportStatus === 'generated' ? '重新生成报告' : '生成诊断报告', function () { generate(state.reportStatus === 'generated'); }, 'diagnosis-agent-primary');
+      reportButton.disabled = state.evidenceItems.length === 0;
+      actions.appendChild(reportButton);
+    }
+    decision.appendChild(actions);
+    container.appendChild(decision);
+  }
+
+  function renderFollowup(container) {
+    var followup = el('section', 'diagnosis-agent-followup');
+    followup.setAttribute('data-mobile-panel', 'followup');
+    var copy = el('div', '');
+    copy.appendChild(el('strong', '', '继续追问 Agent'));
+    copy.appendChild(el('span', '', state.sessionId ? '保留当前 Scope、计划和 Evidence 上下文。' : '创建诊断会话后可持续追问。'));
+    followup.appendChild(copy);
+    var form = el('div', 'diagnosis-agent-followup-form');
+    var input = document.createElement('input');
+    input.value = state.followupDraft;
+    input.placeholder = '例如：为什么暂时排除 GC？';
+    input.setAttribute('aria-label', '继续追问 Agent');
+    input.setAttribute('data-agent-focus', 'followup');
+    input.disabled = !state.sessionId || state.loading;
+    input.addEventListener('input', function () { state.followupDraft = input.value; });
+    var send = function () {
+      var question = input.value.trim();
+      if (!question) return;
+      state.followupDraft = '';
+      start(question);
+    };
+    input.addEventListener('keydown', function (event) { if (event.key === 'Enter') { event.preventDefault(); send(); } });
+    form.appendChild(input);
+    var sendButton = button('发送追问', send, 'diagnosis-agent-button');
+    sendButton.disabled = input.disabled;
+    form.appendChild(sendButton);
+    followup.appendChild(form);
+    container.appendChild(followup);
+  }
+
+  function evidenceTarget(item) {
+    var target = item.target_snapshot || {};
+    return target.pod_name || target.service_name || target.workload_name || target.node_name || item.source_ref || '未提供';
+  }
+
+  function evidenceTime(item) {
+    var range = item.time_range || {};
+    return range.start && range.end ? range.start + ' → ' + range.end : item.collected_at || '未提供';
+  }
+
+  function formatBytes(value) {
+    var bytes = Number(value);
+    if (!isFinite(bytes) || bytes < 0) return '未提供';
+    if (bytes < 1024) return bytes + ' B';
+    var units = ['KB', 'MB', 'GB'];
+    var size = bytes;
+    for (var index = 0; index < units.length; index += 1) {
+      size = size / 1024;
+      if (size < 1024 || index === units.length - 1) return size.toFixed(size >= 10 ? 1 : 2).replace(/\.0+$/, '') + ' ' + units[index];
+    }
+    return bytes + ' B';
+  }
+
+  function outputSummary(value) {
+    var output = safeText(value).trim();
+    if (!output) return '无输出';
+    return output.length > 1200 ? output.slice(0, 1200) + '…' : output;
+  }
+
+  function artifactDownloadUrl(runId, artifact) {
+    var url = safeText(artifact && artifact.download_url).trim();
+    var artifactId = artifact && (artifact.id || artifact.artifact_id);
+    var fallback = runId && artifactId ? '/api/tasks/runs/' + encodeURIComponent(runId) + '/artifacts/' + encodeURIComponent(artifactId) + '/download' : '';
+    if (!url) return fallback;
+    try {
+      var origin = window.location && window.location.origin || 'http://localhost';
+      var parsed = new URL(url, origin);
+      return parsed.origin === origin && parsed.pathname === fallback ? url : fallback;
+    } catch (_) {
+      return fallback;
+    }
+  }
+
+  function renderRunInspector(container, evidence) {
+    var runId = safeText(evidence.run_id).trim();
+    if (!runId) return;
+    var section = el('section', 'diagnosis-agent-run-inspector');
+    section.setAttribute('role', 'status');
+    section.setAttribute('aria-live', 'polite');
+    section.setAttribute('aria-busy', String(state.loadingRunId === runId));
+    appendSectionHeading(section, 'Task Center 运行详情', '运行 ID ' + runId);
+    if (state.loadingRunId === runId) section.appendChild(el('p', 'diagnosis-agent-run-loading', '正在加载运行详情和产物…'));
+    if (state.runDetailsError) section.appendChild(el('p', 'diagnosis-agent-run-warning', '运行详情不可用：' + state.runDetailsError));
+    if (state.runArtifactsError) section.appendChild(el('p', 'diagnosis-agent-run-warning', '产物清单不可用：' + state.runArtifactsError));
+    if (state.runDetails) {
+      var details = state.runDetails;
+      var meta = el('div', 'diagnosis-agent-run-meta');
+      [
+        ['运行状态', details.status || 'unknown'],
+        ['开始时间', details.started_at || '未提供'],
+        ['结束时间', details.finished_at || '未提供'],
+        ['退出码', details.exit_code === undefined || details.exit_code === null ? '未提供' : details.exit_code]
+      ].forEach(function (row) {
+        var item = el('div', '');
+        item.appendChild(el('span', '', row[0]));
+        item.appendChild(el('strong', '', row[1]));
+        meta.appendChild(item);
+      });
+      section.appendChild(meta);
+      if (details.error || details.error_message) section.appendChild(el('p', 'diagnosis-agent-run-error', details.error || details.error_message));
+      [['STDOUT', details.stdout], ['STDERR', details.stderr]].forEach(function (entry) {
+        if (!safeText(entry[1]).trim()) return;
+        var log = el('details', 'diagnosis-agent-run-log');
+        log.appendChild(el('summary', '', entry[0] + ' 摘要'));
+        log.appendChild(el('pre', '', outputSummary(entry[1])));
+        section.appendChild(log);
+      });
+    }
+    var artifactSection = el('div', 'diagnosis-agent-run-artifacts');
+    artifactSection.appendChild(el('strong', '', '运行产物'));
+    if (state.runArtifacts.length) {
+      var artifactList = el('div', 'diagnosis-agent-run-artifact-list');
+      state.runArtifacts.forEach(function (artifact) {
+        var row = el('div', 'diagnosis-agent-run-artifact');
+        var info = el('div', '');
+        var artifactName = artifact.name || artifact.filename || artifact.id || artifact.artifact_id || '未命名产物';
+        info.appendChild(el('strong', '', artifactName));
+        info.appendChild(el('span', '', formatBytes(artifact.size_bytes === undefined ? artifact.size : artifact.size_bytes) + ' · ' + (artifact.type || artifact.content_type || artifact.mime_type || '未知类型')));
+        row.appendChild(info);
+        var downloadUrl = artifactDownloadUrl(runId, artifact);
+        if (downloadUrl) {
+          var download = el('a', 'diagnosis-agent-button diagnosis-agent-run-download', '下载');
+          download.href = downloadUrl;
+          download.setAttribute('download', '');
+          download.setAttribute('aria-label', '下载产物 ' + artifactName);
+          row.appendChild(download);
+        }
+        artifactList.appendChild(row);
+      });
+      artifactSection.appendChild(artifactList);
+    } else if (state.loadingRunId !== runId && !state.runArtifactsError) {
+      artifactSection.appendChild(el('p', 'diagnosis-agent-empty', '该运行没有可下载产物。'));
+    }
+    section.appendChild(artifactSection);
+    container.appendChild(section);
+  }
+
+  function renderCorrelationEvidenceRefs(container, evidenceIds) {
+    var ids = Array.isArray(evidenceIds) ? evidenceIds.filter(function (item) {
+      var evidenceId = safeText(item).trim();
+      return evidenceId && state.evidenceItems.some(function (evidence) { return String(evidence.evidence_id) === evidenceId; });
+    }).map(String) : [];
+    if (!ids.length) return false;
+    var refs = el('div', 'diagnosis-agent-correlation-refs');
+    ids.forEach(function (evidenceId) {
+      var ref = button(evidenceId, function () { selectEvidence(evidenceId); }, 'diagnosis-agent-evidence-ref');
+      ref.setAttribute('aria-label', '跳转到证据 ' + evidenceId);
+      refs.appendChild(ref);
+    });
+    container.appendChild(refs);
+    return true;
+  }
+
+  function renderCorrelationStatement(container, item, type) {
+    var card = el('article', 'diagnosis-agent-correlation-statement diagnosis-agent-correlation-' + type);
+    var label = type === 'fact' ? '事实' : '推断 · 非事实';
+    card.appendChild(el('span', 'diagnosis-agent-correlation-label', label));
+    var evidenceIds = Array.isArray(item && item.evidence_ids) ? item.evidence_ids.filter(function (evidenceId) { return safeText(evidenceId).trim(); }).map(String) : [];
+    var factIsSafe = item
+      && item.kind === 'fact'
+      && evidenceIds.length
+      && evidenceIds.every(function (evidenceId) {
+        return state.evidenceItems.some(function (evidence) { return String(evidence.evidence_id) === evidenceId; });
+      });
+    if (type === 'fact' && !factIsSafe) {
+      card.appendChild(el('p', 'diagnosis-agent-correlation-warning', '该项缺少 Evidence 引用，不能作为事实展示。'));
+      container.appendChild(card);
+      return;
+    }
+    card.appendChild(el('p', '', item && (item.text || item.message || item.summary) || '未提供说明'));
+    if (!renderCorrelationEvidenceRefs(card, item && item.evidence_ids)) {
+      card.appendChild(el('p', 'diagnosis-agent-correlation-warning', '未提供可跳转的 Evidence 引用。'));
+    }
+    container.appendChild(card);
+  }
+
+  function unresolvedSummary(item) {
+    if (typeof item === 'string') return item;
+    var source = item && typeof item === 'object' ? item : {};
+    var parts = [];
+    if (source.code) parts.push('代码 ' + source.code);
+    if (source.message || source.summary || source.text) parts.push(source.message || source.summary || source.text);
+    return parts.join(' · ') || '未提供安全结构化摘要。';
+  }
+
+  function renderCorrelation(container) {
+    var section = el('section', 'diagnosis-agent-correlation');
+    section.setAttribute('aria-label', 'Evidence 关联分析');
+    appendSectionHeading(section, 'Evidence 关联分析', '事实与推断分层展示');
+    var controls = el('div', 'diagnosis-agent-correlation-controls');
+    var action = button(state.correlationLoading ? '关联分析中…' : '关联当前 Evidence', correlate, 'diagnosis-agent-button');
+    action.disabled = !state.evidenceItems.length || state.correlationLoading || !state.sessionId;
+    action.setAttribute('data-agent-focus', 'correlate');
+    controls.appendChild(action);
+    controls.appendChild(el('span', 'diagnosis-agent-correlation-count', '已选择 ' + state.evidenceItems.length + ' 条正式 Evidence'));
+    section.appendChild(controls);
+    if (state.correlationLoading) {
+      var loading = el('p', 'diagnosis-agent-correlation-loading', '正在关联当前正式 Evidence，不会影响证据、日志或产物查看。');
+      loading.setAttribute('role', 'status');
+      loading.setAttribute('aria-live', 'polite');
+      section.appendChild(loading);
+    }
+    if (state.correlationError) {
+      var failure = el('p', 'diagnosis-agent-correlation-error', state.correlationError);
+      failure.setAttribute('role', 'alert');
+      section.appendChild(failure);
+    }
+    var correlation = state.correlation;
+    if (!correlation) {
+      if (!state.correlationLoading && !state.correlationError) section.appendChild(el('p', 'diagnosis-agent-empty', state.evidenceItems.length ? '关联当前 Evidence 后，将展示可追溯事实、推断和待补证据项。' : '当前计划没有正式 Evidence，不能执行关联分析。'));
+      container.appendChild(section);
+      return;
+    }
+    var facts = Array.isArray(correlation.facts) ? correlation.facts : [];
+    var inferences = Array.isArray(correlation.inferences) ? correlation.inferences : [];
+    var unresolved = Array.isArray(correlation.unresolved_items) ? correlation.unresolved_items : [];
+    appendSectionHeading(section, 'Facts', facts.length + ' 项 · 必须可追溯');
+    facts.forEach(function (item) { renderCorrelationStatement(section, item, 'fact'); });
+    if (!facts.length) section.appendChild(el('p', 'diagnosis-agent-empty', '本次关联尚未形成可展示的事实。'));
+    appendSectionHeading(section, 'Inferences', inferences.length + ' 项 · 推断，非事实');
+    inferences.forEach(function (item) { renderCorrelationStatement(section, item, 'inference'); });
+    if (!inferences.length) section.appendChild(el('p', 'diagnosis-agent-empty', '没有可展示的推断。'));
+    appendSectionHeading(section, 'Unresolved items', unresolved.length + ' 项');
+    unresolved.forEach(function (item) {
+      var unresolvedItem = el('article', 'diagnosis-agent-correlation-unresolved');
+      unresolvedItem.appendChild(el('p', '', unresolvedSummary(item)));
+      renderCorrelationEvidenceRefs(unresolvedItem, item && item.evidence_ids);
+      section.appendChild(unresolvedItem);
+    });
+    if (!unresolved.length) section.appendChild(el('p', 'diagnosis-agent-empty', '没有未解决的 Evidence 关联项。'));
+    var hypotheses = el('div', 'diagnosis-agent-correlation-hypotheses');
+    hypotheses.appendChild(el('span', '', '支持的假设：' + (Array.isArray(correlation.supported_hypotheses) && correlation.supported_hypotheses.length ? correlation.supported_hypotheses.join('、') : '无')));
+    hypotheses.appendChild(el('span', '', '反证的假设：' + (Array.isArray(correlation.contradicted_hypotheses) && correlation.contradicted_hypotheses.length ? correlation.contradicted_hypotheses.join('、') : '无')));
+    section.appendChild(hypotheses);
+    container.appendChild(section);
+  }
+
+  function renderEvidence(container) {
+    var inspector = el('section', 'diagnosis-agent-evidence-inspector');
+    var active = activeEvidence();
+    appendSectionHeading(inspector, active ? active.evidence_id + ' · ' + cpuEvidenceLabel(active) : '诊断证据', '来自实际运行，不是 AI 推测');
+    if (active) {
+      inspector.appendChild(el('p', 'diagnosis-agent-evidence-summary', active.summary || active.content || '无摘要'));
+      var meta = el('div', 'diagnosis-agent-evidence-meta');
+      [
+        ['采集状态', evidenceStatusLabel(active)],
+        ['来源运行', active.run_id || '外部来源'],
+        ['计划步骤', active.plan_step_id || '前置检查'],
+        ['目标对象', evidenceTarget(active)],
+        ['采集来源', [active.source, active.source_ref].filter(Boolean).join(' / ')],
+        ['时间范围', evidenceTime(active)],
+        ['产物', active.artifact_id || active.external_ref || active.source_ref || '无独立产物'],
+        ['完整性锚点', active.provenance_hash || '由服务端校验']
+      ].forEach(function (row) {
+        var item = el('div', '');
+        item.appendChild(el('span', '', row[0]));
+        item.appendChild(el('strong', '', row[1] || '未提供'));
+        meta.appendChild(item);
+      });
+      inspector.appendChild(meta);
+      var facts = el('details', 'diagnosis-agent-raw-facts');
+      facts.appendChild(el('summary', '', '查看结构化事实'));
+      facts.appendChild(el('pre', '', JSON.stringify(active.attributes || {}, null, 2)));
+      inspector.appendChild(facts);
+      renderRunInspector(inspector, active);
+    } else {
+      inspector.appendChild(el('p', 'diagnosis-agent-empty', '执行计划后，Task Center 运行、指标快照、日志、Arthas 输出和产物会归一为 Evidence。'));
+    }
+    container.appendChild(inspector);
+
+    renderCorrelation(container);
+
+    var list = el('div', 'diagnosis-agent-evidence-list');
+    state.evidenceItems.forEach(function (item) {
+      var card = button('', function () { selectEvidence(item.evidence_id); }, 'diagnosis-agent-evidence-card' + (item.evidence_id === state.activeEvidenceId ? ' is-active' : ''));
+      card.removeAttribute('aria-label');
+      var head = el('div', 'diagnosis-agent-evidence-card-head');
+      head.appendChild(el('strong', '', item.evidence_id + ' · ' + cpuEvidenceLabel(item)));
+      head.appendChild(el('span', '', evidenceStatusLabel(item)));
+      card.appendChild(head);
+      card.appendChild(el('p', '', item.summary || item.content || '无摘要'));
+      card.appendChild(el('small', '', '运行 ' + (item.run_id || '外部来源') + ' · 步骤 ' + (item.plan_step_id || '前置检查') + ' · 时间 ' + evidenceTime(item) + ' · 产物 ' + (item.artifact_id || item.external_ref || '无')));
+      card.setAttribute('aria-label', '查看证据 ' + item.evidence_id);
+      card.setAttribute('aria-pressed', String(item.evidence_id === state.activeEvidenceId));
+      card.setAttribute('aria-current', item.evidence_id === state.activeEvidenceId ? 'true' : 'false');
+      list.appendChild(card);
+    });
+    if (!state.evidenceItems.length) list.appendChild(el('p', 'diagnosis-agent-empty', '当前计划尚未生成正式 Evidence。模型分析只能作为 inference，不能替代运行事实。'));
+    container.appendChild(list);
+  }
+
+  function renderOverview(container) {
+    var overview = el('section', 'diagnosis-agent-overview');
+    var metrics = el('div', 'diagnosis-agent-metric-grid');
+    [
+      ['诊断步骤', planSteps().length],
+      ['正式 Evidence', state.evidenceItems.length],
+      ['报告版本', state.reports.length],
+      ['知识候选', state.knowledge.length]
+    ].forEach(function (item) {
+      var card = el('div', 'diagnosis-agent-metric');
+      card.appendChild(el('span', '', item[0]));
+      card.appendChild(el('strong', '', item[1]));
+      metrics.appendChild(card);
+    });
+    overview.appendChild(metrics);
+    var hypotheses = state.plan && state.plan.hypotheses || state.analysis && state.analysis.hypotheses || [];
+    appendSectionHeading(overview, '当前诊断假设', hypotheses.length ? hypotheses.length + ' 项' : '等待分析');
+    hypotheses.forEach(function (item) {
+      overview.appendChild(el('p', 'diagnosis-agent-overview-hypothesis', (item.title || item.summary || safeText(item)) + (item.confidence !== undefined ? ' · 置信度 ' + item.confidence : '')));
+    });
+    if (!hypotheses.length) overview.appendChild(el('p', 'diagnosis-agent-empty', '开始诊断后显示问题理解和专家假设。'));
+    container.appendChild(overview);
+  }
+
+  function renderKnowledge(container) {
+    var section = el('section', 'diagnosis-agent-knowledge');
+    appendSectionHeading(section, '知识候选', '必须人工审核后进入服务记忆');
+    state.knowledge.forEach(function (item) {
+      var card = el('article', 'diagnosis-agent-knowledge-card');
+      card.appendChild(el('strong', '', item.candidate_id || item.id || item.candidate_ids && item.candidate_ids.join(',') || '候选知识'));
+      card.appendChild(el('p', '', item.summary || item.content || '等待审核'));
+      card.appendChild(el('small', '', '状态 ' + safeText(item.status || 'pending_review') + ' · run ' + knowledgeRunIds(item).join(',') + ' · ' + safeText(item.path || 'CANDIDATES.md')));
+      section.appendChild(card);
+    });
+    if (!state.knowledge.length) section.appendChild(el('p', 'diagnosis-agent-empty', '报告生成后可创建案例或追加到 CANDIDATES.md，不会自动写入 MEMORY.md。'));
+    container.appendChild(section);
+  }
+
+  function renderResultSummary(container) {
+    var summary = resultSummary();
+    var section = el('section', 'diagnosis-agent-result-summary is-' + summary.tone);
+    var copy = el('div', 'diagnosis-agent-result-summary-copy');
+    copy.appendChild(el('span', 'diagnosis-agent-result-summary-kicker', '当前状态'));
+    copy.appendChild(el('strong', '', summary.label));
+    copy.appendChild(el('p', '', summary.evidenceCount
+      ? '当前结论仅基于已采集的正式 Evidence；模型假设仍作为推断展示。'
+      : '尚无正式 Evidence，当前仅展示问题、计划和执行状态。'));
+    section.appendChild(copy);
+    var counts = el('div', 'diagnosis-agent-result-summary-counts');
+    [
+      ['Plan', summary.planCount],
+      ['Evidence', summary.evidenceCount],
+      ['Report', summary.reportCount]
+    ].forEach(function (item) {
+      var count = el('span', 'diagnosis-agent-result-summary-count');
+      count.appendChild(el('strong', '', item[1]));
+      count.appendChild(el('span', '', item[0]));
+      counts.appendChild(count);
+    });
+    section.appendChild(counts);
+    container.appendChild(section);
+  }
+
+  function activateResultTab(name) {
+    state.activeTab = name;
+    state.mobileStage = 'results';
+    notify();
+  }
+
+  function handleResultTabKeydown(event, name, names) {
+    var index = names.indexOf(name);
+    var nextIndex = -1;
+    if (event.key === 'ArrowRight' || event.key === 'ArrowDown') nextIndex = (index + 1) % names.length;
+    if (event.key === 'ArrowLeft' || event.key === 'ArrowUp') nextIndex = (index - 1 + names.length) % names.length;
+    if (event.key === 'Home') nextIndex = 0;
+    if (event.key === 'End') nextIndex = names.length - 1;
+    if (nextIndex < 0) return;
+    event.preventDefault();
+    event.currentTarget.setAttribute('data-agent-focus', 'result-tab-' + names[nextIndex]);
+    activateResultTab(names[nextIndex]);
+  }
+
+  function renderResultPanelContent(body, name) {
+    if (name === 'plan') {
+      renderOverview(body);
+    } else if (name === 'evidence') {
+      renderEvidence(body);
+    } else if (name === 'knowledge') {
+      renderKnowledge(body);
+    } else if (typeof window.renderAgentReport === 'function') {
+      window.renderAgentReport(body, state.reportStatus === 'generating' || state.reportStatus === 'failed' ? { status: state.reportStatus, error: state.error } : (state.activeReport || { status: state.reportStatus }), state.reports, {
+        onGenerate: function () { generate(false); },
+        onRegenerate: function () { generate(true); },
+        onSelect: selectReport,
+        onEvidenceSelect: selectEvidence,
+        onPromoteCase: function () { knowledge('/promote-case', 'promoting'); },
+        onMemoryCandidate: function () { knowledge('/memory-candidates', 'creatingMemory'); },
+        scope: state.scope,
+        promoting: state.promoting,
+        creatingMemory: state.creatingMemory,
+        loadingVersion: state.loadingVersion,
+        canGenerate: state.evidenceItems.length > 0
+      });
+    } else {
+      body.appendChild(el('p', 'diagnosis-agent-empty', '报告组件尚未加载。'));
+    }
+  }
+
+  function renderResults(container) {
+    var aside = el('aside', 'diagnosis-agent-results');
+    aside.setAttribute('data-mobile-panel', 'results');
+    var summary = resultSummary();
+    var header = el('div', 'diagnosis-agent-results-head');
+    header.appendChild(el('h3', '', '诊断结果'));
+    header.appendChild(el('span', 'diagnosis-agent-status-pill diagnosis-agent-result-status is-' + summary.tone, summary.label));
+    aside.appendChild(header);
+    renderResultSummary(aside);
+    renderDecision(aside);
+    var tabs = el('div', 'diagnosis-agent-tabs');
+    tabs.setAttribute('role', 'tablist');
+    tabs.setAttribute('aria-label', '诊断结果内容');
+    var tabNames = ['plan', 'evidence', 'report', 'knowledge'];
+    tabNames.forEach(function (name) {
+      var labels = { plan: '总览', evidence: '证据', report: '报告', knowledge: '知识' };
+      var counts = { plan: planSteps().length, evidence: state.evidenceItems.length, report: state.reports.length, knowledge: state.knowledge.length };
+      var tab = button(labels[name] + ' ' + counts[name], function () { activateResultTab(name); }, 'diagnosis-agent-tab');
+      tab.id = 'diagnosis-agent-tab-' + name;
+      tab.setAttribute('role', 'tab');
+      tab.setAttribute('aria-selected', String(state.activeTab === name));
+      tab.setAttribute('aria-controls', 'diagnosis-agent-panel-' + name);
+      tab.setAttribute('tabindex', state.activeTab === name ? '0' : '-1');
+      tab.setAttribute('data-agent-focus', 'result-tab-' + name);
+      tab.addEventListener('keydown', function (event) { handleResultTabKeydown(event, name, tabNames); });
+      tabs.appendChild(tab);
+    });
+    aside.appendChild(tabs);
+    var panels = el('div', 'diagnosis-agent-results-panels');
+    tabNames.forEach(function (name) {
+      var body = el('div', 'diagnosis-agent-results-body');
+      var active = state.activeTab === name;
+      body.id = 'diagnosis-agent-panel-' + name;
+      body.setAttribute('role', 'tabpanel');
+      body.setAttribute('aria-labelledby', 'diagnosis-agent-tab-' + name);
+      body.hidden = !active;
+      if (!active) body.setAttribute('hidden', '');
+      renderResultPanelContent(body, name);
+      panels.appendChild(body);
+    });
+    aside.appendChild(panels);
+    container.appendChild(aside);
+  }
+
+  function renderAgent(container) {
+    container.replaceChildren();
+    var app = el('section', 'diagnosis-agent-workbench');
+    app.setAttribute('aria-label', '智能诊断工作台');
+    app.setAttribute('data-mobile-stage', state.mobileStage);
+    var header = el('header', 'diagnosis-agent-workbench-header');
+    var title = el('div', '');
+    title.appendChild(el('h2', 'diagnosis-agent-title', '智能诊断工作台'));
+    title.appendChild(el('p', 'diagnosis-agent-subtitle', '从问题描述到受控执行、诊断证据和版本化报告的统一闭环'));
+    header.appendChild(title);
+    header.appendChild(el('span', 'diagnosis-agent-status-pill ' + (state.loading ? 'diagnosis-agent-status-ai' : 'diagnosis-agent-status-good'), state.loading ? 'Agent 工作中' : 'Agent 就绪'));
+    app.appendChild(header);
+    renderMobileNavigation(app);
+    renderSessions(app);
+    renderContextBanner(app);
+    renderScope(app);
+    renderTaskProgress(app);
+    if (state.error) {
+      var errorMessage = el('p', 'diagnosis-agent-error', state.error);
+      errorMessage.setAttribute('role', 'alert');
+      app.appendChild(errorMessage);
+    }
+    renderComposer(app);
+    var layout = el('div', 'diagnosis-agent-layout');
+    var main = el('div', 'diagnosis-agent-main');
+    renderTimeline(main);
+    renderPlan(main);
+    renderFollowup(main);
+    layout.appendChild(main);
+    renderResults(layout);
+    app.appendChild(layout);
+    container.appendChild(app);
+  }
+
+  function renderMount(mount) {
+    var active = document.activeElement;
+    var focusKey = active && mount.contains(active) ? active.getAttribute('data-agent-focus') : '';
+    var selectionStart = active && typeof active.selectionStart === 'number' ? active.selectionStart : null;
+    var selectionEnd = active && typeof active.selectionEnd === 'number' ? active.selectionEnd : null;
+    renderAgent(mount);
+    if (focusKey) {
+      var replacement = mount.querySelector('[data-agent-focus="' + focusKey + '"]');
+      if (replacement && !replacement.disabled) {
+        replacement.focus();
+        if (selectionStart !== null && typeof replacement.setSelectionRange === 'function') {
+          replacement.setSelectionRange(selectionStart, selectionEnd);
+        }
+      }
+    }
+  }
+
+  function mount(container, context) {
+    if (!container) return null;
+    setContext(context);
+    if (state.mounts.indexOf(container) < 0) state.mounts.push(container);
+    renderMount(container);
+    return {
+      destroy: function () {
+        state.mounts = state.mounts.filter(function (item) { return item !== container; });
+        stopPolling();
+      }
+    };
+  }
+
+  window.DiagnosisAgentWorkbench = {
+    state: state,
+    subscribe: function (listener) {
+      state.subscribers.push(listener);
+      return function () { state.subscribers = state.subscribers.filter(function (item) { return item !== listener; }); };
+    },
+    __test: {
+      reset: reset,
+      start: start,
+      execute: execute,
+      confirm: confirm,
+      selectReport: selectReport,
+      parseSse: parseSseFrames,
+      addEvent: addEvent,
+      applyPlanResponse: applyPlanResponse,
+      actionStatus: actionStatus,
+      pendingConfirmation: pendingConfirmation,
+      applyReports: applyReports,
+      applyEvidence: applyEvidence,
+      correlate: correlate,
+      applyCorrelation: applyCorrelation,
+      applyResolvedScope: applyResolvedScope,
+      selectEvidence: selectEvidence,
+      activeEvidence: activeEvidence,
+      loadEvidence: loadEvidence,
+      streamEvents: streamEvents,
+      pollEvents: pollEvents,
+      loadRunInspector: loadRunInspector,
+      renderRunInspector: renderRunInspector,
+      renderPlan: renderPlan,
+      renderEvidence: renderEvidence,
+      renderCorrelation: renderCorrelation,
+      renderComposer: renderComposer,
+      renderTaskProgress: renderTaskProgress,
+      renderMobileNavigation: renderMobileNavigation,
+      renderResults: renderResults,
+      renderAgent: renderAgent,
+      taskStages: taskStages,
+      resultSummary: resultSummary,
+      artifactDownloadUrl: artifactDownloadUrl,
+      stepTitle: stepTitle,
+      stepRisk: stepRisk,
+      profilerMetadata: profilerMetadata,
+      cpuEvidenceLabel: cpuEvidenceLabel,
+      generate: generate,
+      restore: restore,
+      loadSessions: loadSessions,
+      switchSession: switchSession,
+      requestDeleteSession: requestDeleteSession,
+      deleteSession: deleteSession,
+      newDiagnosis: newDiagnosis,
+      renderSessions: renderSessions,
+      renderContextBanner: renderContextBanner,
+      renderScope: renderScope,
+      applySession: applySession,
+      sessionSelectable: sessionSelectable,
+      memory: function () { return knowledge('/memory-candidates', 'creatingMemory'); },
+      knowledgeRunIds: knowledgeRunIds
+    },
+    open: function (context) {
+      if (!context || typeof context !== 'object' || !Object.keys(context).length) {
+        reset({});
+        return;
+      }
+      setContext(context);
+      notify();
+    }
+  };
+
+  window.renderDiagnosisAgentWorkbench = function (container, context) {
+    return mount(typeof container === 'string' ? document.getElementById(container) : container, context);
+  };
+
+  function resolveDiagnosisAgentContext(context) {
+    if (context && typeof context === 'object' && Object.keys(context).length) return context;
+    if (window.ConnectionWorkspace && typeof ConnectionWorkspace.getDiagnosisContext === 'function') {
+      return ConnectionWorkspace.getDiagnosisContext() || {};
+    }
+    return {};
+  }
+
+  window.openDiagnosisAgent = function (context) {
+    var resolvedContext = resolveDiagnosisAgentContext(context);
+    window.DiagnosisAgentWorkbench.open(resolvedContext);
+    if (window.pageShell && typeof window.pageShell.openDiagnosisDrawer === 'function') window.pageShell.openDiagnosisDrawer(resolvedContext);
+  };
+
   document.addEventListener('DOMContentLoaded', function () {
-    if (typeof dcAgentInit === 'function') dcAgentInit();
+    var full = document.getElementById('dcAgentWorkbenchMount');
+    if (full) mount(full, {});
+    restore();
   });
-
 })();

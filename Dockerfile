@@ -2,6 +2,8 @@ FROM python:3.11
 
 WORKDIR /app
 
+ARG INSTALL_AGENTSCOPE=false
+
 # 安装 kubectl
 RUN apt-get update && apt-get install -y curl && \
     curl -LO "https://dl.k8s.io/release/$(curl -L -s https://dl.k8s.io/release/stable.txt)/bin/linux/amd64/kubectl" && \
@@ -9,8 +11,11 @@ RUN apt-get update && apt-get install -y curl && \
     apt-get clean && rm -rf /var/lib/apt/lists/*
 
 # 安装 Python 依赖
-COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
+COPY requirements.txt requirements-agentscope.txt ./
+RUN pip install --no-cache-dir -r requirements.txt && \
+    if [ "$INSTALL_AGENTSCOPE" = "true" ]; then \
+        pip install --no-cache-dir -r requirements-agentscope.txt; \
+    fi
 
 # 复制项目文件（新的目录结构）
 COPY server.py ./

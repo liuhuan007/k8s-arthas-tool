@@ -6,7 +6,7 @@
 
 **Architecture:** 基于 Flask + SQLite + kubectl + Arthas 的 K8s 智能诊断平台，采用分层架构，支持多用户认证和 RBAC。
 
-**Tech Stack:** Python, Flask, SQLite, kubectl, Arthas, 原生 JavaScript, HTML, CSS
+**Tech Stack:** Python 3.11+, Flask, SQLite, kubectl, Arthas, 原生 JavaScript, HTML, CSS
 
 ---
 
@@ -23,7 +23,7 @@
 
 ### 1.2 技术栈
 
-- **后端**: Python 3.10+, Flask, SQLite, flask-login
+- **后端**: Python 3.11+, Flask, SQLite, flask-login
 - **前端**: 原生 JavaScript/CSS, HTML
 - **工具**: kubectl, Arthas HTTP API, async-profiler/JFR
 - **测试**: pytest

@@ -12,12 +12,12 @@
 
   // ── 状态 ──────────────────────────────────────────────────────────────
   var _allCapabilities = [];
-  var _activeSection = 'quick';
+  var _activeSection = 'agent';
   var _searchText = '';
   var _activeCategory = '';
 
   // L1+L2 都归入 quick，L3→scenario，L4→ai
-  var LEVEL_SECTION_MAP = { 1: 'quick', 2: 'quick', 3: 'scenario', 4: 'ai' };
+  var LEVEL_SECTION_MAP = { 1: 'quick', 2: 'quick', 3: 'scenario', 4: 'agent' };
 
   // ── 公开入口 ──────────────────────────────────────────────────────────
   window.dcInit = async function () {
@@ -25,7 +25,12 @@
     _hardenDiagnosisSearchInputs();
     try {
       await _loadCapabilities();
-      _renderCurrentSectionCards();
+      var initialSection = _getInitialSection();
+      if (initialSection !== _activeSection) {
+        dcSwitchSection(initialSection);
+      } else {
+        _renderCurrentSectionCards();
+      }
     } catch (e) {
       console.error('[dcInit] 初始化失败:', e);
       dcShowError('加载失败: ' + e.message);
@@ -36,6 +41,7 @@
 
   // ── 内容区切换（由侧边栏调用）──────────────────────────────────────
   window.dcSwitchSection = function (section) {
+    if (section === 'ai') section = 'agent';
     _activeSection = section;
     document.querySelectorAll('.dc-panel').forEach(function (el) {
       el.classList.remove('active');
@@ -45,11 +51,12 @@
 
     if (section === 'history') {
       dcLoadHistory();
+    } else if (section === 'agent') {
+      if (typeof window.renderDiagnosisAgentWorkbench === 'function') {
+        window.renderDiagnosisAgentWorkbench('dcAgentWorkbenchMount', {});
+      }
     } else {
       _renderCurrentSectionCards();
-      if (section === 'ai' && typeof dcAgentInit === 'function') {
-        dcAgentInit();
-      }
     }
   };
 
@@ -89,6 +96,24 @@
         input.value = '';
       }
     });
+  }
+
+  function _getInitialSection() {
+    var allowed = { quick: true, scenario: true, agent: true, ai: true, history: true };
+    var section = '';
+    try {
+      var params = new URLSearchParams(window.location.search || '');
+      section = params.get('section') || params.get('tab') || '';
+      if (!section && window.location.hash) {
+        section = window.location.hash.replace(/^#/, '');
+      }
+    } catch (_) {
+      section = '';
+    }
+    section = String(section || '').toLowerCase();
+    if (section === 'jvm-agent') section = 'agent';
+    if (section === 'ai') section = 'agent';
+    return allowed[section] ? section : 'agent';
   }
 
   // ── 返回主站 ──────────────────────────────────────────────────────────

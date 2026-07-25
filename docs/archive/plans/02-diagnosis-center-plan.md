@@ -1,7 +1,7 @@
 # 合并状态说明
 
 > **状态**: Historical Plan / 需重写范围  
-> **当前权威**: `docs/specs/15-jvm-diagnosis-agent-platform.md`、`docs/specs/16-diagnosis-ontology-model.md`、`docs/specs/03-diagnosis-center.md` 顶部合并说明  
+> **当前权威**: `docs/specs/15-intelligent-diagnosis-agent-platform.md`、`docs/specs/16-diagnosis-ontology-model.md`、`docs/specs/03-diagnosis-center.md` 顶部合并说明
 > **处理规则**: 本计划中的诊断能力、执行日志、部分 Skill 执行任务可复用；但实施前必须改为服务级 JVM 诊断闭环，新增 `JavaService`、`RuntimeTarget`、`Evidence`、`DiagnosisReport`、`MemoryCandidate` 等边界。不得继续按泛 AI 诊断或以 `connection_id` 为长期主键推进。
 
 ---

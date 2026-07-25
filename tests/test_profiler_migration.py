@@ -9,16 +9,72 @@
 - T06: 诊断历史关联
 - T07: AI 分析报告增强（异常检测集成）
 """
+import json
 import pathlib
 import sys
 
 sys.path.insert(0, r'e:/tmp/k8s-arthas-tool')
+
+from services.run_log_store import RunLogStore
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 
 
 def _read(rel_path):
     return (ROOT / rel_path).read_text(encoding='utf-8')
+
+
+def test_profiler_history_uses_authoritative_task_log_fields_and_log_ref(tmp_path):
+    from services.profiler_service import ProfilerService
+
+    inserts = []
+
+    class FakeDb:
+        def insert(self, table, data):
+            inserts.append((table, data))
+            return 1
+
+    output_file = tmp_path / 'profile.html'
+    output_file.write_text('<html>profile</html>', encoding='utf-8')
+    service = ProfilerService()
+    service.db = FakeDb()
+    service.task_run_root = tmp_path / 'task-logs'
+
+    service._write_to_diagnosis_history(
+        'prof-1234',
+        {
+            'user_id': 7,
+            'connection_id': 'cluster/default/pod-1',
+            'cluster_name': 'cluster',
+            'namespace': 'default',
+            'pod_name': 'pod-1',
+            'type': 'cpu',
+            'event': 'cpu',
+            'duration': 10,
+            'created_at': '2026-07-25 10:00:00',
+        },
+        {
+            'status': 'completed',
+            'message': 'profile complete',
+            'stdout': 'p' * 5000,
+            'local_file': str(output_file),
+        },
+        'completed',
+    )
+
+    assert len(inserts) == 1
+    table, row = inserts[0]
+    assert table == 'task_logs'
+    assert row['id'] == 'prof-1234'
+    assert row['execution_type'] == 'profiler'
+    assert row['status'] == 'completed'
+    assert not {'run_type', 'stdout', 'stderr', 'work_dir'} & set(row)
+    result = json.loads(row['result_json'])
+    assert set(result) == {'summary', 'exit_code', 'artifact_refs', 'log_ref'}
+    assert result['summary']['message'] == 'profile complete'
+    assert result['artifact_refs'][0]['local_path'] == str(output_file.resolve())
+    assert row['log_path'] == 'prof-1234/execution.log'
+    assert RunLogStore(service.task_run_root).resolve_log_path(row['log_path']).is_file()
 
 
 # ── T01: Profiler Service ──────────────────────────────────────────────
@@ -111,15 +167,17 @@ class TestDiagnosisCenterIntegration:
 # ── T05: Agent Chat 接入 ──────────────────────────────────────────────
 
 class TestAgentChatIntegration:
-    """T05: agent-chat.js 调用 Agent API"""
+    """T05: agent-chat.js 调用 Session-backed Agent API"""
 
     def test_calls_agent_endpoint(self):
         src = _read('static/js/components/agent-chat.js')
-        assert '/api/agent/send_message' in src
+        assert '/api/agent/sessions' in src
+        assert '/api/agent/send_message' not in src
 
-    def test_sends_connection_id(self):
+    def test_sends_stable_scope(self):
         src = _read('static/js/components/agent-chat.js')
-        assert 'connection_id' in src
+        assert 'scope_type' in src
+        assert 'cluster_name' in src
 
     def test_sends_session_id(self):
         src = _read('static/js/components/agent-chat.js')
@@ -142,8 +200,8 @@ class TestDiagnosisHistory:
 
 # ── T07: AI 分析报告增强 ──────────────────────────────────────────────
 
-class TestAIAnomalyIntegration:
-    """T07: AI 分析报告使用异常检测结果"""
+class TestAgentEventIntegration:
+    """T07: Agent 工作台使用 Session/Event 结果"""
 
     def test_agent_py_exists(self):
         assert (ROOT / 'api' / 'agent.py').exists()
@@ -165,25 +223,24 @@ class TestAIAnomalyIntegration:
         src = _read('api/__init__.py')
         assert 'agent_bp' in src
 
-    def test_frontend_handles_anomaly_events(self):
+    def test_frontend_handles_agent_events(self):
         src = _read('static/js/components/agent-chat.js')
-        assert 'anomaly_events' in src
+        assert '/events?after_sequence=' in src
 
-    def test_frontend_renders_anomaly_cards(self):
+    def test_frontend_renders_evidence_events(self):
         src = _read('static/js/components/agent-chat.js')
-        assert '_renderAnomalyCards' in src
+        assert "event.type === 'evidence'" in src
 
-    def test_anomaly_cards_are_clickable(self):
+    def test_plan_actions_are_clickable(self):
         src = _read('static/js/components/agent-chat.js')
-        assert 'dc-anomaly-card' in src
-        assert "addEventListener('click'" in src
+        assert "execute(step.action_id)" in src
+        assert "'执行低风险步骤'" in src
+        assert "'确认并执行'" in src
 
-    def test_ai_chat_anomaly_bug_fixed(self):
-        """验证 ai_chat.py 中 get_events 返回值处理正确"""
+    def test_legacy_ai_chat_no_longer_reads_anomaly_events(self):
         src = _read('api/ai_chat.py')
-        # 修复前: len(events) 其中 events 是 dict
-        # 修复后: events = result.get('events', [])
-        assert "result.get('events'" in src or 'result.get("events"' in src
+        assert '_get_anomaly_events' not in src
+        assert 'execute_arthas_command' not in src
 
 
 # ── 兼容性：旧 API 保留 ───────────────────────────────────────────────

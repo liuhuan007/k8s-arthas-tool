@@ -1,7 +1,7 @@
 # 合并状态说明
 
 > **状态**: Partially Superseded / 部分合并  
-> **当前权威**: `docs/specs/15-jvm-diagnosis-agent-platform.md` §9、`docs/specs/16-diagnosis-ontology-model.md` §8  
+> **当前权威**: `docs/specs/15-intelligent-diagnosis-agent-platform.md` §9、`docs/specs/16-diagnosis-ontology-model.md` §8
 > **处理规则**: 本文保留可复用的详细页面、组件和交互细节；但工具分组式 Agent 面板、泛 AI 助手入口、以连接为长期上下文的交互不再作为新实现依据。新前端应围绕 `workspace_id={cluster}/{namespace}/{service_name}` 展示服务画像、记忆、Skill、MCP、证据和报告。
 
 ---

@@ -1,7 +1,9 @@
 # 工具箱（Toolbox）功能重设计
 
+> **历史方案，禁止继续实施**：本文中的 `script_tools / quick_actions / tool_distributions` 三表设计已被方案 C 取代。当前权威设计见 `docs/tool-management.md`、`docs/specs/04-task-center.md` 和 `docs/specs/06-data-model.md`；本文仅保留早期产品探索内容，不作为 Schema 或 API 实施依据。
+
 > **日期**: 2026-06-15
-> **状态**: 设计完成，待实现
+> **状态**: 已废弃，仅供历史参考
 > **范围**: 侧边栏菜单重构 + 工具箱功能重设计 + 批量分发工作流
 
 ---

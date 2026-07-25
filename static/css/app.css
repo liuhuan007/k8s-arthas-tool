@@ -5586,3 +5586,55 @@ html[data-ops-theme="devops"] .btn-p {
   color:#fff !important;
   box-shadow:0 10px 24px rgba(37,99,235,.18) !important;
 }
+
+/* Toolbox interaction polish */
+.toolbox-hero-copy{min-width:0;display:flex;flex-direction:column;gap:8px}
+.toolbox-hero-metrics{display:flex;flex-wrap:wrap;gap:8px;margin-top:4px}
+.toolbox-metric-chip{display:inline-flex;align-items:center;gap:7px;min-height:28px;padding:5px 10px;border-radius:999px;border:1px solid rgba(0,122,255,.22);background:rgba(0,122,255,.075);color:#a8d4ff;font-size:11px;line-height:1}
+.toolbox-metric-chip b{font-size:15px;color:#fff;font-family:var(--mono);line-height:1;text-shadow:0 0 14px rgba(0,122,255,.35)}
+.toolbox-metric-chip.is-ready{border-color:rgba(52,199,89,.30);background:rgba(52,199,89,.085);color:#a7f3c0}
+.toolbox-metric-chip.is-ready b{color:var(--ops-green)}
+.toolbox-metric-chip.is-pending{border-color:rgba(255,149,0,.32);background:rgba(255,149,0,.08);color:#ffd6a3}
+.toolbox-metric-chip.is-pending b{color:var(--a6)}
+.toolbox-metric-chip.is-script{border-color:rgba(0,229,255,.26);background:rgba(0,229,255,.07);color:#a7edff}
+.toolbox-toolbar{position:relative;backdrop-filter:blur(16px)}
+.toolbox-toolbar-left{min-width:280px;flex-wrap:wrap}
+.toolbox-search{position:relative;min-width:260px;max-width:420px;flex:1}
+.toolbox-search input{padding-right:36px}
+.toolbox-search-clear{position:absolute;right:7px;top:50%;width:24px;height:24px;display:flex;align-items:center;justify-content:center;border:1px solid rgba(139,148,158,.18);border-radius:999px;background:rgba(8,12,20,.78);color:var(--tx3);font-size:17px;line-height:1;opacity:0;transform:translateY(-50%) scale(.85);pointer-events:none;cursor:pointer;transition:opacity .16s ease,transform .16s ease,color .16s ease,border-color .16s ease}
+.toolbox-search-clear.show{opacity:1;transform:translateY(-50%) scale(1);pointer-events:auto}
+.toolbox-search-clear:hover{color:#fff;border-color:rgba(0,229,255,.38);background:rgba(0,122,255,.18)}
+.toolbox-result-hint{min-height:24px;display:inline-flex;align-items:center;padding:0 9px;border:1px solid rgba(40,61,90,.48);border-radius:999px;background:rgba(8,12,20,.38);color:var(--tx3);font-size:11px;white-space:nowrap}
+.toolbox-card{isolation:isolate}
+.toolbox-card.is-ready{border-color:rgba(52,199,89,.32);background:radial-gradient(circle at 96% 0%,rgba(52,199,89,.14),transparent 34%),linear-gradient(180deg,rgba(22,30,43,.94),rgba(11,15,24,.62))}
+.toolbox-card.is-partial{border-color:rgba(255,149,0,.34);background:radial-gradient(circle at 96% 0%,rgba(255,149,0,.13),transparent 34%),linear-gradient(180deg,rgba(22,30,43,.94),rgba(11,15,24,.62))}
+.toolbox-card.is-needs-upload,.toolbox-card.is-inactive{border-color:rgba(255,59,48,.30);background:radial-gradient(circle at 96% 0%,rgba(255,59,48,.10),transparent 34%),linear-gradient(180deg,rgba(22,30,43,.94),rgba(11,15,24,.62))}
+.toolbox-card.is-risk-low{border-color:rgba(52,199,89,.24)}
+.toolbox-card.is-risk-medium{border-color:rgba(255,149,0,.30)}
+.toolbox-card.is-risk-high{border-color:rgba(255,59,48,.30)}
+.toolbox-card-header{align-items:flex-start}
+.toolbox-card-meta{gap:8px}
+.toolbox-card-meta span{display:inline-flex;align-items:center;gap:5px;padding:4px 7px;border-radius:8px;background:rgba(8,12,20,.34);border:1px solid rgba(40,61,90,.36)}
+.toolbox-card-meta b{font-size:10px;font-weight:700;color:var(--tx3);letter-spacing:.2px}
+.toolbox-readiness-pill{display:inline-flex;align-items:center;height:24px;padding:0 9px;border-radius:999px;border:1px solid rgba(139,148,158,.24);background:rgba(139,148,158,.08);color:var(--tx2);font-size:10px;font-weight:800;white-space:nowrap}
+.toolbox-readiness-pill.is-ready,.toolbox-readiness-pill.is-risk-low{border-color:rgba(52,199,89,.34);background:rgba(52,199,89,.10);color:var(--ops-green)}
+.toolbox-readiness-pill.is-partial,.toolbox-readiness-pill.is-risk-medium{border-color:rgba(255,149,0,.34);background:rgba(255,149,0,.10);color:var(--a6)}
+.toolbox-readiness-pill.is-needs-upload,.toolbox-readiness-pill.is-inactive,.toolbox-readiness-pill.is-risk-high{border-color:rgba(255,59,48,.34);background:rgba(255,59,48,.10);color:var(--a5)}
+.toolbox-card-actions{margin-top:4px;align-items:center}
+.toolbox-empty-state{grid-column:1/-1;min-height:220px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;padding:32px 18px;border:1px dashed rgba(0,229,255,.22);border-radius:16px;background:radial-gradient(circle at 50% 0%,rgba(0,122,255,.12),transparent 46%),rgba(8,12,20,.36);text-align:center}
+.toolbox-empty-icon{width:42px;height:42px;display:flex;align-items:center;justify-content:center;border-radius:14px;border:1px solid rgba(0,229,255,.24);background:rgba(0,122,255,.10);color:var(--ops-cyan);font-size:20px;font-family:var(--mono);box-shadow:0 0 22px rgba(0,122,255,.12)}
+.toolbox-empty-title{font-size:14px;font-weight:800;color:var(--tx)}
+.toolbox-empty-desc{max-width:420px;font-size:12px;line-height:1.7;color:var(--tx3)}
+.toolbox-empty-actions{display:flex;gap:8px;justify-content:center;margin-top:2px}
+html[data-ops-theme="devops"] .toolbox-metric-chip,html[data-ops-theme="devops"] .toolbox-result-hint,html[data-ops-theme="devops"] .toolbox-card-meta span,html[data-ops-theme="devops"] .toolbox-empty-state{background:#fff!important;border-color:#d8e7f8!important;color:#475569!important}
+html[data-ops-theme="devops"] .toolbox-metric-chip b{color:#2563eb;text-shadow:none}
+html[data-ops-theme="devops"] .toolbox-search-clear{background:#fff;color:#64748b;border-color:#d8e7f8}
+html[data-ops-theme="devops"] .toolbox-card.is-ready{background:linear-gradient(180deg,#fff,#f5fff8)!important;border-color:#bcebd0!important}
+html[data-ops-theme="devops"] .toolbox-card.is-partial{background:linear-gradient(180deg,#fff,#fff8ed)!important;border-color:#ffd8a8!important}
+html[data-ops-theme="devops"] .toolbox-card.is-needs-upload,html[data-ops-theme="devops"] .toolbox-card.is-inactive{background:linear-gradient(180deg,#fff,#fff5f5)!important;border-color:#ffc9c9!important}
+@media(max-width:760px){
+  .toolbox-toolbar,.toolbox-toolbar-left,.toolbox-toolbar-right{align-items:stretch;flex-direction:column;width:100%}
+  .toolbox-search{min-width:0;max-width:none;width:100%}
+  .toolbox-result-hint{width:max-content}
+  .toolbox-card-grid{grid-template-columns:1fr}
+}

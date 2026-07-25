@@ -286,7 +286,7 @@ class DiagnosisAgent:
         """执行诊断"""
         
         prompt = f"""
-你是一个Java应用性能诊断专家。请诊断以下Pod的问题：
+你是负责 Java 应用性能分析的诊断角色。请诊断以下 Pod 的问题：
 
 Pod名称: {pod_name}
 命名空间: {namespace}

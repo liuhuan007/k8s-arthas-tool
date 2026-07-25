@@ -1,7 +1,7 @@
 # 合并状态说明
 
 > **状态**: Constrained / API 需补服务诊断工作台边界  
-> **当前权威**: `docs/specs/15-jvm-diagnosis-agent-platform.md` §10、`docs/specs/16-diagnosis-ontology-model.md` §10  
+> **当前权威**: `docs/specs/15-intelligent-diagnosis-agent-platform.md` §10、`docs/specs/16-diagnosis-ontology-model.md` §10
 > **处理规则**: 本文保留现有 API 分组、错误码和兼容接口；新增 Agent 诊断 API 应围绕 `workspace_id={cluster}/{namespace}/{service_name}`、服务画像、服务记忆、诊断计划、证据链和服务级 MCP 绑定设计。旧的 `connection_id` 参数可作为兼容或加速提示，不能作为长期上下文主键。
 
 ---

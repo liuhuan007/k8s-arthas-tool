@@ -35,7 +35,7 @@ def _recover_connection_from_db(conn_id: str, log):
     from backend.app_context import connections, connections_lock, make_runner, register_connection
 
     row = db.fetch_one(
-        'SELECT cluster_name, namespace, pod_name, container_name, status '
+        'SELECT cluster_name, namespace, pod_name, container_name, status, owner_user_id '
         'FROM connections WHERE id = ?',
         (conn_id,)
     )
@@ -71,7 +71,12 @@ def _recover_connection_from_db(conn_id: str, log):
 
         ok, msg = conn.connect()
         if ok:
-            register_connection(conn_id, conn, user_id=None, level="arthas")
+            register_connection(
+                conn_id,
+                conn,
+                owner_user_id=row.get('owner_user_id'),
+                level="arthas",
+            )
             log.info("[recovery] Connection %s recovered from DB", conn_id)
             return conn
         else:
@@ -103,9 +108,9 @@ def register_blueprints(app: Flask):
     from api.knowledge import knowledge_bp
     from api.arthas_routes import arthas_bp
     from api.mcp_standard import mcp_std_bp
-    from api.scheduler_routes import scheduler_bp
     from api.cli_api import cli_bp
     from api.agent_framework import agent_fw_bp
+    from api.model_gateway import model_gateway_bp
 
     app.register_blueprint(auth_bp)
     app.register_blueprint(users_bp)
@@ -125,7 +130,7 @@ def register_blueprints(app: Flask):
     app.register_blueprint(toolbox_bp)
     app.register_blueprint(knowledge_bp)
     app.register_blueprint(arthas_bp)
-    app.register_blueprint(scheduler_bp)
     app.register_blueprint(cli_bp)
     app.register_blueprint(mcp_std_bp)
     app.register_blueprint(agent_fw_bp)
+    app.register_blueprint(model_gateway_bp)

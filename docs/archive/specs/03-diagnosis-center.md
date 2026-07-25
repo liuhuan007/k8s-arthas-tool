@@ -1,7 +1,7 @@
 # 合并状态说明
 
 > **状态**: Partially Superseded / 部分合并  
-> **当前权威**: `docs/specs/15-jvm-diagnosis-agent-platform.md`、`docs/specs/16-diagnosis-ontology-model.md`、`docs/specs/12-skill-registry-workflow-engine-gateway.md`  
+> **当前权威**: `docs/specs/15-intelligent-diagnosis-agent-platform.md`、`docs/specs/16-diagnosis-ontology-model.md`、`docs/specs/12-skill-registry-workflow-engine-gateway.md`
 > **处理规则**: 本文保留早期诊断能力、能力分层、部分 Skill 概念和执行日志思路；但平台定位、服务级 Agent、服务记忆、MCP 服务级绑定、证据链与诊断本体均以后续权威文档为准。本文中以 Pod/`connection_id` 作为长期主语、泛 AI 诊断、复杂记忆表优先的表述不再作为实施依据。
 
 ---

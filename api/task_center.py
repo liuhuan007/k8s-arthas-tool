@@ -15,8 +15,10 @@ import hashlib
 import io
 import json
 import logging
+import mimetypes
 import os
 import re
+import secrets
 import shlex
 import shutil
 import subprocess
@@ -28,10 +30,11 @@ import urllib.error
 import urllib.request
 import uuid
 from datetime import datetime, timedelta
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
+from types import SimpleNamespace
 from typing import Any, Dict, Optional
 
-from flask import Blueprint, jsonify, request
+from flask import Blueprint, jsonify, request, send_file
 from flask_login import current_user, login_required
 from werkzeug.utils import secure_filename
 
@@ -41,6 +44,8 @@ from services.authorization_service import AuthorizationService
 from backend.core.parameter_validator import ParameterValidator
 from backend.core.command_builder import build_command
 from services.audit_service import AuditService
+from services.run_log_store import DEFAULT_RUN_LOG_ROOT, RunLogStore, build_result_payload
+from services.task_execution_gateway import TaskExecutionGateway, task_execution_metadata
 
 
 task_bp = Blueprint('task_center', __name__, url_prefix='/api/tasks')
@@ -79,18 +84,9 @@ def list_capabilities():
     if not include_disabled:
         where_clauses.append("COALESCE(status, 'active') = 'active'")
     
-    # ✅ Phase 5: 权限过滤
-    user_role = current_user.role if hasattr(current_user, 'role') else 'user'
-    if user_role != 'admin':
-        user_id = current_user.id
-        where_clauses.append(
-            '(visibility = ? OR (visibility = ? AND created_by = ?) OR id IN ('
-            '  SELECT capability_id FROM capability_user_groups WHERE group_id IN ('
-            '    SELECT group_id FROM user_group_members WHERE user_id = ?'
-            '  )'
-            '))'
-        )
-        params.extend(['public', 'private', user_id, user_id])
+    access_sql, access_params = AuthorizationService.capability_access_filter(current_user)
+    where_clauses.append(access_sql)
+    params.extend(access_params)
     
     where_sql = ' AND '.join(where_clauses) if where_clauses else '1=1'
     
@@ -116,6 +112,8 @@ def get_capability(cap_id: int):
     cap = db.fetch_one('SELECT * FROM diagnosis_capabilities WHERE id = ?', (cap_id,))
     if not cap:
         return jsonify({'error': '能力不存在'}), 404
+    if not AuthorizationService.can_access_capability(current_user, cap):
+        return jsonify({'error': '无权访问该能力'}), 403
     
     result = dict(cap)
     result['extension'] = load_extension(cap['category'], cap_id)
@@ -140,6 +138,32 @@ _CAPABILITY_VISIBILITIES = {'public', 'private'}
 
 def _is_admin_user() -> bool:
     return bool(getattr(current_user, 'is_admin', False) or getattr(current_user, 'role', '') == 'admin')
+
+
+def _execution_user(user_id: int) -> Any:
+    try:
+        normalized_user_id = int(user_id)
+    except (TypeError, ValueError):
+        raise ValueError('任务所属用户无效，不能执行')
+
+    row = db.fetch_one(
+        'SELECT id, username, role, status FROM users WHERE id = ?',
+        (normalized_user_id,),
+    )
+    if not row:
+        raise ValueError('任务所属用户不存在，不能执行')
+    status = row.get('status') or 'active'
+    if status != 'active':
+        raise ValueError('任务所属用户已停用，不能执行')
+    role = row.get('role') or 'user'
+    return SimpleNamespace(
+        id=row['id'],
+        username=row.get('username') or '',
+        role=role,
+        status=status,
+        is_admin=(role == 'admin'),
+        is_active=True,
+    )
 
 
 def _require_admin():
@@ -330,9 +354,9 @@ def _get_active_arthas_connection(connection_id: str, connection_row: Optional[D
         base_id = f"{connection_row.get('cluster_name')}/{connection_row.get('namespace')}/{connection_row.get('pod_name')}"
         if base_id not in candidates:
             candidates.append(base_id)
-        user_id = connection_row.get('user_id') or getattr(current_user, 'id', None)
-        if user_id:
-            user_scoped = f"{base_id}@u{user_id}"
+        owner_user_id = connection_row.get('owner_user_id') or getattr(current_user, 'id', None)
+        if owner_user_id:
+            user_scoped = f"{base_id}@u{owner_user_id}"
             if user_scoped not in candidates:
                 candidates.insert(0, user_scoped)
 
@@ -340,7 +364,7 @@ def _get_active_arthas_connection(connection_id: str, connection_row: Optional[D
         entry = runtime_connections.get(cid)
         if not entry:
             continue
-        if not getattr(current_user, 'is_admin', False) and entry.get('user_id') != current_user.id:
+        if not getattr(current_user, 'is_admin', False) and entry.get('owner_user_id') != current_user.id:
             continue
         conn = entry.get('conn')
         if conn and getattr(conn, 'http_client', None):
@@ -351,11 +375,34 @@ def _get_active_arthas_connection(connection_id: str, connection_row: Optional[D
 
 _ALLOWED_RUNTIMES = {'python', 'shell'}
 _ALLOWED_EXECUTION_MODES = {'node', 'pod'}
+_ALLOWED_EXECUTION_SOURCES = {'inline_script', 'script_template', 'tool_package', 'diagnosis_capability', 'mcp_tool'}
+_TASK_CENTER_MCP_TOOLS = {
+    'jvm_dashboard',
+    'thread_top',
+    'thread_stack',
+    'deadlock_detect',
+    'memory_info',
+    'jvm_info',
+    'profiler_cpu',
+}
+_MCP_SECRET_KEY_MARKERS = {
+    'connection',
+    'credential',
+    'token',
+    'secret',
+    'password',
+    'apikey',
+    'accesskey',
+}
 _DEFAULT_TIMEOUT_SECONDS = 60
 _MAX_TIMEOUT_SECONDS = 600
 _OUTPUT_ROOT = Path('data/task_runs')
-_TOOL_PACKAGE_ROOT = Path('data/tool_packages')
+_RUN_LOG_ROOT = DEFAULT_RUN_LOG_ROOT
+_PROFILER_OUTPUT_ROOT = Path('data/profiler')
+_TOOL_PACKAGE_ROOT = Path('tools/tool-packages')
+_PREBUILT_DIAGNOSTIC_TOOL_ROOT = _TOOL_PACKAGE_ROOT / 'diagnostic'
 _TOOL_TYPES = {'arthas', 'async-profiler', 'jattach', 'generic'}
+_TOOL_ARCHIVE_SUFFIXES = ('.tar.gz', '.tgz', '.zip')
 _BUILTIN_ARTHAS_PATH = str(Path(__file__).resolve().parent.parent / 'tools' / 'arthas' / 'arthas-boot.jar')
 _DEFAULT_ARTHAS_INSTALL_PATH = '/tmp/arthas/arthas-boot.jar'
 _TOOL_CATALOG_SOURCE = 'feishu-reference'
@@ -365,6 +412,7 @@ _SCHEDULER_LOCK = threading.Lock()
 _SCHEDULER_POLL_SECONDS = 5
 _MIN_INTERVAL_SECONDS = 60
 _MAX_INTERVAL_SECONDS = 86400
+_MAX_TASK_ARTIFACTS = 200
 
 _USER_CASE_CAPABILITIES = [
     {
@@ -473,6 +521,66 @@ _USER_CASE_CAPABILITIES = [
     },
 ]
 
+def _catalog_tool_dir_name(name: str) -> str:
+    """Return stable local/Pod directory name without version suffix."""
+    return re.sub(r'-[vV]?\d+(?:\.\d+)*$', '', name).strip() or name
+
+
+def _doc_tool_catalog_entry(name: str, description: str, usage_markdown: str,
+                            launch_command: str = '',
+                            parameters_schema: Optional[Dict[str, Any]] = None,
+                            executable_path: str = '') -> Dict[str, Any]:
+    tool_dir_name = _catalog_tool_dir_name(name)
+    install_root = f'/tmp/diagnostic-tools/{tool_dir_name}'
+    local_root = _PREBUILT_DIAGNOSTIC_TOOL_ROOT / tool_dir_name
+    archive_path = f'{install_root}/{name}-linux.tar.gz'
+    systems = ['linux', 'macos', 'windows']
+    artifacts = []
+    for system in systems:
+        file_name = f'{name}-{system}.tar.gz'
+        file_path = local_root / system / file_name
+        artifact = {
+            'system': system,
+            'source_url': '',
+            'file_name': file_name,
+            'install_path': f'{install_root}/{file_name}',
+        }
+        if file_path.exists() and file_path.stat().st_size > 0:
+            artifact.update({
+                'file_path': str(file_path),
+                'file_size': file_path.stat().st_size,
+            })
+        artifacts.append(artifact)
+    readme_path = local_root / 'README.md'
+    if readme_path.exists():
+        try:
+            usage_markdown = readme_path.read_text(encoding='utf-8', errors='replace').strip() or usage_markdown
+        except OSError:
+            pass
+    return {
+        'name': name,
+        'description': description,
+        'tool_type': 'generic',
+        'version': name.rsplit('-', 1)[-1].lstrip('v') if '-' in name else '',
+        'source_url': '',
+        'file_name': f'{name}-linux.tar.gz',
+        'install_path': archive_path,
+        'supported_systems': systems,
+        'artifacts': artifacts,
+        'usage_markdown': usage_markdown,
+        'launch_command': launch_command,
+        'parameters_schema': parameters_schema or {},
+        'source_manifest': {
+            'archive_path': archive_path,
+            'extract_dir': f'{install_root}/current',
+            'executable_path': executable_path,
+            'output_dir': '${TASK_OUTPUT_DIR}',
+            'parameters_schema': parameters_schema or {},
+        },
+        'is_builtin': True,
+    }
+
+
 _REFERENCE_TOOL_CATALOG = [
     {
         'name': 'arthas-boot',
@@ -548,6 +656,79 @@ _REFERENCE_TOOL_CATALOG = [
         'usage_markdown': '1. 分发到 /tmp/arthas/jattach 并 chmod +x。\n2. 执行 /tmp/arthas/jattach <pid> properties 或 load instrument false <agent>。\n3. 与 Arthas/async-profiler 组合用于 attach 场景兜底。',
         'launch_command': '/tmp/arthas/jattach <pid> properties',
     },
+    _doc_tool_catalog_entry(
+        'k8s_scan-v2.0.3',
+        'K8S 全景诊断信息采集工具，用于采集 Namespace、Pod、节点拓扑和资源 request/limit 运行时信息。',
+        '1. 从后台上传对应系统制品并分发到目标环境。\n2. 配置 kubeconfig 或集群访问参数。\n3. 执行全景扫描，收集 Namespace、Pod、Node、资源配额与运行时状态。\n4. 用于问题初筛、资源配置核对和巡检报告生成。',
+        './k8s_scan --namespace ${namespace:-default} --output "${TASK_OUTPUT_DIR}"',
+        parameters_schema={
+            'type': 'object',
+            'properties': {
+                'namespace': {
+                    'type': 'string',
+                    'title': 'Namespace',
+                    'default': 'default',
+                    'description': '巡检目标 Namespace，默认使用 default；也可由任务目标上下文覆盖。',
+                },
+            },
+            'required': [],
+        },
+        executable_path='/tmp/diagnostic-tools/k8s_scan/current/k8s_scan',
+    ),
+    _doc_tool_catalog_entry(
+        'redis_scan-V2.1.11',
+        'Redis Key 前缀数量与内存分析工具，用于在线或离线采集 Redis Key 分布证据。',
+        '1. 从后台上传 macOS/Linux/Windows 对应制品。\n2. 准备 Redis 连接信息或离线采样文件。\n3. 扫描 Key 前缀、数量、内存占用和热点分布。\n4. 用于定位大 Key、异常前缀膨胀和缓存治理问题。',
+        './redis_scan --host <host> --port <port> --pattern "*"',
+    ),
+    _doc_tool_catalog_entry(
+        'form_load_statistics-1.0.0',
+        '表单加载耗时分析工具，支持多目录扫描、YAML 配置、ZIP 流式读取和可视化报表生成。',
+        '1. 从后台上传对应系统制品。\n2. 指定日志目录、YAML 配置或 ZIP 日志包。\n3. 解析表单加载链路耗时，聚合慢加载接口和关键阶段。\n4. 生成 HTML/CSV 报表用于性能环境回归对比。',
+        './form_load_statistics --config config.yaml --input ./logs --output ./report',
+    ),
+    _doc_tool_catalog_entry(
+        'error_log_statistics-v1.1.6',
+        '错误日志分析工具，支持错误分类、趋势分析和交互式 HTML 报告生成。',
+        '1. 从后台上传对应系统制品。\n2. 指定一个或多个日志目录，支持递归扫描。\n3. 自动识别错误关键字、异常堆栈和聚类趋势。\n4. 输出交互式 HTML 报告，辅助快速定位高频错误。',
+        './error_log_statistics --input ./logs --output ./error-report.html',
+    ),
+    _doc_tool_catalog_entry(
+        'dm_log_analyzer-1.5.0',
+        '达梦日志分析工具，支持日志文件、目录和 ZIP 压缩包解析，并提供 SQL 指标分析。',
+        '1. 从后台上传对应系统制品。\n2. 输入达梦数据库日志文件、目录或 ZIP 包。\n3. 解析慢查询、错误、连接和 SQL 相关指标。\n4. 输出分析报告用于数据库慢查询和异常排查。',
+        './dm_log_analyzer --input ./dm-logs --output ./dm-report',
+    ),
+    _doc_tool_catalog_entry(
+        'diag_flow-v1.0.2',
+        '脚本通用入口工具，用于扫描 config/scenes 下的场景配置并按场景输出可执行清单和帮助信息。',
+        '1. 从后台上传对应系统制品。\n2. 在 config/scenes 下维护诊断场景配置。\n3. 执行入口工具列出可用场景和参数帮助。\n4. 选择场景后按模板执行诊断流程，适合统一封装多类脚本。',
+        './diag_flow --scenes ./config/scenes --list',
+    ),
+    _doc_tool_catalog_entry(
+        'log_search-v3.6.9',
+        '日志关键字检索工具，支持普通文本和 ZIP 日志关键字检索及聚合分析。',
+        '1. 从后台上传对应系统制品。\n2. 指定文本日志目录或 ZIP 日志包。\n3. 配置关键字、正则、通配符和函数表达式。\n4. 输出命中明细与聚合结果，用于快速查找异常上下文。',
+        './log_search --input ./logs --keyword ERROR --context 20',
+    ),
+    _doc_tool_catalog_entry(
+        'log_statistics-1.0.0',
+        '日志量统计工具，用于递归扫描日志目录，按类别、应用维度统计日志量级并生成 HTML 报表。',
+        '1. 从后台上传对应系统制品。\n2. 指定日志根目录和应用/模块维度规则。\n3. 递归统计日志文件大小、行数、级别分布和时间趋势。\n4. 生成 HTML 报表用于容量评估和异常日志量排查。',
+        './log_statistics --input ./logs --output ./log-statistics.html',
+    ),
+    _doc_tool_catalog_entry(
+        'sy_profiler-v1.0.2',
+        '容器内执行火焰图工具，用于把本地 ext 目录中的 async-profiler 扩展包复制到目标容器并自动解压执行。',
+        '1. 后台上传当前系统制品，并确认 ext 目录包含目标架构 async-profiler。\n2. 分发到目标容器或可访问容器的执行节点。\n3. 指定 Pod、容器、PID、事件和采样时长执行 profiler。\n4. 下载生成的火焰图结果用于 CPU/内存热点分析。',
+        './sy_profiler --pod <pod> --pid <pid> --event cpu --duration 60',
+    ),
+    _doc_tool_catalog_entry(
+        'db_stress-v1.1.4',
+        '数据库混合场景压测工具，支持达梦和 MySQL 多场景并发压测，提供 CSV 参数化和无参 SQL 写入能力。',
+        '1. 从后台上传对应系统制品。\n2. 准备数据库连接、CSV 参数和压测场景配置。\n3. 配置并发、持续时间、SQL 模板和写入策略。\n4. 执行压测并输出吞吐、耗时、错误率等结果。',
+        './db_stress --config config.yaml --duration 300 --concurrency 20',
+    ),
 ]
 
 
@@ -569,12 +750,13 @@ def _json_loads(text: Optional[str], default: Any = None) -> Any:
         return {} if default is None else default
 
 
-def _row_to_task(row: Dict[str, Any]) -> Dict[str, Any]:
+def _row_to_task(row: Dict[str, Any], include_script: bool = False) -> Dict[str, Any]:
     item = dict(row)
     item['params'] = _json_loads(item.pop('params_json', None), {})
     item['target'] = _json_loads(item.pop('target_json', None), {})
     item['has_inline_script'] = bool(item.get('script_body'))
-    item.pop('script_body', None)
+    if not include_script:
+        item.pop('script_body', None)
     return item
 
 
@@ -596,6 +778,968 @@ def _row_to_tool_package(row: Dict[str, Any]) -> Dict[str, Any]:
     item.pop('artifacts_json', None)
     item.pop('source_manifest_json', None)
     return item
+
+
+def _safe_int(value: Any) -> Optional[int]:
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _normalize_execution_source(value: Any) -> Optional[str]:
+    source = (value or '').strip().lower()
+    aliases = {
+        'inline': 'inline_script',
+        'upload': 'inline_script',
+        'path': 'inline_script',
+        'template': 'script_template',
+        'capability': 'diagnosis_capability',
+    }
+    source = aliases.get(source, source)
+    return source if source in _ALLOWED_EXECUTION_SOURCES else None
+
+
+class _TaskSourceError(ValueError):
+    def __init__(self, reason_code: str, message: str):
+        super().__init__(message)
+        self.reason_code = reason_code
+
+
+def _source_actor(user_id: int) -> Any:
+    try:
+        return _execution_user(user_id)
+    except Exception as original_error:
+        try:
+            actor = current_user
+            actor_id = int(getattr(actor, 'id', 0) or 0)
+        except Exception:
+            actor = None
+            actor_id = 0
+        if actor is not None and actor_id == int(user_id):
+            role = getattr(actor, 'role', 'user') or 'user'
+            return SimpleNamespace(
+                id=actor_id,
+                username=getattr(actor, 'username', '') or '',
+                role=role,
+                status='active',
+                is_admin=bool(getattr(actor, 'is_admin', False) or role == 'admin'),
+                is_active=True,
+            )
+        raise original_error
+
+
+def _capability_authority(capability: Dict[str, Any], actor: Any) -> Dict[str, Any]:
+    status = str(capability.get('status') or 'active').strip().lower()
+    if status not in {'active', 'published'}:
+        raise _TaskSourceError('source_unavailable', 'diagnosis capability is disabled or unpublished')
+
+    owner_user_id = _safe_int(AuthorizationService._capability_owner_user_id(capability))
+    visibility = str(capability.get('visibility') or 'public').strip().lower()
+    if not AuthorizationService.can_access_capability(actor, capability):
+        raise _TaskSourceError('source_forbidden', 'diagnosis capability is not authorized for this user')
+    if actor.is_admin:
+        access_mode = 'admin'
+    elif visibility == 'public':
+        access_mode = 'public'
+    else:
+        access_mode = 'owner'
+
+    return {
+        'status': status,
+        'visibility': visibility,
+        'owner_user_id': owner_user_id,
+        'access_mode': access_mode,
+    }
+
+
+def _normalized_mcp_param_key(value: Any) -> str:
+    return re.sub(r'[^a-z0-9]', '', str(value or '').lower())
+
+
+def _mcp_params_contain_secret(value: Any) -> bool:
+    if isinstance(value, dict):
+        for key, child in value.items():
+            normalized = _normalized_mcp_param_key(key)
+            if any(marker in normalized for marker in _MCP_SECRET_KEY_MARKERS):
+                return True
+            if _mcp_params_contain_secret(child):
+                return True
+    elif isinstance(value, list):
+        return any(_mcp_params_contain_secret(item) for item in value)
+    return False
+
+
+def _mcp_public_tool_schema(tool: Dict[str, Any]) -> Dict[str, Any]:
+    from api.mcp_proxy import public_mcp_tool_definition
+
+    try:
+        raw_schema = public_mcp_tool_definition(tool).get('inputSchema') or {}
+    except ValueError as exc:
+        raise _TaskSourceError('tool_definition_invalid', str(exc)) from exc
+    if raw_schema.get('type') not in (None, 'object'):
+        raise _TaskSourceError('tool_definition_invalid', 'MCP tool definition has an invalid input schema')
+    return _copy_json_safe_value(raw_schema)
+
+
+def _normalize_mcp_tool_params(tool_params: Any, schema: Dict[str, Any]) -> Dict[str, Any]:
+    if not isinstance(tool_params, dict):
+        raise _TaskSourceError('mcp_params_invalid', 'MCP tool_params must be an object')
+    if _mcp_params_contain_secret(tool_params):
+        raise _TaskSourceError(
+            'mcp_params_forbidden',
+            'MCP tool_params cannot contain client connection or credential fields',
+        )
+    properties = schema.get('properties') if isinstance(schema.get('properties'), dict) else {}
+    if schema.get('additionalProperties') is False:
+        unknown = sorted(set(tool_params) - set(properties))
+        if unknown:
+            raise _TaskSourceError('mcp_params_invalid', f"unsupported MCP tool parameter: {unknown[0]}")
+    try:
+        normalized = _normalize_tool_params_with_schema(tool_params, schema)
+    except ValueError as exc:
+        raise _TaskSourceError('mcp_params_invalid', str(exc)) from exc
+    for key, definition in properties.items():
+        if not isinstance(definition, dict) or key not in normalized:
+            continue
+        value = normalized[key]
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            minimum = definition.get('minimum')
+            maximum = definition.get('maximum')
+            if minimum is not None and value < minimum:
+                raise _TaskSourceError('mcp_params_invalid', f'MCP tool parameter is below minimum: {key}')
+            if maximum is not None and value > maximum:
+                raise _TaskSourceError('mcp_params_invalid', f'MCP tool parameter exceeds maximum: {key}')
+    return normalized
+
+
+def _mcp_source_parts(metadata: Dict[str, Any]) -> tuple[int, str, str]:
+    snapshot = metadata.get('source_snapshot') if isinstance(metadata.get('source_snapshot'), dict) else {}
+    metadata_source_id = str(metadata.get('source_id') or '').strip()
+    snapshot_source_id = str(snapshot.get('source_id') or '').strip()
+    if metadata_source_id and snapshot_source_id and not secrets.compare_digest(
+        metadata_source_id,
+        snapshot_source_id,
+    ):
+        raise _TaskSourceError('source_invalid', 'MCP source binding metadata is inconsistent')
+    source_id = metadata_source_id or snapshot_source_id
+
+    metadata_registration_id = _safe_int(metadata.get('registration_id'))
+    snapshot_registration_id = _safe_int(snapshot.get('registration_id'))
+    if metadata.get('registration_id') not in (None, '') and not metadata_registration_id:
+        raise _TaskSourceError('source_invalid', 'MCP registration_id is invalid')
+    if snapshot.get('registration_id') not in (None, '') and not snapshot_registration_id:
+        raise _TaskSourceError('source_invalid', 'MCP source snapshot registration_id is invalid')
+    if (
+        metadata_registration_id
+        and snapshot_registration_id
+        and metadata_registration_id != snapshot_registration_id
+    ):
+        raise _TaskSourceError('source_invalid', 'MCP source binding metadata is inconsistent')
+    registration_id = metadata_registration_id or snapshot_registration_id
+
+    metadata_tool_name = str(metadata.get('tool_name') or '').strip()
+    snapshot_tool_name = str(snapshot.get('tool_name') or '').strip()
+    if metadata_tool_name and snapshot_tool_name and not secrets.compare_digest(
+        metadata_tool_name,
+        snapshot_tool_name,
+    ):
+        raise _TaskSourceError('source_invalid', 'MCP source binding metadata is inconsistent')
+    tool_name = metadata_tool_name or snapshot_tool_name
+    if source_id and (registration_id in (None, '') or not tool_name):
+        source_parts = source_id.split(':', 1)
+        if len(source_parts) == 2:
+            registration_id = registration_id or source_parts[0]
+            tool_name = tool_name or source_parts[1]
+    registration_id = _safe_int(registration_id)
+    if not registration_id or not tool_name or ':' in tool_name:
+        raise _TaskSourceError(
+            'source_invalid',
+            'mcp_tool source_id must use registration_id:tool_name',
+        )
+    canonical_source_id = f'{registration_id}:{tool_name}'
+    if source_id and not secrets.compare_digest(source_id, canonical_source_id):
+        raise _TaskSourceError('source_invalid', 'MCP source_id does not match registration and tool')
+    return registration_id, tool_name, canonical_source_id
+
+
+def _mcp_requested_scope(metadata: Dict[str, Any]):
+    target = metadata.get('target')
+    if not isinstance(target, dict) or not target:
+        raise _TaskSourceError('invalid_scope', 'MCP task requires a stable target scope')
+    from services.agent_harness.contracts import DiagnosisScope
+
+    try:
+        return DiagnosisScope.from_dict(target)
+    except ValueError as exc:
+        raise _TaskSourceError('invalid_scope', f'invalid MCP task target scope: {exc}') from exc
+
+
+def _resolve_mcp_task_source(
+    metadata: Dict[str, Any],
+    user_id: int,
+    *,
+    resolve_connection: bool = False,
+) -> Dict[str, Any]:
+    from api import mcp_proxy
+    from services.agent_harness.contracts import DiagnosisScope
+
+    registration_id, tool_name, source_id = _mcp_source_parts(metadata)
+    token_entry = mcp_proxy.get_user_mcp_token(user_id, registration_id)
+    if not token_entry:
+        raise _TaskSourceError('foreign_owner', 'MCP registration is missing or belongs to another user')
+    if not token_entry.get('is_active'):
+        raise _TaskSourceError('inactive', 'MCP registration is inactive')
+    if mcp_proxy._token_is_expired(token_entry):
+        raise _TaskSourceError('expired', 'MCP registration has expired')
+    allowed_tools = mcp_proxy._persisted_allowed_tools(token_entry)
+    if not allowed_tools:
+        raise _TaskSourceError('invalid_allowlist', 'MCP registration has an invalid tool allowlist')
+    if tool_name not in allowed_tools:
+        raise _TaskSourceError('tool_not_allowed', 'MCP tool is not present in the registration allowlist')
+
+    registrations = mcp_proxy.list_user_mcp_registrations(user_id)
+    registration = next(
+        (item for item in registrations if _safe_int(item.get('id')) == registration_id),
+        None,
+    )
+    if not registration or registration.get('user_id') != user_id:
+        raise _TaskSourceError('foreign_owner', 'MCP registration is not authoritative for this user')
+    tool = next(
+        (
+            item
+            for item in registration.get('tools') or []
+            if isinstance(item, dict) and item.get('name') == tool_name
+        ),
+        None,
+    )
+    if not tool:
+        raise _TaskSourceError('tool_definition_missing', 'MCP tool definition is unavailable')
+    schema = _mcp_public_tool_schema(tool)
+    tool_params = _normalize_mcp_tool_params(metadata.get('tool_params') or {}, schema)
+
+    scope_data = _json_loads(token_entry.get('scope_json'), {})
+    scope_data.setdefault('scope_type', token_entry.get('scope_type'))
+    try:
+        stable_scope = DiagnosisScope.from_dict(scope_data)
+    except ValueError as exc:
+        raise _TaskSourceError('invalid_scope', f'invalid MCP stable scope: {exc}') from exc
+    requested_scope = _mcp_requested_scope(metadata)
+    if not mcp_proxy.mcp_scopes_match(stable_scope, requested_scope):
+        raise _TaskSourceError('scope_mismatch', 'MCP registration does not match the task stable scope')
+
+    public_tool = mcp_proxy.public_mcp_tool_definition(tool)
+    revision_registration = {
+        'id': registration_id,
+        'user_id': token_entry.get('user_id'),
+        'is_active': token_entry.get('is_active'),
+        'expires_at': token_entry.get('expires_at'),
+        'scope_type': token_entry.get('scope_type'),
+        'scope_json': scope_data,
+        'allowed_tools_json': list(allowed_tools),
+    }
+    definition = {
+        'id': source_id,
+        'source': 'mcp_tool',
+        'source_id': source_id,
+        'registration_id': registration_id,
+        'user_id': token_entry.get('user_id'),
+        'is_active': bool(token_entry.get('is_active')),
+        'tool_name': tool_name,
+        'name': tool.get('name') or tool_name,
+        'description': tool.get('description') or '',
+        'status': 'active',
+        'expires_at': token_entry.get('expires_at'),
+        'scope_type': token_entry.get('scope_type'),
+        'scope_json': scope_data,
+        'allowed_tools': list(allowed_tools),
+        'parameters_schema': schema,
+        'tool_definition': public_tool,
+        'tool_params': tool_params,
+        '__authority__': {'owner_user_id': user_id, 'access_mode': 'owner'},
+    }
+    result = {
+        'execution_source': 'mcp_tool',
+        'source_id': source_id,
+        'registration_id': registration_id,
+        'tool_name': tool_name,
+        'definition': definition,
+        'tool_params': tool_params,
+        'source_revision_digest': mcp_proxy.mcp_source_revision_digest(
+            revision_registration,
+            public_tool,
+        ),
+    }
+    if resolve_connection:
+        resolution, resolution_error = mcp_proxy.resolve_mcp_token_connection(token_entry)
+        if not resolution:
+            raise _TaskSourceError(
+                'mcp_disconnected',
+                resolution_error or 'MCP connection for the current stable-scope target is unavailable',
+            )
+        connection = resolution.get('connection')
+        if connection is None:
+            raise _TaskSourceError('mcp_disconnected', 'resolved MCP connection is unavailable')
+        is_alive = getattr(connection, 'is_alive', None)
+        if callable(is_alive) and not is_alive():
+            raise _TaskSourceError('mcp_disconnected', 'resolved MCP connection is not alive')
+        result['connection'] = connection
+        result['runtime_target'] = {
+            key: value
+            for key, value in (resolution.get('runtime_target') or {}).items()
+            if key not in {'connection_id', 'connection'}
+        }
+    return result
+
+
+def _option_label(name: str, version: str = '') -> str:
+    name = (name or '').strip()
+    version = (version or '').strip()
+    if version and version.lower() not in name.lower():
+        return f'{name}-{version}'
+    return name
+
+
+def _is_archive_path(path: str) -> bool:
+    normalized = (path or '').strip().strip('"\'').lower()
+    return any(normalized.endswith(suffix) for suffix in _TOOL_ARCHIVE_SUFFIXES)
+
+
+def _launch_command_points_to_archive(command: str) -> bool:
+    command = (command or '').strip()
+    if not command:
+        return False
+    try:
+        tokens = shlex.split(command)
+    except ValueError:
+        tokens = command.split()
+    first_token = tokens[0] if tokens else command
+    return _is_archive_path(first_token)
+
+
+def _validate_tool_launch_command(command: Any) -> str:
+    launch_command = (command or '').strip()
+    if _launch_command_points_to_archive(launch_command):
+        raise ValueError(
+            'launch_command 不能指向压缩包；请将压缩包配置到 install_path/archive_path，'
+            '并把 launch_command 配置为解压后的入口命令'
+        )
+    return launch_command
+
+
+def _default_tool_extract_dir(install_path: str) -> str:
+    if not _is_archive_path(install_path):
+        return ''
+    parent = str(Path(install_path).parent).replace('\\', '/')
+    return f'{parent}/current'
+
+
+def _tool_package_manifest(package: Dict[str, Any]) -> Dict[str, Any]:
+    manifest = package.get('source_manifest')
+    if isinstance(manifest, dict):
+        return manifest
+    manifest = _json_loads(package.get('source_manifest_json'), {})
+    return manifest if isinstance(manifest, dict) else {}
+
+
+def _tool_package_parameters_schema(package: Dict[str, Any]) -> Dict[str, Any]:
+    schema = package.get('parameters_schema')
+    if isinstance(schema, str):
+        schema = _json_loads(schema, {})
+    if isinstance(schema, dict) and schema:
+        return schema
+    manifest_schema = _tool_package_manifest(package).get('parameters_schema')
+    return manifest_schema if isinstance(manifest_schema, dict) else {}
+
+
+def _tool_package_source_snapshot(package: Dict[str, Any]) -> Dict[str, Any]:
+    manifest = _tool_package_manifest(package)
+    return {
+        'id': package.get('id'),
+        'source': 'tool_package',
+        'name': package.get('name'),
+        'version': package.get('version'),
+        'tool_type': package.get('tool_type'),
+        'status': package.get('status'),
+        'install_path': package.get('install_path'),
+        'launch_command': package.get('launch_command'),
+        'sha256': package.get('sha256') or '',
+        'supported_systems': package.get('supported_systems') or [],
+        'artifacts': package.get('artifacts') or [],
+        'parameters_schema': _tool_package_parameters_schema(package),
+        'extract_dir': manifest.get('extract_dir') or _default_tool_extract_dir(package.get('install_path') or ''),
+        'executable_path': manifest.get('executable_path') or '',
+        'output_dir': manifest.get('output_dir') or '${TASK_OUTPUT_DIR}',
+    }
+
+
+def _revision_json_value(value: Any, default: Any) -> Any:
+    if isinstance(value, (dict, list)):
+        return value
+    if isinstance(value, str):
+        parsed = _json_loads(value, default)
+        return parsed if isinstance(parsed, type(default)) else default
+    return default
+
+
+def _file_revision_digest(path_value: Any) -> str:
+    path_text = str(path_value or '').strip()
+    if not path_text:
+        return ''
+    try:
+        path = Path(path_text)
+        if not path.exists() or not path.is_file():
+            return ''
+        digest = hashlib.sha256()
+        with path.open('rb') as source_file:
+            for chunk in iter(lambda: source_file.read(1024 * 1024), b''):
+                digest.update(chunk)
+        return digest.hexdigest()
+    except OSError:
+        return ''
+
+
+def _source_revision_semantics(source: str, definition: Dict[str, Any]) -> Dict[str, Any]:
+    source = _normalize_execution_source(source)
+    row = dict(definition or {})
+    authority = row.get('__authority__') if isinstance(row.get('__authority__'), dict) else {}
+    if source == 'script_template':
+        return {
+            'source': source,
+            'id': row.get('id'),
+            'version': row.get('version') or '',
+            'runtime': row.get('runtime') or '',
+            'script_body': row.get('script_body') or '',
+            'default_timeout': row.get('default_timeout'),
+            'tool_package_id': row.get('tool_package_id'),
+            'capability_id': row.get('capability_id'),
+            'status': row.get('status') or '',
+            'risk_level': row.get('risk_level') or '',
+            'parameters_schema': _revision_json_value(row.get('parameters_schema'), {}),
+            'authority': authority,
+        }
+    if source == 'tool_package':
+        artifacts = row.get('artifacts')
+        if not isinstance(artifacts, list):
+            artifacts = _revision_json_value(row.get('artifacts_json'), [])
+        artifact_revisions = []
+        for artifact in artifacts:
+            if not isinstance(artifact, dict):
+                continue
+            artifact_revisions.append({
+                'system': artifact.get('system') or '',
+                'file_name': artifact.get('file_name') or '',
+                'sha256': artifact.get('sha256') or '',
+                'file_revision_digest': _file_revision_digest(artifact.get('file_path')),
+            })
+        return {
+            'source': source,
+            'id': row.get('id'),
+            'name': row.get('name') or '',
+            'version': row.get('version') or '',
+            'tool_type': row.get('tool_type') or '',
+            'status': row.get('status') or '',
+            'launch_command': row.get('launch_command') or '',
+            'install_path': row.get('install_path') or '',
+            'file_name': row.get('file_name') or '',
+            'sha256': row.get('sha256') or '',
+            'file_revision_digest': _file_revision_digest(row.get('file_path')),
+            'source_manifest': row.get('source_manifest')
+            if isinstance(row.get('source_manifest'), dict)
+            else _revision_json_value(row.get('source_manifest_json'), {}),
+            'parameters_schema': _tool_package_parameters_schema(row),
+            'artifacts': artifact_revisions,
+            'authority': authority,
+        }
+    if source == 'diagnosis_capability':
+        handler_files = {}
+        if str(row.get('handler_key') or '').strip():
+            for relative_path in (
+                'services/ai_skill_handler.py',
+                'services/mcp_skill_handler.py',
+            ):
+                handler_files[relative_path] = _file_revision_digest(relative_path)
+        return {
+            'source': source,
+            'id': row.get('id'),
+            'name': row.get('name') or '',
+            'version': row.get('version') or '',
+            'category': row.get('category') or '',
+            'level': row.get('level'),
+            'status': row.get('status') or '',
+            'risk_level': row.get('risk_level') or '',
+            'handler_key': row.get('handler_key') or '',
+            'params_schema': _revision_json_value(
+                row.get('params_schema') or row.get('parameters_schema') or row.get('param_schema'),
+                {},
+            ),
+            'handler_files': handler_files,
+            'authority': authority,
+        }
+    if source == 'mcp_tool':
+        from api.mcp_proxy import mcp_source_revision_semantics
+
+        registration = {
+            'id': row.get('registration_id'),
+            'user_id': row.get('user_id') or authority.get('owner_user_id'),
+            'is_active': row.get('is_active', str(row.get('status') or '').lower() == 'active'),
+            'expires_at': row.get('expires_at') or '',
+            'scope_type': row.get('scope_type') or '',
+            'scope_json': _revision_json_value(row.get('scope_json'), {}),
+            'allowed_tools_json': row.get('allowed_tools') or [],
+        }
+        tool = row.get('tool_definition') if isinstance(row.get('tool_definition'), dict) else {
+            'name': row.get('tool_name') or row.get('name') or '',
+            'description': row.get('description') or '',
+            'inputSchema': row.get('parameters_schema') or {},
+        }
+        return mcp_source_revision_semantics(registration, tool)
+    raise ValueError('unsupported source revision type')
+
+
+def _source_revision_digest(source: str, definition: Dict[str, Any]) -> str:
+    semantics = _source_revision_semantics(source, definition)
+    payload = json.dumps(
+        semantics,
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(',', ':'),
+        allow_nan=False,
+    )
+    return hashlib.sha256(payload.encode('utf-8')).hexdigest()
+
+
+def _public_source_snapshot(snapshot: Dict[str, Any]) -> Dict[str, Any]:
+    allowed_keys = {
+        'id', 'source', 'name', 'version', 'tool_type', 'status', 'install_path',
+        'sha256', 'supported_systems', 'artifacts', 'parameters_schema', 'extract_dir',
+        'executable_path', 'output_dir', 'runtime', 'default_timeout',
+        'tool_package_id', 'capability_id', 'category', 'level', 'source_id',
+        'registration_id', 'tool_name', 'scope_type',
+    }
+    return {
+        key: value
+        for key, value in snapshot.items()
+        if key in allowed_keys
+    }
+
+
+def _template_source_snapshot(template: Dict[str, Any]) -> Dict[str, Any]:
+    return {
+        'id': template.get('id'),
+        'source': 'script_template',
+        'name': template.get('name'),
+        'runtime': template.get('runtime'),
+        'default_timeout': template.get('default_timeout'),
+        'tool_package_id': template.get('tool_package_id'),
+        'capability_id': template.get('capability_id'),
+    }
+
+
+def _capability_source_snapshot(capability: Dict[str, Any]) -> Dict[str, Any]:
+    return {
+        'id': capability.get('id'),
+        'source': 'diagnosis_capability',
+        'name': capability.get('name'),
+        'category': capability.get('category'),
+        'level': capability.get('level'),
+        'handler_key': capability.get('handler_key'),
+        'status': capability.get('status'),
+    }
+
+
+def _mcp_source_snapshot(definition: Dict[str, Any]) -> Dict[str, Any]:
+    return _public_source_snapshot({
+        'id': definition.get('source_id'),
+        'source': 'mcp_tool',
+        'source_id': definition.get('source_id'),
+        'registration_id': definition.get('registration_id'),
+        'tool_name': definition.get('tool_name'),
+        'name': definition.get('name'),
+        'status': definition.get('status'),
+        'scope_type': definition.get('scope_type'),
+        'parameters_schema': definition.get('parameters_schema') or {},
+    })
+
+
+def _user_can_use_capability(
+    capability: Dict[str, Any],
+    user_id: int,
+    user_role: str = 'user',
+) -> bool:
+    actor = SimpleNamespace(
+        id=user_id,
+        is_admin=user_role == 'admin',
+    )
+    return AuthorizationService.can_access_capability(actor, capability)
+
+
+def _current_user_can_use_capability(capability: Dict[str, Any]) -> bool:
+    user_role = current_user.role if hasattr(current_user, 'role') else 'user'
+    return _user_can_use_capability(capability, current_user.id, user_role)
+
+
+def _tool_package_has_task_entrypoint(package: Dict[str, Any]) -> bool:
+    return bool((package.get('launch_command') or '').strip() or (package.get('install_path') or '').strip())
+
+
+def _tool_package_entrypoint_error(package: Dict[str, Any]) -> str:
+    launch_command = (package.get('launch_command') or '').strip()
+    install_path = (package.get('install_path') or '').strip()
+    manifest = _tool_package_manifest(package)
+    executable_path = (
+        (manifest.get('executable_path') or '').strip()
+        or (package.get('executable_path') or '').strip()
+    )
+    try:
+        _validate_tool_launch_command(launch_command)
+    except ValueError as exc:
+        return str(exc)
+    if _is_archive_path(install_path) and not launch_command and not executable_path:
+        return '压缩包工具必须配置 launch_command 或 executable_path，不能直接执行压缩包'
+    return ''
+
+
+def _tool_package_has_local_artifact(package: Dict[str, Any]) -> bool:
+    file_path = (package.get('file_path') or '').strip()
+    if file_path:
+        path = Path(file_path)
+        if path.exists() and path.is_file():
+            return True
+
+    artifacts = package.get('artifacts')
+    if not isinstance(artifacts, list):
+        artifacts = _json_loads(package.get('artifacts_json'), [])
+    if isinstance(artifacts, list):
+        for artifact in artifacts:
+            if not isinstance(artifact, dict):
+                continue
+            artifact_path = (artifact.get('file_path') or '').strip()
+            if artifact_path:
+                path = Path(artifact_path)
+                if path.exists() and path.is_file():
+                    return True
+
+    is_builtin_arthas = (
+        bool(package.get('is_builtin'))
+        or package.get('source_type') == 'builtin'
+    ) and (
+        package.get('tool_type') == 'arthas'
+        or package.get('file_name') == 'arthas-boot.jar'
+        or package.get('name') == 'builtin-arthas-offline'
+    )
+    return bool(is_builtin_arthas and Path(_BUILTIN_ARTHAS_PATH).exists())
+
+
+def _tool_package_task_source_unavailable_reason(
+    package: Dict[str, Any],
+    allow_metadata_only: bool = False,
+) -> str:
+    if not _tool_package_has_task_entrypoint(package):
+        return '工具包缺少 launch_command 或 install_path，不能作为任务来源'
+    entrypoint_error = _tool_package_entrypoint_error(package)
+    if entrypoint_error:
+        return entrypoint_error
+    if allow_metadata_only:
+        return ''
+    if not _tool_package_has_local_artifact(package):
+        return '工具包缺少可分发制品，请先在工具箱上传、下载或验证后再创建任务'
+    return ''
+
+
+def _tool_package_is_task_selectable(
+    package: Dict[str, Any],
+    allow_metadata_only: bool = False,
+) -> bool:
+    return not _tool_package_task_source_unavailable_reason(package, allow_metadata_only)
+
+
+def _tool_package_to_option(package: Dict[str, Any]) -> Dict[str, Any]:
+    snapshot = _tool_package_source_snapshot(package)
+    revision_digest = _source_revision_digest('tool_package', package)
+    parameters_schema = _tool_package_parameters_schema(package)
+    return {
+        'source': 'tool_package',
+        'id': package.get('id'),
+        'name': package.get('name') or f"tool-{package.get('id')}",
+        'label': _option_label(package.get('name'), package.get('version')),
+        'description': package.get('description') or package.get('usage_markdown') or '',
+        'category': package.get('tool_type') or 'tool',
+        'version': package.get('version') or '',
+        'status': package.get('status') or 'active',
+        'runtime': 'shell',
+        'risk_level': 'medium',
+        'tool_package_id': package.get('id'),
+        'capability_id': None,
+        'template_id': None,
+        'has_launch_command': bool((package.get('launch_command') or '').strip()),
+        'install_path': package.get('install_path') or '',
+        'archive_path': package.get('install_path') if _is_archive_path(package.get('install_path') or '') else '',
+        'extract_dir': snapshot.get('extract_dir') or '',
+        'executable_path': snapshot.get('executable_path') or '',
+        'output_dir': snapshot.get('output_dir') or '${TASK_OUTPUT_DIR}',
+        'params_schema': parameters_schema,
+        'parameters_schema': parameters_schema,
+        'requires_distribution': True,
+        'source_snapshot': _public_source_snapshot(snapshot),
+        'source_revision_digest': revision_digest,
+    }
+
+
+def _template_to_option(template: Dict[str, Any]) -> Dict[str, Any]:
+    template = _row_to_template(template)
+    snapshot = _template_source_snapshot(template)
+    revision_digest = _source_revision_digest('script_template', template)
+    capability_status = (template.get('capability_status') or '').strip().lower()
+    publication_status = (
+        'published'
+        if template.get('capability_id') and capability_status in {'active', 'published'}
+        else 'draft'
+    )
+    return {
+        'source': 'script_template',
+        'id': template.get('id'),
+        'name': template.get('name') or f"template-{template.get('id')}",
+        'label': template.get('name') or f"template-{template.get('id')}",
+        'description': template.get('description') or '',
+        'category': 'script_template',
+        'version': str(template.get('version') or ''),
+        'status': publication_status,
+        'publication_status': publication_status,
+        'created_by': template.get('created_by'),
+        'owner_user_id': template.get('created_by'),
+        'runtime': template.get('runtime') or 'shell',
+        'risk_level': template.get('risk_level') or 'medium',
+        'tool_package_id': template.get('tool_package_id'),
+        'capability_id': template.get('capability_id'),
+        'template_id': template.get('id'),
+        'install_path': '',
+        'params_schema': template.get('parameters_schema') or {},
+        'parameters_schema': template.get('parameters_schema') or {},
+        'requires_distribution': bool(template.get('tool_package_id')),
+        'source_snapshot': snapshot,
+        'source_revision_digest': revision_digest,
+    }
+
+
+def _capability_to_option(capability: Dict[str, Any]) -> Dict[str, Any]:
+    snapshot = _capability_source_snapshot(capability)
+    revision_digest = _source_revision_digest('diagnosis_capability', capability)
+    params_schema = _json_loads(
+        capability.get('params_schema') or capability.get('parameters_schema') or capability.get('param_schema'),
+        {}
+    )
+    return {
+        'source': 'diagnosis_capability',
+        'id': capability.get('id'),
+        'name': capability.get('name') or f"capability-{capability.get('id')}",
+        'label': capability.get('name') or f"capability-{capability.get('id')}",
+        'description': capability.get('description') or '',
+        'version': str(capability.get('version') or ''),
+        'status': capability.get('status') or 'active',
+        'runtime': 'arthas',
+        'risk_level': capability.get('risk_level') or 'medium',
+        'category': capability.get('category'),
+        'level': capability.get('level'),
+        'tool_package_id': None,
+        'capability_id': capability.get('id'),
+        'template_id': None,
+        'install_path': '',
+        'params_schema': params_schema,
+        'parameters_schema': params_schema,
+        'requires_distribution': False,
+        'source_snapshot': _public_source_snapshot(snapshot),
+        'source_revision_digest': revision_digest,
+    }
+
+
+def _tool_param_to_text(value: Any) -> str:
+    if value is None:
+        return ''
+    if isinstance(value, bool):
+        return 'true' if value else 'false'
+    if isinstance(value, (dict, list)):
+        return _json_dumps(value)
+    return str(value)
+
+
+def _tool_param_env_name(key: str) -> str:
+    name = re.sub(r'[^A-Za-z0-9_]', '_', str(key or '').strip()).upper()
+    name = re.sub(r'_+', '_', name).strip('_')
+    return f'TOOL_PARAM_{name or "VALUE"}'
+
+
+def _render_tool_launch_command(command_template: str, tool_params: Dict[str, Any]) -> str:
+    """Render ${param} / ${param:-default} in launch_command with shell-safe values."""
+    params = tool_params or {}
+
+    def replace_default(match):
+        key = match.group(1)
+        default = match.group(2)
+        value = params.get(key, default)
+        if value in (None, ''):
+            value = default
+        return shlex.quote(_tool_param_to_text(value))
+
+    command = re.sub(r'\$\{([A-Za-z0-9_.-]+):-([^}]*)\}', replace_default, command_template or '')
+
+    def replace_param(match):
+        key = match.group(1)
+        if key not in params:
+            return match.group(0)
+        return shlex.quote(_tool_param_to_text(params.get(key)))
+
+    return re.sub(r'\$\{([A-Za-z0-9_.-]+)\}', replace_param, command)
+
+
+def _tool_param_env_lines(tool_params: Dict[str, Any]) -> list[str]:
+    lines = []
+    for key in sorted((tool_params or {}).keys()):
+        env_name = _tool_param_env_name(key)
+        env_value = shlex.quote(_tool_param_to_text(tool_params.get(key)))
+        lines.append(f'export {env_name}={env_value}')
+    return lines
+
+
+def _copy_json_safe_value(value: Any) -> Any:
+    try:
+        return json.loads(json.dumps(value, ensure_ascii=False))
+    except (TypeError, ValueError):
+        return value
+
+
+def _tool_param_matches_type(value: Any, expected_type: str) -> bool:
+    if expected_type == 'string':
+        return isinstance(value, str)
+    if expected_type == 'integer':
+        return isinstance(value, int) and not isinstance(value, bool)
+    if expected_type == 'number':
+        return isinstance(value, (int, float)) and not isinstance(value, bool)
+    if expected_type == 'boolean':
+        return isinstance(value, bool)
+    if expected_type == 'array':
+        return isinstance(value, list)
+    if expected_type == 'object':
+        return isinstance(value, dict)
+    return True
+
+
+def _normalize_tool_params_with_schema(tool_params: Dict[str, Any], schema: Dict[str, Any]) -> Dict[str, Any]:
+    params = dict(tool_params or {})
+    if not isinstance(schema, dict):
+        return params
+    properties = schema.get('properties') if isinstance(schema.get('properties'), dict) else {}
+    required = schema.get('required') if isinstance(schema.get('required'), list) else []
+
+    for key, prop in properties.items():
+        if not isinstance(prop, dict) or 'default' not in prop:
+            continue
+        if key not in params or params.get(key) in (None, ''):
+            params[key] = _copy_json_safe_value(prop.get('default'))
+
+    missing = [
+        str(key)
+        for key in required
+        if params.get(str(key)) in (None, '')
+    ]
+    if missing:
+        raise ValueError('工具参数缺少必填项: ' + ', '.join(missing))
+
+    for key, prop in properties.items():
+        if not isinstance(prop, dict) or key not in params or params.get(key) in (None, ''):
+            continue
+        value = params.get(key)
+        expected_types = prop.get('type')
+        if isinstance(expected_types, str):
+            expected_types = [expected_types]
+        if isinstance(expected_types, list) and expected_types:
+            if not any(_tool_param_matches_type(value, str(item)) for item in expected_types):
+                raise ValueError(f'工具参数类型不匹配: {key} 应为 {"/".join(map(str, expected_types))}')
+        enum_values = prop.get('enum')
+        if isinstance(enum_values, list) and enum_values and value not in enum_values:
+            raise ValueError(f'工具参数取值不合法: {key}')
+    return params
+
+
+def _build_tool_package_script(package: Dict[str, Any], tool_params: Optional[Dict[str, Any]] = None) -> str:
+    launch_command = _validate_tool_launch_command(package.get('launch_command'))
+    install_path = (package.get('install_path') or '').strip()
+    if not launch_command and not install_path:
+        raise ValueError('tool_package requires launch_command or install_path')
+    tool_params = tool_params if isinstance(tool_params, dict) else {}
+    manifest = _tool_package_manifest(package)
+    tool_params = _normalize_tool_params_with_schema(tool_params, _tool_package_parameters_schema(package))
+    is_archive_install = _is_archive_path(install_path)
+    extract_dir = (
+        (manifest.get('extract_dir') or '').strip()
+        or (package.get('extract_dir') or '').strip()
+        or _default_tool_extract_dir(install_path)
+    )
+    executable_path = (
+        (manifest.get('executable_path') or '').strip()
+        or (package.get('executable_path') or '').strip()
+    )
+    if is_archive_install and not launch_command and not executable_path:
+        raise ValueError('压缩包工具必须配置 launch_command 或 executable_path，不能直接执行压缩包')
+
+    lines = [
+        'set -e',
+        f"# Task Center tool package: {shlex.quote(str(package.get('name') or 'tool'))}",
+        'TASK_RUN_ID="${TASK_RUN_ID:-manual}"',
+        'if [ -z "${TASK_OUTPUT_DIR:-}" ]; then',
+        '  if [ "$TASK_RUN_ID" = "manual" ]; then',
+        '    TASK_OUTPUT_DIR="$(mktemp -d /tmp/task-center-run-XXXXXX)"',
+        '  else',
+        '    TASK_OUTPUT_DIR="/tmp/task-center-runs/$TASK_RUN_ID"',
+        '  fi',
+        'fi',
+        'mkdir -p "$TASK_OUTPUT_DIR"',
+        'export TASK_RUN_ID TASK_OUTPUT_DIR',
+        'echo "TASK_OUTPUT_DIR=$TASK_OUTPUT_DIR"',
+    ]
+    lines.extend(_tool_param_env_lines(tool_params))
+    if install_path:
+        lines.append(f"TOOL_INSTALL_PATH={shlex.quote(install_path)}")
+        lines.append('TOOL_INSTALL_DIR="$(dirname "$TOOL_INSTALL_PATH")"')
+        lines.append('export TOOL_INSTALL_PATH TOOL_INSTALL_DIR')
+        if is_archive_install:
+            if extract_dir:
+                lines.append(f"TOOL_EXTRACT_DIR={shlex.quote(extract_dir)}")
+            else:
+                lines.append('TOOL_EXTRACT_DIR="${TOOL_INSTALL_DIR}/current"')
+            lines.append('export TOOL_EXTRACT_DIR')
+            lines.append('mkdir -p "$TOOL_EXTRACT_DIR"')
+            lines.append('case "$TOOL_INSTALL_PATH" in')
+            lines.append('  *.tar.gz|*.tgz) tar -xzf "$TOOL_INSTALL_PATH" -C "$TOOL_EXTRACT_DIR" ;;')
+            lines.append('  *.zip) unzip -oq "$TOOL_INSTALL_PATH" -d "$TOOL_EXTRACT_DIR" ;;')
+            lines.append('  *) echo "unsupported archive: $TOOL_INSTALL_PATH" >&2; exit 2 ;;')
+            lines.append('esac')
+            if executable_path:
+                lines.append(f"TOOL_EXECUTABLE={shlex.quote(executable_path)}")
+                lines.append('export TOOL_EXECUTABLE')
+                lines.append('chmod +x "$TOOL_EXECUTABLE" 2>/dev/null || true')
+            lines.append('cd "$TOOL_EXTRACT_DIR"')
+        else:
+            lines.append('if [ -n "$TOOL_INSTALL_PATH" ]; then')
+            lines.append('  cd "$TOOL_INSTALL_DIR" 2>/dev/null || true')
+            lines.append('fi')
+    if executable_path and not is_archive_install:
+        lines.append(f"TOOL_EXECUTABLE={shlex.quote(executable_path)}")
+        lines.append('export TOOL_EXECUTABLE')
+        lines.append('chmod +x "$TOOL_EXECUTABLE" 2>/dev/null || true')
+    if launch_command:
+        rendered_command = _render_tool_launch_command(launch_command, tool_params)
+        lines.append(f"TOOL_LAUNCH_COMMAND={shlex.quote(rendered_command)}")
+        lines.append('eval "$TOOL_LAUNCH_COMMAND"')
+    elif executable_path:
+        lines.append('"$TOOL_EXECUTABLE"')
+    else:
+        lines.append('if [ -x "$TOOL_INSTALL_PATH" ]; then')
+        lines.append('  "$TOOL_INSTALL_PATH"')
+        lines.append('else')
+        lines.append('  sh "$TOOL_INSTALL_PATH"')
+        lines.append('fi')
+    return '\n'.join(lines) + '\n'
 
 
 def _normalize_tool_type(value: Any) -> str:
@@ -653,6 +1797,10 @@ def _normalize_tool_artifacts(entry: Dict[str, Any], supported_systems: Optional
             'file_name': file_name,
             'install_path': (artifact.get('install_path') or entry.get('install_path') or '').strip(),
             'archive_member': (artifact.get('archive_member') or '').strip(),
+            'file_path': (artifact.get('file_path') or '').strip(),
+            'file_size': int(artifact.get('file_size') or 0),
+            'sha256': (artifact.get('sha256') or '').strip(),
+            'downloaded_at': (artifact.get('downloaded_at') or '').strip(),
         })
     return result
 
@@ -663,6 +1811,10 @@ def _catalog_entry_to_package(entry: Dict[str, Any]) -> Dict[str, Any]:
     if not supported_systems:
         supported_systems = _normalize_supported_systems([a.get('system') for a in artifacts])
     primary_artifact = artifacts[0] if artifacts else {}
+    entry_manifest = entry.get('source_manifest') if isinstance(entry.get('source_manifest'), dict) else {}
+    parameters_schema = entry.get('parameters_schema') or entry_manifest.get('parameters_schema') or {}
+    install_path = (entry.get('install_path') or primary_artifact.get('install_path') or '').strip()
+    launch_command = _validate_tool_launch_command(entry.get('launch_command'))
     return {
         'name': (entry.get('name') or '').strip(),
         'description': (entry.get('description') or '').strip(),
@@ -671,16 +1823,23 @@ def _catalog_entry_to_package(entry: Dict[str, Any]) -> Dict[str, Any]:
         'version': (entry.get('version') or '').strip(),
         'tool_type': _normalize_tool_type(entry.get('tool_type')),
         'file_name': secure_filename(entry.get('file_name') or primary_artifact.get('file_name') or Path(entry.get('source_url') or '').name) or 'tool.bin',
-        'install_path': (entry.get('install_path') or primary_artifact.get('install_path') or '').strip(),
+        'install_path': install_path,
         'supported_systems_json': _json_dumps(supported_systems),
         'artifacts_json': _json_dumps(artifacts),
         'usage_markdown': (entry.get('usage_markdown') or '').strip(),
-        'launch_command': (entry.get('launch_command') or '').strip(),
+        'launch_command': launch_command,
+        'is_builtin': bool(entry.get('is_builtin')),
         'source_manifest_json': _json_dumps({
             'catalog': _TOOL_CATALOG_SOURCE,
             'supported_systems': supported_systems,
             'source_url': entry.get('source_url') or '',
             'artifacts': artifacts,
+            'local_artifacts': any((artifact.get('file_path') or '') for artifact in artifacts),
+            'archive_path': entry_manifest.get('archive_path') or install_path,
+            'extract_dir': entry_manifest.get('extract_dir') or _default_tool_extract_dir(install_path),
+            'executable_path': entry_manifest.get('executable_path') or '',
+            'output_dir': entry_manifest.get('output_dir') or '${TASK_OUTPUT_DIR}',
+            'parameters_schema': parameters_schema if isinstance(parameters_schema, dict) else {},
         }),
     }
 
@@ -693,7 +1852,7 @@ def _first_value(data: Dict[str, Any], *keys: str) -> Any:
 
 
 def _normalize_catalog_import_entry(entry: Dict[str, Any]) -> Dict[str, Any]:
-    """兼容飞书表格导出字段和后端参考目录字段。"""
+    """兼容表格导出字段和后端参考目录字段。"""
     if not isinstance(entry, dict):
         raise ValueError('工具目录条目必须是对象')
     artifacts = _first_value(entry, 'artifacts', 'Artifacts', '文件清单', '多系统文件')
@@ -729,10 +1888,10 @@ def _normalize_catalog_import_entry(entry: Dict[str, Any]) -> Dict[str, Any]:
 def _parse_catalog_import_payload(data: Any) -> tuple[list, bool]:
     """解析参考工具导入 payload，支持 JSON 数组、{tools}、{csv}/{content}。"""
     if isinstance(data, list):
-        return data, True
+        return data, False
     if not isinstance(data, dict):
         raise ValueError('导入内容必须是 JSON 对象或数组')
-    download = data.get('download', True) is not False
+    download = data.get('download') is True
     raw_entries = data.get('tools') or data.get('entries') or data.get('rows')
     if raw_entries is None:
         csv_text = data.get('csv') or data.get('content') or ''
@@ -748,7 +1907,7 @@ def _parse_catalog_import_payload(data: Any) -> tuple[list, bool]:
 
 
 def _parse_catalog_csv(text: str) -> list:
-    """解析飞书/表格导出的 CSV 为工具目录条目。"""
+    """解析表格导出的 CSV 为工具目录条目。"""
     reader = csv.DictReader(io.StringIO(text.strip('\ufeff\r\n ')))
     rows = []
     for row in reader:
@@ -760,6 +1919,64 @@ def _parse_catalog_csv(text: str) -> list:
         if any(cleaned.values()):
             rows.append(cleaned)
     return rows
+
+
+def _catalog_entry_has_download_sources(entry: Dict[str, Any]) -> bool:
+    artifacts = entry.get('artifacts')
+    if isinstance(artifacts, list):
+        return any((artifact or {}).get('source_url') for artifact in artifacts if isinstance(artifact, dict))
+    return bool(entry.get('source_url'))
+
+
+def _catalog_package_without_download(entry: Dict[str, Any]) -> Dict[str, Any]:
+    package = _catalog_entry_to_package(entry)
+    artifacts = _json_loads(package.get('artifacts_json'), [])
+    available_artifacts = []
+    iter_artifacts = artifacts if isinstance(artifacts, list) else []
+    for artifact in iter_artifacts:
+        file_path = artifact.get('file_path') or ''
+        path = Path(file_path) if file_path else None
+        if path and path.exists() and path.stat().st_size > 0:
+            artifact['file_size'] = path.stat().st_size
+            artifact['sha256'] = artifact.get('sha256') or _sha256_file(path)
+            artifact['downloaded_at'] = artifact.get('downloaded_at') or _now_text()
+            available_artifacts.append(artifact)
+    primary = next(
+        (a for a in available_artifacts if (a.get('system') or '').lower() in ('linux', 'linux-x64', 'universal')),
+        available_artifacts[0] if available_artifacts else None,
+    )
+    if primary:
+        package.update({
+            'file_path': primary.get('file_path') or '',
+            'file_name': primary.get('file_name') or package.get('file_name') or '',
+            'file_size': int(primary.get('file_size') or 0),
+            'sha256': primary.get('sha256') or '',
+            'install_path': primary.get('install_path') or package.get('install_path') or '',
+            'artifacts_json': _json_dumps(artifacts),
+            'status': 'active',
+            'downloaded_at': primary.get('downloaded_at') or _now_text(),
+            'last_verified_at': _now_text(),
+        })
+    else:
+        package.update({
+            'file_path': '',
+            'file_size': 0,
+            'sha256': '',
+            'status': 'inactive',
+            'downloaded_at': '',
+            'last_verified_at': '',
+        })
+    manifest = _json_loads(package.get('source_manifest_json'), {})
+    manifest['requires_upload'] = not bool(primary)
+    manifest['local_artifacts'] = bool(primary)
+    manifest['note'] = (
+        'catalog metadata with local prebuilt artifacts'
+        if primary else
+        'catalog metadata only; upload artifacts from backend'
+    )
+    package['source_manifest_json'] = _json_dumps(manifest)
+    package['is_builtin'] = bool(entry.get('is_builtin'))
+    return package
 
 
 def _upsert_tool_package_from_catalog(package: Dict[str, Any]) -> Dict[str, Any]:
@@ -783,6 +2000,7 @@ def _upsert_tool_package_from_catalog(package: Dict[str, Any]) -> Dict[str, Any]
         'downloaded_at': package.get('downloaded_at', ''),
         'last_verified_at': package.get('last_verified_at', ''),
         'status': package.get('status', 'inactive'),
+        'is_builtin': 1 if package.get('is_builtin') else 0,
         'updated_at': _now_text(),
     }
     if existing:
@@ -792,7 +2010,6 @@ def _upsert_tool_package_from_catalog(package: Dict[str, Any]) -> Dict[str, Any]
         package_id = db.insert('tool_packages', {
             'name': package['name'],
             **payload,
-            'is_builtin': 0,
             'created_by': current_user.id,
         })
     row = db.fetch_one('SELECT * FROM tool_packages WHERE id = ?', (package_id,))
@@ -879,8 +2096,10 @@ def _download_catalog_tool(entry: Dict[str, Any]) -> Dict[str, Any]:
 
 def _catalog_artifact_path(package: Dict[str, Any], artifact: Dict[str, Any]) -> Path:
     """返回参考目录 artifact 在本机缓存中的稳定路径。"""
-    system = artifact.get('system') or 'universal'
-    target_dir = _TOOL_PACKAGE_ROOT / 'catalog' / _normalize_tool_type(package['tool_type']) / package['name'] / system
+    system = (artifact.get('system') or 'universal').strip().lower()
+    target_dir = _TOOL_PACKAGE_ROOT / 'catalog' / package['name']
+    if system != 'universal':
+        target_dir = target_dir / system
     return target_dir / (artifact.get('file_name') or package['file_name'])
 
 
@@ -915,6 +2134,133 @@ def _sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 
+def _safe_run_id(value: Any) -> str:
+    run_id = str(value or '').strip()
+    if not re.fullmatch(r'[A-Za-z0-9_-]{1,80}', run_id):
+        raise ValueError('run_id 不合法')
+    return run_id
+
+
+def _run_artifact_dir(run_id: str) -> Path:
+    safe_run_id = _safe_run_id(run_id)
+    base = _OUTPUT_ROOT.resolve()
+    artifact_dir = (_OUTPUT_ROOT / safe_run_id / 'artifacts').resolve()
+    try:
+        artifact_dir.relative_to(base)
+    except ValueError as exc:
+        raise ValueError('产物目录不合法') from exc
+    return artifact_dir
+
+
+def _safe_artifact_relative_path(value: Any) -> str:
+    text = str(value or '').replace('\\', '/').strip()
+    while text.startswith('./'):
+        text = text[2:]
+    path = PurePosixPath(text)
+    if not text or path.is_absolute() or '..' in path.parts:
+        return ''
+    safe_parts = []
+    for part in path.parts:
+        if not part or part == '.':
+            continue
+        safe = secure_filename(part)
+        if not safe:
+            safe = hashlib.sha1(part.encode('utf-8', errors='ignore')).hexdigest()[:10]
+        safe_parts.append(safe)
+    return '/'.join(safe_parts)
+
+
+def _artifact_id(relative_path: str) -> str:
+    return hashlib.sha1(relative_path.encode('utf-8')).hexdigest()[:16]
+
+
+def _artifact_download_url(run_id: str, artifact_id: str) -> str:
+    return f'/api/tasks/runs/{run_id}/artifacts/{artifact_id}/download'
+
+
+def _artifact_entry(run_id: str, relative_path: str, local_path: Path,
+                    pod_path: str = '') -> Dict[str, Any]:
+    relative_path = _safe_artifact_relative_path(relative_path)
+    size = local_path.stat().st_size if local_path.exists() else 0
+    artifact_id = _artifact_id(relative_path)
+    content_type = mimetypes.guess_type(relative_path)[0] or 'application/octet-stream'
+    return {
+        'id': artifact_id,
+        'name': relative_path,
+        'relative_path': relative_path,
+        'size': size,
+        'sha256': _sha256_file(local_path) if local_path.exists() and local_path.is_file() else '',
+        'pod_path': pod_path,
+        'local_path': str(local_path).replace('\\', '/'),
+        'download_url': _artifact_download_url(run_id, artifact_id),
+        'content_type': content_type,
+    }
+
+
+def _index_local_run_artifacts(run_id: str, artifact_dir: Path) -> list[Dict[str, Any]]:
+    artifact_dir = artifact_dir.resolve()
+    if not artifact_dir.exists() or not artifact_dir.is_dir():
+        return []
+    entries = []
+    for path in sorted(artifact_dir.rglob('*')):
+        if not path.is_file():
+            continue
+        relative_path = path.relative_to(artifact_dir).as_posix()
+        safe_relative_path = _safe_artifact_relative_path(relative_path)
+        if not safe_relative_path:
+            continue
+        entries.append(_artifact_entry(run_id, safe_relative_path, path))
+        if len(entries) >= _MAX_TASK_ARTIFACTS:
+            break
+    return entries
+
+
+def _collect_pod_run_artifacts(run_id: str, runner: Any, target: Dict[str, str],
+                               pod_output_dir: str, local_artifact_dir: Path) -> tuple[list[Dict[str, Any]], str]:
+    list_cmd = (
+        f'if [ -d {shlex.quote(pod_output_dir)} ]; then '
+        f'cd {shlex.quote(pod_output_dir)} && find . -type f | sed "s#^\\./##"; '
+        'fi'
+    )
+    rc, stdout, stderr = runner.exec_pod(
+        target['namespace'],
+        target['pod_name'],
+        _target_container_name(target),
+        list_cmd,
+        timeout=30,
+    )
+    if rc != 0:
+        return [], (stderr or stdout or '产物目录扫描失败')[:1000]
+
+    artifacts = []
+    errors = []
+    seen = set()
+    local_artifact_dir.mkdir(parents=True, exist_ok=True)
+    for line in (stdout or '').splitlines():
+        original_relative_path = line.strip()
+        safe_relative_path = _safe_artifact_relative_path(original_relative_path)
+        if not safe_relative_path or safe_relative_path in seen:
+            continue
+        seen.add(safe_relative_path)
+        pod_file_path = f"{pod_output_dir.rstrip('/')}/{original_relative_path.lstrip('./')}"
+        local_path = local_artifact_dir / safe_relative_path
+        local_path.parent.mkdir(parents=True, exist_ok=True)
+        rc_cp, out_cp, err_cp = runner.cp_from_pod(
+            target['namespace'],
+            target['pod_name'],
+            _target_container_name(target),
+            pod_file_path,
+            str(local_path),
+        )
+        if rc_cp == 0 and local_path.exists() and local_path.is_file():
+            artifacts.append(_artifact_entry(run_id, safe_relative_path, local_path, pod_file_path))
+        else:
+            errors.append(f'{original_relative_path}: {err_cp or out_cp or "下载失败"}')
+        if len(artifacts) >= _MAX_TASK_ARTIFACTS:
+            break
+    return artifacts, '; '.join(errors)[:1000]
+
+
 def _resolve_tool_file_path(tool_row: Dict[str, Any]) -> Optional[Path]:
     """解析工具包本地文件路径，兼容历史内置 Arthas 记录。"""
     file_path = tool_row.get('file_path') or ''
@@ -940,7 +2286,7 @@ def _select_tool_artifact(tool_row: Dict[str, Any], artifact_system: str = '') -
     if not isinstance(artifacts, list) or not artifacts:
         return None
     requested = (artifact_system or '').strip().lower()
-    preferred_systems = [requested] if requested else ['linux-x64', 'universal']
+    preferred_systems = [requested] if requested else ['linux', 'linux-x64', 'universal']
     for system in preferred_systems:
         for artifact in artifacts:
             if (artifact.get('system') or '').lower() == system and artifact.get('file_path'):
@@ -993,10 +2339,164 @@ def _validate_java_source_filename(value: Any) -> str:
 def _row_to_run(row: Dict[str, Any], include_logs: bool = False) -> Dict[str, Any]:
     item = dict(row)
     item['target'] = _json_loads(item.pop('target_json', None), {})
-    if not include_logs:
+    item['params'] = _json_loads(item.pop('params_json', None), {})
+    item['result'] = _json_loads(item.pop('result_json', None), None)
+    item['connection_snapshot'] = _json_loads(item.pop('connection_snapshot_json', None), {})
+    item['capability_snapshot'] = _json_loads(item.pop('capability_snapshot_json', None), {})
+    item['execution_source'] = item['params'].get('execution_source') or item.get('execution_type') or 'inline_script'
+    item['source_snapshot'] = item['params'].get('source_snapshot') or item['capability_snapshot'] or {}
+    item['tool_params'] = item['params'].get('tool_params') if isinstance(item['params'].get('tool_params'), dict) else {}
+    item['tool_package_id'] = item['params'].get('tool_package_id')
+    item['capability_id'] = item['params'].get('capability_id')
+    item['template_id'] = item['params'].get('template_id') or item.get('template_id')
+    item['rendered_tool_command'] = item['params'].get('rendered_tool_command') or ''
+    item['run_id'] = item.get('id')
+    item['execution_id'] = item.get('id')
+    summary = item['result'].get('summary', {}) if isinstance(item.get('result'), dict) else {}
+    if include_logs and item['execution_source'] == 'mcp_tool':
+        item.pop('stdout', None)
+        item.pop('stderr', None)
+        item['log_preview'] = None
+    elif include_logs:
+        item['stdout'] = summary.get('stdout', '')
+        item['stderr'] = summary.get('stderr', '')
+        log_path = item.get('log_path') or (
+            item['result'].get('log_ref', {}).get('path')
+            if isinstance(item.get('result'), dict) else ''
+        )
+        if log_path:
+            try:
+                item['log_preview'] = _run_log_store().read_preview(log_path)
+            except (FileNotFoundError, OSError, ValueError):
+                item['log_preview'] = None
+    else:
         item.pop('stdout', None)
         item.pop('stderr', None)
     return item
+
+
+def _get_run_for_current_user(run_id: str) -> Optional[Dict[str, Any]]:
+    row = db.fetch_one('SELECT * FROM task_logs WHERE id = ?', (_safe_run_id(run_id),))
+    if not row:
+        return None
+    if row.get('user_id') != current_user.id and not _is_admin_user():
+        return None
+    return row
+
+
+def _artifacts_from_run_row(row: Dict[str, Any]) -> list[Dict[str, Any]]:
+    result = _json_loads(row.get('result_json'), {})
+    artifacts = result.get('artifact_refs') if isinstance(result, dict) else []
+    if not artifacts and isinstance(result, dict):
+        artifacts = result.get('artifacts')
+    return artifacts if isinstance(artifacts, list) else []
+
+
+def _persist_run_artifacts(row: Dict[str, Any], artifacts: list[Dict[str, Any]]) -> None:
+    if not row or not artifacts:
+        return
+    run_id = str(row.get('id') or '')
+    result = _json_loads(row.get('result_json'), {})
+    if not isinstance(result, dict):
+        result = {}
+    existing = result.get('artifact_refs')
+    if isinstance(existing, list) and existing == artifacts:
+        return
+    result['artifact_refs'] = artifacts
+    db.update('task_logs', {'result_json': _json_dumps(result)}, 'id = ?', (run_id,))
+
+
+def _run_artifacts_with_local_backfill(row: Dict[str, Any], run_id: str) -> list[Dict[str, Any]]:
+    artifacts = _artifacts_from_run_row(row)
+    if artifacts:
+        return artifacts
+    artifacts = _index_local_run_artifacts(run_id, _run_artifact_dir(run_id))
+    if artifacts:
+        _persist_run_artifacts(row, artifacts)
+    return artifacts
+
+
+def _artifact_local_path_for_download(run_id: str, artifact: Dict[str, Any]) -> Optional[Path]:
+    root = _run_artifact_dir(run_id).resolve()
+    local_path = artifact.get('local_path') or ''
+    candidate = Path(local_path).resolve() if local_path else None
+    if not candidate or not candidate.exists():
+        relative_path = _safe_artifact_relative_path(
+            artifact.get('relative_path') or artifact.get('name') or ''
+        )
+        candidate = (root / relative_path).resolve() if relative_path else None
+    if not candidate:
+        return None
+    try:
+        candidate.relative_to(root)
+    except ValueError:
+        return None
+    return candidate if candidate.exists() and candidate.is_file() else None
+
+
+def _case_evidence_payload(run: Dict[str, Any], data: Dict[str, Any]) -> Dict[str, Any]:
+    target = run.get('target') or {}
+    params = run.get('params') or {}
+    snapshot = run.get('source_snapshot') or run.get('capability_snapshot') or {}
+    evidence_run_ids = data.get('evidence_run_ids_json') or data.get('evidence_run_ids') or [run.get('id') or run.get('run_id')]
+    if not isinstance(evidence_run_ids, list):
+        evidence_run_ids = [evidence_run_ids]
+    evidence_run_ids = [str(item).strip() for item in evidence_run_ids if str(item or '').strip()]
+
+    evidence_case_ids = data.get('evidence_case_ids_json') or data.get('evidence_case_ids') or []
+    if not isinstance(evidence_case_ids, list):
+        evidence_case_ids = [evidence_case_ids]
+    evidence_case_ids = [str(item).strip() for item in evidence_case_ids if str(item or '').strip()]
+
+    service_name = (data.get('service_name') or target.get('service_name') or params.get('service_name') or '').strip()
+    cluster_name = (data.get('cluster_name') or target.get('cluster_name') or params.get('cluster_name') or '').strip()
+    namespace = (data.get('namespace') or target.get('namespace') or params.get('namespace') or 'default').strip()
+
+    return {
+        'source': 'task_center_run',
+        'run_id': run.get('id') or run.get('run_id'),
+        'execution_source': run.get('execution_source') or params.get('execution_source') or run.get('execution_type'),
+        'source_snapshot': snapshot,
+        'service_key': {
+            'cluster_name': cluster_name,
+            'namespace': namespace,
+            'service_name': service_name,
+        },
+        'evidence_run_ids_json': evidence_run_ids,
+        'evidence_case_ids_json': evidence_case_ids,
+    }
+
+
+def _safe_memory_segment(value: Any, fallback: str) -> str:
+    text = str(value or '').strip() or fallback
+    text = re.sub(r'[^A-Za-z0-9._-]+', '-', text).strip('.-_')
+    return text or fallback
+
+
+def _append_memory_candidate(case_id: int, title: str, conclusion: str, evidence: Dict[str, Any], tags: list[str]) -> str:
+    service_key = evidence.get('service_key') or {}
+    cluster = _safe_memory_segment(service_key.get('cluster_name'), 'cluster')
+    namespace = _safe_memory_segment(service_key.get('namespace'), 'namespace')
+    service = _safe_memory_segment(service_key.get('service_name'), 'service')
+    memory_dir = Path('data/memory/services') / cluster / namespace / service
+    memory_dir.mkdir(parents=True, exist_ok=True)
+    memory_path = memory_dir / 'CANDIDATES.md'
+    created_at = _now_text()
+    entry = (
+        f"\n\n## {created_at} · {title}\n\n"
+        f"- status: pending_review\n"
+        f"- source: task_center_run\n"
+        f"- diagnosis_case_id: {case_id}\n"
+        f"- evidence_run_ids_json: {_json_dumps(evidence.get('evidence_run_ids_json') or [])}\n"
+        f"- evidence_case_ids_json: {_json_dumps(evidence.get('evidence_case_ids_json') or [])}\n"
+        f"- tags: {_json_dumps(tags)}\n\n"
+        f"### 候选结论\n\n{conclusion or '待补充'}\n"
+    )
+    if not memory_path.exists():
+        memory_path.write_text('# 候选记忆\n\n> Agent / 任务中心生成的候选项，需人工审核后再合入 MEMORY.md。', encoding='utf-8')
+    with memory_path.open('a', encoding='utf-8', newline='\n') as handle:
+        handle.write(entry)
+    return str(memory_path).replace('\\', '/')
 
 
 def _row_to_schedule(row: Dict[str, Any]) -> Dict[str, Any]:
@@ -1005,8 +2505,22 @@ def _row_to_schedule(row: Dict[str, Any]) -> Dict[str, Any]:
     return item
 
 
-def _error(message: str, status: int = 400):
-    return jsonify({'error': message}), status
+def _error(message: str, status: int = 400, **extra):
+    payload = {'error': message}
+    payload.update(extra)
+    return jsonify(payload), status
+
+
+def _preflight_response(preflight: Dict[str, Any]):
+    payload = dict(preflight or {})
+    http_status = int(payload.pop('http_status', 200) or 200)
+    if http_status >= 400:
+        return _error(
+            payload.get('message') or '任务预检未通过',
+            http_status,
+            preflight=payload,
+        )
+    return jsonify({'ok': True, **payload})
 
 
 def _normalize_timeout(value: Any) -> int:
@@ -1047,21 +2561,384 @@ def _validate_execution_mode(mode: str) -> Optional[str]:
     return mode if mode in _ALLOWED_EXECUTION_MODES else None
 
 
-def _validate_pod_target(target: Any) -> Dict[str, str]:
+def _normalize_pod_target(target: Any) -> Dict[str, str]:
     if not isinstance(target, dict):
         raise ValueError('Pod 执行目标格式不正确')
 
-    normalized = {
+    return {
+        'scope_type': (target.get('scope_type') or '').strip(),
         'cluster_name': (target.get('cluster_name') or target.get('cluster') or '').strip(),
         'namespace': (target.get('namespace') or 'default').strip(),
+        'workload_kind': (target.get('workload_kind') or '').strip(),
+        'workload_name': (target.get('workload_name') or '').strip(),
         'pod_name': (target.get('pod_name') or target.get('pod') or '').strip(),
-        'container': (target.get('container') or '').strip(),
+        'service_name': (target.get('service_name') or target.get('service') or '').strip(),
+        'container_name': (
+            target.get('container_name') or target.get('container') or ''
+        ).strip(),
+        'label_selector': (target.get('label_selector') or target.get('selector') or '').strip(),
     }
+
+
+def _target_container_name(target: Dict[str, Any]) -> str:
+    return str(target.get('container_name') or target.get('container') or '').strip()
+
+
+def _validate_pod_target(target: Any) -> Dict[str, str]:
+    normalized = _normalize_pod_target(target)
     if not normalized['cluster_name']:
         raise ValueError('Pod 执行目标缺少集群')
     if not normalized['pod_name']:
         raise ValueError('Pod 执行目标缺少 Pod 名称')
     return normalized
+
+
+def _label_selector_from_dict(selector: Dict[str, Any]) -> str:
+    if not isinstance(selector, dict):
+        return ''
+    parts = []
+    for key in sorted(selector.keys()):
+        value = selector.get(key)
+        key = str(key or '').strip()
+        value = str(value or '').strip()
+        if key and value:
+            parts.append(f'{key}={value}')
+    return ','.join(parts)
+
+
+def _pod_items_from_json(text: str) -> list[Dict[str, Any]]:
+    try:
+        items = json.loads(text or '{}').get('items', [])
+    except Exception:
+        return []
+    return items if isinstance(items, list) else []
+
+
+def _pod_is_ready(item: Dict[str, Any]) -> bool:
+    conditions = ((item or {}).get('status') or {}).get('conditions') or []
+    return any(
+        condition.get('type') == 'Ready' and condition.get('status') == 'True'
+        for condition in conditions
+        if isinstance(condition, dict)
+    )
+
+
+def _select_service_pod_name(items: list[Dict[str, Any]]) -> str:
+    candidates = []
+    for item in items:
+        metadata = item.get('metadata') or {}
+        status = item.get('status') or {}
+        name = (metadata.get('name') or '').strip()
+        if not name:
+            continue
+        candidates.append({
+            'name': name,
+            'phase': status.get('phase') or '',
+            'ready': _pod_is_ready(item),
+            'created_at': metadata.get('creationTimestamp') or '',
+        })
+    if not candidates:
+        return ''
+    candidates.sort(
+        key=lambda item: (
+            item['ready'],
+            item['phase'] == 'Running',
+            item['created_at'],
+            item['name'],
+        ),
+        reverse=True,
+    )
+    return candidates[0]['name']
+
+
+def _service_selector(runner: Any, namespace: str, service_name: str) -> str:
+    rc, out, _ = runner._run(['-n', namespace, 'get', 'svc', service_name, '-o', 'json'], timeout=10)
+    if rc != 0:
+        return ''
+    try:
+        selector = (json.loads(out or '{}').get('spec') or {}).get('selector') or {}
+    except Exception:
+        return ''
+    return _label_selector_from_dict(selector)
+
+
+def _pods_by_selector(runner: Any, namespace: str, selector: str) -> list[Dict[str, Any]]:
+    if not selector:
+        return []
+    rc, out, _ = runner._run(['-n', namespace, 'get', 'pods', '-l', selector, '-o', 'json'], timeout=15)
+    if rc != 0:
+        return []
+    return _pod_items_from_json(out)
+
+
+def _resolve_service_pod_target(target: Dict[str, str], runner: Any) -> Dict[str, str]:
+    target = dict(target)
+    if target.get('pod_name'):
+        return target
+    service_name = (target.get('service_name') or '').strip()
+    if not service_name:
+        raise ValueError('Pod 执行目标缺少 Pod 名称或 service_name')
+
+    selectors = []
+    if target.get('label_selector'):
+        selectors.append(target['label_selector'])
+    service_selector = _service_selector(runner, target['namespace'], service_name)
+    if service_selector:
+        selectors.append(service_selector)
+    selectors.extend([
+        f'app.kubernetes.io/name={service_name}',
+        f'app={service_name}',
+        f'k8s-app={service_name}',
+    ])
+
+    seen = set()
+    for selector in selectors:
+        selector = (selector or '').strip()
+        if not selector or selector in seen:
+            continue
+        seen.add(selector)
+        pod_name = _select_service_pod_name(_pods_by_selector(runner, target['namespace'], selector))
+        if pod_name:
+            target.update({
+                'pod_name': pod_name,
+                'resolved_from_service': True,
+                'resolved_service_name': service_name,
+                'label_selector': selector,
+            })
+            return target
+    raise ValueError(f'服务 {service_name} 当前没有可执行 Pod')
+
+
+def _resolve_pod_target_for_user(target_payload: Any, user_id: int) -> Dict[str, str]:
+    target = _normalize_pod_target(target_payload)
+    if not target['cluster_name']:
+        raise ValueError('Pod 执行目标缺少集群')
+
+    actor = _execution_user(user_id)
+    cluster = _get_cluster_config(target['cluster_name'], actor)
+    auth_err, _ = AuthorizationService.require_namespace_access(
+        actor, target['cluster_name'], target['namespace'])
+    if auth_err:
+        raise PermissionError(auth_err.get('error') or '无权访问目标 namespace')
+
+    if target.get('pod_name'):
+        return target
+
+    from backend import KubectlExecutor
+
+    runner = KubectlExecutor(kubeconfig=cluster.get('kubeconfig', ''), context=cluster.get('context', ''))
+    return _resolve_service_pod_target(target, runner)
+
+
+def _prepare_task_for_execution(task: Dict[str, Any], user_id: int) -> Dict[str, Any]:
+    if (task.get('execution_mode') or 'node') != 'pod':
+        return task
+    target = _resolve_pod_target_for_user(_json_loads(task.get('target_json'), {}), user_id)
+    prepared = dict(task)
+    prepared['target_json'] = _json_dumps(target)
+    return prepared
+
+
+def _compare_source_revision_digest(
+    expected_digest: Any,
+    current_digest: Any,
+    *,
+    required: bool,
+    source_label: str,
+) -> None:
+    expected = str(expected_digest or '').strip().lower()
+    current = str(current_digest or '').strip().lower()
+    if not expected:
+        if required:
+            raise _TaskSourceError('source_revision_missing', 'source revision digest is missing')
+        return
+    if len(expected) != 64 or any(character not in '0123456789abcdef' for character in expected):
+        raise _TaskSourceError('source_revision_invalid', 'source revision digest is invalid')
+    if len(current) != 64 or any(character not in '0123456789abcdef' for character in current):
+        raise _TaskSourceError('source_revision_missing', 'authoritative source revision digest is unavailable')
+    if not secrets.compare_digest(expected, current):
+        raise _TaskSourceError(
+            'source_revision_mismatch',
+            f'source revision mismatch; refresh the {source_label} and confirm again',
+        )
+
+
+def _resolve_authoritative_task_source(
+    metadata: Dict[str, Any],
+    *,
+    user_id: int,
+    require_digest: bool = True,
+    require_execution_adapter: bool = True,
+) -> Dict[str, Any]:
+    metadata = dict(metadata or {})
+    source = _normalize_execution_source(metadata.get('execution_source'))
+    if source == 'inline_script':
+        return {
+            'execution_source': source,
+            'source_revision_digest': '',
+            'definition': {},
+        }
+    if source == 'mcp_tool':
+        resolved = _resolve_mcp_task_source(metadata, user_id, resolve_connection=False)
+        _compare_source_revision_digest(
+            metadata.get('source_revision_digest'),
+            resolved['source_revision_digest'],
+            required=require_digest,
+            source_label='MCP registration',
+        )
+        return resolved
+    if source not in {'script_template', 'tool_package', 'diagnosis_capability'}:
+        raise _TaskSourceError('source_invalid', 'unsupported registered task source')
+
+    id_key = {
+        'script_template': 'template_id',
+        'tool_package': 'tool_package_id',
+        'diagnosis_capability': 'capability_id',
+    }[source]
+    source_id = _safe_int(metadata.get(id_key))
+    if not source_id:
+        raise _TaskSourceError('source_invalid', f'{id_key} is required for {source} source')
+    expected_digest = str(metadata.get('source_revision_digest') or '').strip().lower()
+    if require_digest and not expected_digest:
+        raise _TaskSourceError('source_revision_missing', 'source revision digest is missing')
+
+    actor = _source_actor(user_id)
+
+    table = {
+        'script_template': 'script_templates',
+        'tool_package': 'tool_packages',
+        'diagnosis_capability': 'diagnosis_capabilities',
+    }[source]
+    definition = db.fetch_one(f'SELECT * FROM {table} WHERE id = ?', (source_id,))
+    if not definition:
+        raise _TaskSourceError('source_unavailable', 'registered task source is missing')
+    definition = dict(definition)
+
+    if source == 'script_template':
+        owner_user_id = _safe_int(definition.get('created_by'))
+        if not actor.is_admin and owner_user_id != actor.id:
+            raise _TaskSourceError('source_forbidden', 'script template belongs to another user')
+        template_status = str(definition.get('status') or '').strip().lower()
+        if template_status in {'draft', 'disabled', 'inactive', 'deleted'}:
+            raise _TaskSourceError('source_unavailable', 'script template is not published')
+        capability_id = _safe_int(definition.get('capability_id'))
+        if not capability_id:
+            raise _TaskSourceError('source_unavailable', 'script template is not linked to a published capability')
+        capability = db.fetch_one('SELECT * FROM diagnosis_capabilities WHERE id = ?', (capability_id,))
+        if not capability:
+            raise _TaskSourceError('source_unavailable', 'linked diagnosis capability is missing')
+        capability = dict(capability)
+        capability_authority = _capability_authority(capability, actor)
+
+        tool_package_id = _safe_int(definition.get('tool_package_id'))
+        package_authority = {}
+        if tool_package_id:
+            package = db.fetch_one('SELECT * FROM tool_packages WHERE id = ?', (tool_package_id,))
+            package_status = str((package or {}).get('status') or 'active').strip().lower()
+            if not package or package_status not in {'active', 'available', 'published'}:
+                raise _TaskSourceError('source_unavailable', 'linked tool package is missing or inactive')
+            package_authority = {'id': tool_package_id, 'status': package_status}
+        definition['__authority__'] = {
+            'owner_user_id': owner_user_id,
+            'publication': 'published',
+            'capability': {'id': capability_id, **capability_authority},
+            'tool_package': package_authority,
+        }
+    elif source == 'tool_package':
+        package_status = str(definition.get('status') or 'active').strip().lower()
+        if package_status not in {'active', 'available', 'published'}:
+            raise _TaskSourceError('source_unavailable', 'tool package is inactive')
+        definition['__authority__'] = {'status': package_status}
+    else:
+        definition['__authority__'] = _capability_authority(definition, actor)
+        if require_execution_adapter:
+            raise _TaskSourceError(
+                'execution_adapter_missing',
+                'execution_adapter_missing: diagnosis capability executor is not connected',
+            )
+
+    current_digest = _source_revision_digest(source, definition)
+    _compare_source_revision_digest(
+        expected_digest,
+        current_digest,
+        required=require_digest,
+        source_label='capability',
+    )
+
+    return {
+        'execution_source': source,
+        id_key: source_id,
+        'source_revision_digest': current_digest,
+        'definition': definition,
+    }
+
+
+def _build_diagnosis_capability_script(capability: Dict[str, Any]) -> str:
+    capability_name = str(capability.get('name') or capability.get('id') or '').replace("'", "'\\''")
+    return (
+        'set -e\n'
+        f"echo 'diagnosis capability reference: {capability_name}'\n"
+        "echo 'execution gateway is not bound yet; source_snapshot is saved in params_json.'\n"
+    )
+
+
+def _bind_task_source_revision(task: Dict[str, Any], user_id: Optional[int] = None) -> Dict[str, Any]:
+    metadata = task_execution_metadata(task)
+    source = metadata.get('execution_source')
+    if source == 'inline_script':
+        return dict(task)
+    if user_id is None:
+        user_id = _safe_int(task.get('created_by'))
+        if not user_id:
+            try:
+                user_id = int(current_user.id)
+            except Exception:
+                raise _TaskSourceError('source_forbidden', 'task source validation requires a user')
+    resolved = _resolve_authoritative_task_source(
+        metadata,
+        user_id=user_id,
+        require_digest=source != 'mcp_tool',
+        require_execution_adapter=True,
+    )
+    definition = resolved['definition']
+    current_digest = resolved['source_revision_digest']
+
+    bound = dict(task)
+    params = _json_loads(bound.get('params_json'), {})
+    if not isinstance(params, dict):
+        params = {}
+    params['source_revision_digest'] = current_digest
+    if source == 'script_template':
+        template = _row_to_template(definition)
+        params['template_id'] = template.get('id')
+        params['source_snapshot'] = _template_source_snapshot(template)
+        bound['template_id'] = template.get('id')
+        bound['runtime'] = _validate_runtime(template.get('runtime'))
+        bound['script_body'] = (template.get('script_body') or '').strip()
+        bound['timeout_seconds'] = _normalize_timeout(
+            bound.get('timeout_seconds') or template.get('default_timeout')
+        )
+    elif source == 'tool_package':
+        package = _row_to_tool_package(definition)
+        params['tool_package_id'] = package.get('id')
+        params['source_snapshot'] = _tool_package_source_snapshot(package)
+        bound['runtime'] = 'shell'
+        bound['script_body'] = _build_tool_package_script(
+            package,
+            metadata.get('tool_params') or {},
+        )
+    elif source == 'mcp_tool':
+        params['source_id'] = resolved['source_id']
+        params['registration_id'] = resolved['registration_id']
+        params['tool_name'] = resolved['tool_name']
+        params['source_snapshot'] = _mcp_source_snapshot(definition)
+        params['tool_params'] = resolved['tool_params']
+        bound['runtime'] = 'shell'
+        bound['script_body'] = ''
+    if source != 'mcp_tool' and not (bound.get('script_body') or '').strip():
+        raise ValueError('source revision resolved to empty executable content')
+    bound['params_json'] = _json_dumps(params)
+    return bound
 
 
 def _get_template(template_id: Optional[int]) -> Optional[Dict[str, Any]]:
@@ -1096,6 +2973,34 @@ def _write_script_file(run_dir: Path, runtime: str, script_body: str) -> Path:
     return script_path
 
 
+def _is_wsl_bash(bash_path: str) -> bool:
+    normalized = str(bash_path or '').replace('\\', '/').lower()
+    name = PureWindowsPath(normalized).name.lower()
+    return name in {'bash.exe', 'wsl.exe'} and (
+        '/windows/system32/' in normalized
+        or '/windows/sysnative/' in normalized
+        or normalized.endswith('/system32/bash.exe')
+        or normalized.endswith('/system32/wsl.exe')
+    )
+
+
+def _windows_path_to_wsl(path: os.PathLike[str] | str) -> str:
+    win_path = PureWindowsPath(str(path))
+    if not win_path.drive:
+        win_path = PureWindowsPath(str(Path(path).resolve()))
+    drive = win_path.drive.rstrip(':').lower()
+    if not drive:
+        return str(path).replace('\\', '/')
+    rest = '/'.join(part for part in win_path.parts[1:] if part not in ('\\', '/'))
+    return f'/mnt/{drive}/{rest}' if rest else f'/mnt/{drive}'
+
+
+def _windows_path_for_bash(bash_path: str, path: os.PathLike[str] | str) -> str:
+    if _is_wsl_bash(bash_path):
+        return _windows_path_to_wsl(path)
+    return str(PureWindowsPath(str(path))).replace('\\', '/')
+
+
 def _build_command(runtime: str, script_path: Path) -> list[str]:
     if runtime == 'python':
         return [sys.executable, str(script_path)]
@@ -1103,25 +3008,36 @@ def _build_command(runtime: str, script_path: Path) -> list[str]:
     if os.name == 'nt':
         bash = shutil.which('bash')
         if bash:
-            return [bash, str(script_path)]
+            return [bash, _windows_path_for_bash(bash, script_path)]
         raise RuntimeError('当前 Windows 环境未找到 bash，shell 脚本请在 Linux 节点执行，或改用 python 运行时')
 
     shell = shutil.which('sh') or '/bin/sh'
     return [shell, str(script_path)]
 
 
-def _run_node_task(run_id: str, task: Dict[str, Any]) -> Dict[str, Any]:
+def _run_node_task(run_id: str, task: Dict[str, Any], user_id: int) -> Dict[str, Any]:
+    execution_user = _execution_user(user_id)
+    if not getattr(execution_user, 'is_admin', False):
+        raise ValueError('Node 本机执行仅限管理员')
     runtime, script_body, timeout = _resolve_task_script(task)
     run_dir = (_OUTPUT_ROOT / run_id).resolve()
     run_dir.mkdir(parents=True, exist_ok=True)
+    artifact_dir = _run_artifact_dir(run_id)
+    artifact_dir.mkdir(parents=True, exist_ok=True)
     script_path = _write_script_file(run_dir, runtime, script_body)
     command = _build_command(runtime, script_path)
+    env = os.environ.copy()
+    env['TASK_RUN_ID'] = run_id
+    env['TASK_OUTPUT_DIR'] = str(artifact_dir)
+    if runtime == 'shell' and os.name == 'nt' and command:
+        env['TASK_OUTPUT_DIR'] = _windows_path_for_bash(command[0], artifact_dir)
 
     started = time.time()
     try:
         completed = subprocess.run(
             command,
             cwd=str(run_dir),
+            env=env,
             capture_output=True,
             text=True,
             timeout=timeout,
@@ -1131,6 +3047,7 @@ def _run_node_task(run_id: str, task: Dict[str, Any]) -> Dict[str, Any]:
         )
         duration_ms = int((time.time() - started) * 1000)
         status = 'success' if completed.returncode == 0 else 'failed'
+        artifacts = _index_local_run_artifacts(run_id, artifact_dir)
         return {
             'status': status,
             'stdout': completed.stdout[-200000:],
@@ -1139,9 +3056,13 @@ def _run_node_task(run_id: str, task: Dict[str, Any]) -> Dict[str, Any]:
             'duration_ms': duration_ms,
             'error_message': '' if completed.returncode == 0 else f'进程退出码 {completed.returncode}',
             'work_dir': str(run_dir),
+            'output_dir': str(artifact_dir),
+            'local_output_dir': str(artifact_dir),
+            'artifacts': artifacts,
         }
     except subprocess.TimeoutExpired as exc:
         duration_ms = int((time.time() - started) * 1000)
+        artifacts = _index_local_run_artifacts(run_id, artifact_dir)
         return {
             'status': 'timeout',
             'stdout': (exc.stdout or '')[-200000:] if isinstance(exc.stdout, str) else '',
@@ -1150,10 +3071,13 @@ def _run_node_task(run_id: str, task: Dict[str, Any]) -> Dict[str, Any]:
             'duration_ms': duration_ms,
             'error_message': f'执行超时，超过 {timeout} 秒',
             'work_dir': str(run_dir),
+            'output_dir': str(artifact_dir),
+            'local_output_dir': str(artifact_dir),
+            'artifacts': artifacts,
         }
 
 
-def _get_cluster_config(cluster_name: str) -> Dict[str, str]:
+def _get_cluster_config(cluster_name: str, user: Optional[Any] = None) -> Dict[str, str]:
     """复用 server.py 的集群配置和用户权限校验逻辑，避免在任务中心重复维护集群权限。"""
     from backend.app_context import load_clusters
 
@@ -1162,10 +3086,11 @@ def _get_cluster_config(cluster_name: str) -> Dict[str, str]:
     if not cluster:
         raise ValueError('集群不存在')
 
-    if not current_user.is_admin:
+    actor = user or current_user
+    if not getattr(actor, 'is_admin', False):
         user_clusters = db.fetch_all(
             'SELECT cluster_id FROM user_clusters WHERE user_id = ?',
-            (current_user.id,)
+            (getattr(actor, 'id', None),)
         )
         allowed = {r['cluster_id'] for r in user_clusters}
         if cluster.get('id') not in allowed:
@@ -1173,7 +3098,7 @@ def _get_cluster_config(cluster_name: str) -> Dict[str, str]:
     return cluster
 
 
-def _build_pod_shell_command(runtime: str, script_body: str) -> str:
+def _build_pod_shell_command(runtime: str, script_body: str, run_id: str = '') -> str:
     encoded = base64.b64encode(script_body.encode('utf-8')).decode('ascii')
     if runtime == 'python':
         script_path = f'/tmp/task-center-{uuid.uuid4().hex}.py'
@@ -1184,11 +3109,19 @@ def _build_pod_shell_command(runtime: str, script_body: str) -> str:
 
     quoted_path = shlex.quote(script_path)
     quoted_interpreter = shlex.quote(interpreter)
+    quoted_run_id = shlex.quote(run_id or '')
     return (
         f"cat <<'TASK_CENTER_B64' | base64 -d > {quoted_path}\n"
         f"{encoded}\n"
         f"TASK_CENTER_B64\n"
         f"chmod 700 {quoted_path} 2>/dev/null || true\n"
+        f"TASK_RUN_ID={quoted_run_id}\n"
+        f"export TASK_RUN_ID\n"
+        f"if [ -n \"$TASK_RUN_ID\" ] && [ -z \"${{TASK_OUTPUT_DIR:-}}\" ]; then\n"
+        f"  TASK_OUTPUT_DIR=\"/tmp/task-center-runs/$TASK_RUN_ID\"\n"
+        f"  export TASK_OUTPUT_DIR\n"
+        f"fi\n"
+        f"[ -z \"${{TASK_OUTPUT_DIR:-}}\" ] || mkdir -p \"$TASK_OUTPUT_DIR\"\n"
         f"{quoted_interpreter} {quoted_path}\n"
         f"rc=$?\n"
         f"rm -f {quoted_path}\n"
@@ -1196,34 +3129,44 @@ def _build_pod_shell_command(runtime: str, script_body: str) -> str:
     )
 
 
-def _run_pod_task(run_id: str, task: Dict[str, Any]) -> Dict[str, Any]:
+def _run_pod_task(run_id: str, task: Dict[str, Any], user_id: int) -> Dict[str, Any]:
     runtime, script_body, timeout = _resolve_task_script(task)
-    target = _validate_pod_target(_json_loads(task.get('target_json'), {}))
-    cluster = _get_cluster_config(target['cluster_name'])
+    target = _resolve_pod_target_for_user(_json_loads(task.get('target_json'), {}), user_id)
+    execution_user = _execution_user(user_id)
+    cluster = _get_cluster_config(target['cluster_name'], execution_user)
     auth_err, auth_code = AuthorizationService.require_namespace_access(
-        current_user, target['cluster_name'], target['namespace'])
+        execution_user, target['cluster_name'], target['namespace'])
     if auth_err:
         raise ValueError(auth_err['error'])
 
     from backend import KubectlExecutor
 
     runner = KubectlExecutor(kubeconfig=cluster.get('kubeconfig', ''), context=cluster.get('context', ''))
-    shell_cmd = _build_pod_shell_command(runtime, script_body)
+    shell_cmd = _build_pod_shell_command(runtime, script_body, run_id)
     started = time.time()
     rc, stdout, stderr = runner.exec_pod(
         target['namespace'],
         target['pod_name'],
-        target['container'],
+        _target_container_name(target),
         shell_cmd,
         timeout=timeout,
     )
     duration_ms = int((time.time() - started) * 1000)
     timeout_hit = rc == -1 and '超时' in (stderr or '')
     status = 'timeout' if timeout_hit else ('success' if rc == 0 else 'failed')
+    pod_output_dir = f'/tmp/task-center-runs/{_safe_run_id(run_id)}'
+    local_artifact_dir = _run_artifact_dir(run_id)
+    artifacts, artifact_error = _collect_pod_run_artifacts(
+        run_id,
+        runner,
+        target,
+        pod_output_dir,
+        local_artifact_dir,
+    )
     target_text = f"{target['cluster_name']}/{target['namespace']}/{target['pod_name']}"
-    if target.get('container'):
-        target_text += f"/{target['container']}"
-    return {
+    if _target_container_name(target):
+        target_text += f"/{_target_container_name(target)}"
+    result = {
         'status': status,
         'stdout': (stdout or '')[-200000:],
         'stderr': (stderr or '')[-200000:],
@@ -1231,81 +3174,669 @@ def _run_pod_task(run_id: str, task: Dict[str, Any]) -> Dict[str, Any]:
         'duration_ms': duration_ms,
         'error_message': '' if rc == 0 else (stderr or stdout or f'Pod 命令退出码 {rc}')[:1000],
         'work_dir': f'pod://{target_text}',
+        'output_dir': pod_output_dir,
+        'pod_output_dir': pod_output_dir,
+        'local_output_dir': str(local_artifact_dir),
+        'artifacts': artifacts,
     }
+    if artifact_error:
+        result['artifact_collection_error'] = artifact_error
+    return result
 
 
-def _execute_task(run_id: str, task: Dict[str, Any]) -> Dict[str, Any]:
+def _execute_task(run_id: str, task: Dict[str, Any], user_id: int) -> Dict[str, Any]:
     mode = task.get('execution_mode') or 'node'
     if mode == 'node':
-        return _run_node_task(run_id, task)
+        return _run_node_task(run_id, task, user_id)
     if mode == 'pod':
-        return _run_pod_task(run_id, task)
+        return _run_pod_task(run_id, task, user_id)
     raise ValueError('执行位置仅支持 node / pod')
 
 
-def _task_result_payload(result: Dict[str, Any]) -> Dict[str, Any]:
+def _execute_mcp_task(run_id: str, task: Dict[str, Any], user_id: int) -> Dict[str, Any]:
+    metadata = task_execution_metadata(task)
+    started_at = time.time()
+    resolved = _resolve_mcp_task_source(metadata, user_id, resolve_connection=True)
+    _compare_source_revision_digest(
+        metadata.get('source_revision_digest'),
+        resolved.get('source_revision_digest'),
+        required=True,
+        source_label='MCP registration',
+    )
+    tool_name = resolved['tool_name']
+    if tool_name not in _TASK_CENTER_MCP_TOOLS:
+        raise _TaskSourceError(
+            'execution_adapter_missing',
+            f'Task Center MCP execution is not enabled for tool: {tool_name}',
+        )
+    if tool_name == 'profiler_cpu':
+        return _execute_profiler_task(run_id, task, user_id, resolved)
+    from services.mcp_server import execute_tool_with_connection
+
+    output = execute_tool_with_connection(
+        resolved['connection'],
+        tool_name,
+        resolved['tool_params'],
+    )
     return {
-        'stdout': result.get('stdout', ''),
-        'stderr': result.get('stderr', ''),
-        'exit_code': result.get('exit_code'),
-        'work_dir': result.get('work_dir', ''),
+        'status': 'success',
+        'stdout': output,
+        'stderr': '',
+        'exit_code': 0,
+        'duration_ms': int((time.time() - started_at) * 1000),
+        'error_message': '',
+        'message': f'MCP tool {tool_name} completed',
+        'command': f'mcp:{tool_name}',
+        'work_dir': '',
+        'runtime_target': resolved.get('runtime_target') or {},
+        'artifacts': [],
     }
+
+
+def _validate_profiler_cpu_params(metadata: Dict[str, Any]) -> Dict[str, Any]:
+    params = metadata.get('tool_params') if isinstance(metadata.get('tool_params'), dict) else {}
+    duration = params.get('duration', 30)
+    event = params.get('event', 'cpu')
+    if type(duration) is not int or duration != 30 or event != 'cpu':
+        raise _TaskSourceError(
+            'profiler_parameters_invalid',
+            'profiler_cpu requires persisted duration=30 and event=cpu',
+        )
+    return {'duration': 30, 'event': 'cpu', 'format': 'html'}
+
+
+def _execute_profiler_task(
+    run_id: str,
+    task: Dict[str, Any],
+    user_id: int,
+    resolved: Dict[str, Any],
+) -> Dict[str, Any]:
+    metadata = task_execution_metadata(task)
+    profiler_params = _validate_profiler_cpu_params(metadata)
+    connection = resolved.get('connection')
+    if connection is None:
+        raise _TaskSourceError('mcp_disconnected', 'resolved profiler connection is unavailable')
+    connection_id = str(getattr(connection, 'connection_id', '') or '').strip()
+    if not connection_id:
+        raise _TaskSourceError(
+            'mcp_disconnected',
+            'resolved profiler connection has no authoritative connection id',
+        )
+
+    from services.profiler_service import get_profiler_service
+
+    service = get_profiler_service()
+    service.output_root = Path(_PROFILER_OUTPUT_ROOT)
+    service.task_run_root = Path(_RUN_LOG_ROOT)
+    profiler_task_id = service.create_task(
+        connection_id=connection_id,
+        task_type='cpu',
+        event=profiler_params['event'],
+        duration=profiler_params['duration'],
+        fmt=profiler_params['format'],
+        user_id=user_id,
+        run_id=run_id,
+        connection=connection,
+        mode='profiler',
+    )
+    started = service.start_task(
+        profiler_task_id,
+        conn_obj=connection,
+        completion_callback=lambda bound_run_id, bound_task_id, profiler_task, result: _complete_profiler_run(
+            bound_run_id,
+            bound_task_id,
+            task,
+            profiler_task,
+            result,
+            user_id,
+        ),
+    )
+    if not started.get('success'):
+        raise RuntimeError(started.get('message') or 'Unable to start CPU profiler')
+    return {
+        'status': 'running',
+        'message': 'CPU profiler sampling started',
+        'profiler_task_id': profiler_task_id,
+        'log_ref': {'path': f'{run_id}/execution.log'},
+    }
+
+
+def _run_log_store() -> RunLogStore:
+    return RunLogStore(_RUN_LOG_ROOT)
+
+
+def _result_log_stream(result: Dict[str, Any], *keys: str) -> str:
+    for key in keys:
+        value = result.get(key)
+        if value is None or value == '':
+            continue
+        return value if isinstance(value, str) else _json_dumps(value)
+    return ''
+
+
+def _task_result_payload(
+    run_id: str,
+    result: Dict[str, Any],
+    *,
+    append_log: bool = False,
+    include_output_preview: bool = True,
+) -> Dict[str, Any]:
+    status = result.get('status') or ''
+    stdout = _result_log_stream(result, 'stdout', 'output', 'body')
+    if not stdout and result:
+        stdout = _json_dumps(result)
+    stderr = _result_log_stream(result, 'stderr')
+    if not stderr and status in {'failed', 'timeout', 'error'}:
+        stderr = str(result.get('error_message') or result.get('error') or '')
+    exit_code = result.get('exit_code')
+    if exit_code is None and status:
+        exit_code = 0 if status in {'success', 'completed'} else 1
+    return build_result_payload(
+        _run_log_store(),
+        run_id,
+        status=status,
+        command=result.get('command') or result.get('rendered_command') or '',
+        stdout=stdout,
+        stderr=stderr,
+        exit_code=exit_code,
+        artifacts=result.get('artifacts') or result.get('artifact_refs') or [],
+        message=result.get('message') or result.get('error_message') or result.get('error') or '',
+        append_log=append_log,
+        include_output_preview=include_output_preview,
+    )
 
 
 def _create_run_record(task: Dict[str, Any], user_id: int, execution_mode: str = 'manual') -> str:
     run_id = uuid.uuid4().hex
+    metadata = task_execution_metadata(task)
+    params = _json_loads(task.get('params_json'), {})
+    agent_context = params.get('agent_context') if isinstance(params.get('agent_context'), dict) else {}
+    execution_type = metadata.get('execution_type')
+    capability_id = metadata.get('capability_id')
+    is_profiler_run = (
+        metadata.get('execution_source') == 'mcp_tool'
+        and metadata.get('tool_name') == 'profiler_cpu'
+    )
+    if is_profiler_run:
+        execution_type = 'profiler'
+        capability_id = 'profiler_cpu'
     db.insert('task_logs', {
         'id': run_id,
         'task_id': task.get('id'),
+        'capability_id': capability_id,
         'user_id': user_id,
+        'session_id': (agent_context.get('session_id') or None) if is_profiler_run else None,
+        'plan_step_id': (agent_context.get('plan_step_id') or None) if is_profiler_run else None,
+        'action_id': (agent_context.get('action_id') or None) if is_profiler_run else None,
         'status': 'running',
         'execution_mode': execution_mode,
-        'execution_type': 'script',
-        'run_type': 'script',
+        'execution_type': execution_type,
         'target_json': task.get('target_json') or '{}',
         'params_json': task.get('params_json') or '{}',
-        'capability_name': task.get('name'),
-        'rendered_command': task.get('script_body') or '',
+        'capability_snapshot_json': _json_dumps(metadata.get('source_snapshot') or {}),
         'started_at': _now_text(),
     })
     return run_id
 
 
+def _mark_run_running_record(run_id: str, result: Dict[str, Any]) -> Dict[str, Any]:
+    profiler_task_id = str(result.get('profiler_task_id') or '')
+    payload = {
+        'status': 'running',
+        'message': result.get('message') or 'CPU profiler sampling started',
+        'artifact_refs': [],
+        'log_ref': {'path': f'{run_id}/execution.log'},
+    }
+    db.update('task_logs', {
+        'status': 'running',
+        'result_json': _json_dumps(payload),
+        'log_path': payload['log_ref']['path'],
+    }, 'id = ?', (run_id,))
+    row = db.fetch_one('SELECT * FROM task_logs WHERE id = ?', (run_id,))
+    row['profiler_task_id'] = profiler_task_id
+    return row
+
+
+def _validated_profiler_artifact_refs(run_id: str, artifacts: Any) -> list[Dict[str, str]]:
+    refs = []
+    expected_prefix = f'data/profiler/{run_id}/'
+    for artifact in artifacts or []:
+        if not isinstance(artifact, dict):
+            raise ValueError('profiler artifact must be an object')
+        path = str(artifact.get('path') or '').replace('\\', '/')
+        posix_path = PurePosixPath(path)
+        if (
+            artifact.get('artifact_type') != 'profiler_artifact'
+            or artifact.get('format') != 'html'
+            or not path.startswith(expected_prefix)
+            or posix_path.is_absolute()
+            or any(part in {'.', '..'} for part in posix_path.parts)
+            or len(posix_path.parts) != 4
+        ):
+            raise ValueError('invalid profiler artifact reference')
+        refs.append({
+            'artifact_type': 'profiler_artifact',
+            'path': path,
+            'format': 'html',
+        })
+    return refs
+
+
+def _finish_profiler_run_record(run_id: str, result: Dict[str, Any]) -> Dict[str, Any]:
+    safe_run_id = RunLogStore.validate_run_id(run_id)
+    if safe_run_id != run_id:
+        raise ValueError('invalid profiler run_id')
+    log_store = _run_log_store()
+    expected_log_path = f'{safe_run_id}/execution.log'
+    log_store.resolve_log_path(expected_log_path)
+    current = db.fetch_one('SELECT * FROM task_logs WHERE id = ?', (run_id,))
+    if not current:
+        raise ValueError('Task Center run is unavailable')
+    if current.get('status') in {'success', 'failed', 'cancelled'}:
+        return current
+    status = 'success' if result.get('status') == 'success' else 'failed'
+    artifacts = _validated_profiler_artifact_refs(run_id, result.get('artifacts') or [])
+    log_ref = result.get('log_ref')
+    if log_ref is not None:
+        if not isinstance(log_ref, dict) or log_ref.get('path') != expected_log_path:
+            raise ValueError('invalid profiler log reference')
+        log_path = expected_log_path
+    else:
+        log_path = log_store.write_execution_log(
+            run_id,
+            command='mcp:profiler_cpu',
+            stdout=result.get('stdout') or '',
+            stderr=result.get('stderr') or '',
+        )
+    exit_code = 0 if status == 'success' else 1
+    message = 'CPU profiler completed' if status == 'success' else 'CPU profiler execution failed'
+    payload = {
+        'status': status,
+        'message': message,
+        'exit_code': exit_code,
+        'artifact_refs': artifacts,
+        'log_ref': {'path': log_path},
+    }
+    db.update('task_logs', {
+        'status': status,
+        'exit_code': exit_code,
+        'duration_ms': int(result.get('duration_ms') or 0),
+        'result_json': _json_dumps(payload),
+        'finished_at': _now_text(),
+        'error_message': '' if status == 'success' else 'CPU profiler execution failed',
+        'log_path': log_path,
+    }, 'id = ?', (run_id,))
+    return db.fetch_one('SELECT * FROM task_logs WHERE id = ?', (run_id,))
+
+
+def _profiler_completion_action(run_record: Dict[str, Any]) -> Dict[str, Any]:
+    params = _json_loads(run_record.get('params_json'), {})
+    context = params.get('agent_context') if isinstance(params.get('agent_context'), dict) else {}
+    target = _json_loads(run_record.get('target_json'), {})
+    return {
+        'session_id': context.get('session_id') or run_record.get('session_id') or '',
+        'plan_id': context.get('plan_id') or '',
+        'action_id': context.get('action_id') or run_record.get('action_id') or '',
+        'plan_step_id': context.get('plan_step_id') or run_record.get('plan_step_id') or '',
+        'hypothesis_id': context.get('hypothesis_id') or '',
+        'role_key': context.get('role_key') or '',
+        'execution_source': 'mcp_tool',
+        'source_name': context.get('source_name') or 'profiler_cpu',
+        'target': target,
+        'scope': target,
+    }
+
+
+def _append_profiler_completion_event(run_record: Dict[str, Any], user_id: int) -> None:
+    action = _profiler_completion_action(run_record)
+    session_id = str(action.get('session_id') or '')
+    if not session_id:
+        return
+    from services.agent_harness.session_store import get_agent_session_store
+    from services.agent_harness.task_center_bridge import AgentTaskCenterBridge
+
+    event = AgentTaskCenterBridge().completion_event_from_run(action, user_id, run_record)
+    get_agent_session_store(database=db).append_completion_event_once(
+        session_id,
+        event,
+        user_id,
+    )
+
+
+def _audit_profiler_completion_once(run_record: Dict[str, Any], user_id: int) -> bool:
+    run_id = str(run_record.get('id') or '')
+    if not run_id:
+        raise ValueError('Profiler completion audit requires run_id')
+    status = str(run_record.get('status') or 'unknown')
+    with db.connection() as connection:
+        connection.execute('BEGIN IMMEDIATE')
+        existing = connection.execute(
+            """SELECT id FROM audit_logs
+               WHERE user_id = ? AND action = 'task_executed'
+                 AND resource_type = 'task_run' AND resource_id = ?
+               LIMIT 1""",
+            (user_id, run_id),
+        ).fetchone()
+        if existing:
+            return False
+        connection.execute(
+            """INSERT INTO audit_logs
+               (user_id, action, resource_type, resource_id, details, ip_address, user_agent)
+               VALUES (?, 'task_executed', 'task_run', ?, ?, NULL, '')""",
+            (user_id, run_id, f'CPU profiler run {run_id} completed with status {status}'),
+        )
+    return True
+
+
+def _complete_profiler_run(
+    run_id: str,
+    profiler_task_id: str,
+    task: Dict[str, Any],
+    profiler_task: Dict[str, Any],
+    result: Dict[str, Any],
+    user_id: int,
+) -> None:
+    current = db.fetch_one('SELECT * FROM task_logs WHERE id = ?', (run_id,))
+    if not current:
+        log.error('Profiler completion has no Task Center run: run_id=%s', run_id)
+        return
+    was_running = current.get('status') == 'running'
+    run_record = _finish_profiler_run_record(run_id, result) if was_running else current
+    run_record['profiler_task_id'] = profiler_task_id
+    _audit_profiler_completion_once(run_record, user_id)
+    _append_profiler_completion_event(run_record, user_id)
+
+
+def _profiler_recovery_result(profiler_task: Dict[str, Any]) -> Dict[str, Any]:
+    run_id = RunLogStore.validate_run_id(profiler_task.get('run_id'))
+    status = 'success' if profiler_task.get('status') == 'completed' else 'failed'
+    artifacts = []
+    output_path = str(profiler_task.get('output_path') or '').strip()
+    if status == 'success' and output_path:
+        artifacts.append({
+            'artifact_type': 'profiler_artifact',
+            'path': output_path,
+            'format': 'html',
+        })
+    result = {
+        'status': status,
+        'stdout': '',
+        'stderr': '',
+        'exit_code': 0 if status == 'success' else 1,
+        'duration_ms': int(profiler_task.get('duration') or 0) * 1000,
+        'error_message': '' if status == 'success' else 'CPU profiler execution failed',
+        'message': 'CPU profiler completed' if status == 'success' else 'CPU profiler execution failed',
+        'command': 'mcp:profiler_cpu',
+        'artifacts': artifacts,
+    }
+    log_path = f'{run_id}/execution.log'
+    if _run_log_store().resolve_log_path(log_path).is_file():
+        result['log_ref'] = {'path': log_path}
+    return result
+
+
+def reconcile_profiler_runs() -> Dict[str, int]:
+    rows = db.fetch_all(
+        """SELECT p.*, t.status AS task_log_status, t.user_id AS run_user_id,
+                  t.task_id AS run_task_id, t.target_json AS run_target_json
+           FROM profiler_tasks p
+           JOIN task_logs t ON t.id = p.run_id
+           WHERE p.run_id IS NOT NULL
+             AND p.status IN ('completed', 'failed')
+             AND t.execution_mode = 'agent'
+             AND (
+               t.status = 'running'
+               OR NOT EXISTS (
+                 SELECT 1 FROM agent_events e
+                 WHERE e.session_id = t.session_id
+                   AND e.run_id = p.run_id
+                   AND e.action_id = t.action_id
+                   AND e.event_type IN ('evidence', 'failed')
+               )
+               OR NOT EXISTS (
+                 SELECT 1 FROM audit_logs a
+                 WHERE a.user_id = t.user_id
+                   AND a.action = 'task_executed'
+                   AND a.resource_type = 'task_run'
+                   AND a.resource_id = p.run_id
+               )
+             )
+           ORDER BY p.updated_at, p.id"""
+    )
+    reconciled = 0
+    failed = 0
+    for profiler_task in rows:
+        try:
+            run_id = str(profiler_task.get('run_id') or '')
+            task = {
+                'id': profiler_task.get('run_task_id') or 0,
+                'name': 'CPU profiler',
+                'target_json': profiler_task.get('run_target_json') or '{}',
+            }
+            _complete_profiler_run(
+                run_id,
+                str(profiler_task.get('id') or ''),
+                task,
+                profiler_task,
+                _profiler_recovery_result(profiler_task),
+                int(profiler_task.get('run_user_id') or 0),
+            )
+            reconciled += 1
+        except Exception:
+            failed += 1
+            log.error(
+                'Unable to reconcile profiler completion: task_id=%s run_id=%s',
+                profiler_task.get('id'),
+                profiler_task.get('run_id'),
+                exc_info=True,
+            )
+    return {'scanned': len(rows), 'reconciled': reconciled, 'failed': failed}
+
+
+def _ensure_tool_package_distribution_ready(task: Dict[str, Any], user_id: int) -> None:
+    preflight = _preflight_task_definition(task, user_id)
+    if preflight.get('can_run'):
+        return
+    raise ValueError(preflight.get('message') or '任务预检未通过，不能执行')
+
+
+def _ensure_mcp_tool_ready(task: Dict[str, Any], user_id: int) -> None:
+    preflight = _preflight_task_definition(task, user_id)
+    if preflight.get('can_run'):
+        return
+    raise _TaskSourceError(
+        preflight.get('reason_code') or 'mcp_disconnected',
+        preflight.get('message') or 'MCP tool preflight did not pass',
+    )
+
+
+def _preflight_task_definition(task: Dict[str, Any], user_id: int) -> Dict[str, Any]:
+    raw_metadata = task_execution_metadata(task)
+    raw_execution_source = raw_metadata.get('execution_source')
+    raw_execution_mode = task.get('execution_mode') or 'node'
+    raw_requires_distribution = (
+        raw_execution_source == 'tool_package' and raw_execution_mode == 'pod'
+    )
+    try:
+        task = _bind_task_source_revision(task, user_id)
+    except _TaskSourceError as exc:
+        return {
+            'can_run': False,
+            'status': 'invalid',
+            'reason_code': exc.reason_code,
+            'message': str(exc),
+            'execution_source': task_execution_metadata(task).get('execution_source'),
+            'execution_mode': task.get('execution_mode') or 'node',
+            'requires_distribution': raw_requires_distribution,
+        }
+    metadata = task_execution_metadata(task)
+    execution_source = metadata.get('execution_source')
+    execution_mode = task.get('execution_mode') or 'node'
+    base = {
+        'can_run': True,
+        'status': 'ready',
+        'message': '任务预检通过',
+        'execution_source': execution_source,
+        'execution_mode': execution_mode,
+        'requires_distribution': False,
+    }
+    if execution_source == 'mcp_tool':
+        try:
+            resolved = _resolve_mcp_task_source(metadata, user_id, resolve_connection=True)
+        except _TaskSourceError as exc:
+            return {
+                **base,
+                'can_run': False,
+                'status': 'need_action' if exc.reason_code in {'mcp_disconnected', 'target_unresolved'} else 'invalid',
+                'reason_code': exc.reason_code,
+                'message': str(exc),
+            }
+        if resolved['tool_name'] not in _TASK_CENTER_MCP_TOOLS:
+            return {
+                **base,
+                'can_run': False,
+                'status': 'need_action',
+                'reason_code': 'execution_adapter_missing',
+                'message': f"Task Center MCP execution is not enabled for tool: {resolved['tool_name']}",
+            }
+        if resolved['tool_name'] == 'profiler_cpu':
+            connection = resolved.get('connection')
+            if not str(getattr(connection, 'connection_id', '') or '').strip():
+                return {
+                    **base,
+                    'can_run': False,
+                    'status': 'need_action',
+                    'reason_code': 'execution_adapter_missing',
+                    'message': 'Profiler execution requires an authoritative current connection',
+                }
+            try:
+                _validate_profiler_cpu_params(metadata)
+            except _TaskSourceError as exc:
+                return {
+                    **base,
+                    'can_run': False,
+                    'status': 'invalid',
+                    'reason_code': exc.reason_code,
+                    'message': str(exc),
+                }
+        return {
+            **base,
+            'source_id': resolved['source_id'],
+            'registration_id': resolved['registration_id'],
+            'tool_name': resolved['tool_name'],
+            'target': resolved.get('runtime_target') or {},
+        }
+    if execution_source != 'tool_package' or execution_mode != 'pod':
+        base['message'] = '非 Pod 工具包任务，无需分发预检'
+        return base
+
+    base['requires_distribution'] = True
+    tool_package_id = _safe_int(metadata.get('tool_package_id'))
+    if not tool_package_id:
+        return {
+            **base,
+            'can_run': False,
+            'status': 'invalid',
+            'message': '工具包任务缺少 tool_package_id',
+        }
+
+    package = db.fetch_one('SELECT * FROM tool_packages WHERE id = ?', (tool_package_id,))
+    if not package:
+        return {
+            **base,
+            'can_run': False,
+            'status': 'missing_package',
+            'tool_package_id': tool_package_id,
+            'message': '工具包不存在或已删除',
+        }
+
+    try:
+        target = _resolve_pod_target_for_user(_json_loads(task.get('target_json'), {}), user_id)
+    except PermissionError as exc:
+        return {
+            **base,
+            'can_run': False,
+            'status': 'unauthorized',
+            'tool_package_id': tool_package_id,
+            'message': str(exc),
+            'http_status': 403,
+        }
+    except ValueError as exc:
+        return {
+            **base,
+            'can_run': False,
+            'status': 'invalid',
+            'tool_package_id': tool_package_id,
+            'message': str(exc),
+        }
+
+    snapshot = metadata.get('source_snapshot') or {}
+    install_path = _validate_tool_install_path(
+        snapshot.get('install_path') or package.get('install_path') or _DEFAULT_ARTHAS_INSTALL_PATH
+    )
+    distribution = _tool_package_distribution_status(
+        package,
+        target,
+        install_path,
+        snapshot.get('sha256') or package.get('sha256') or '',
+    )
+    can_run = bool(distribution.get('distributed') and distribution.get('status') == 'ready')
+    return {
+        **base,
+        'can_run': can_run,
+        'status': distribution.get('status') or ('ready' if can_run else 'missing'),
+        'message': distribution.get('message') or ('任务预检通过' if can_run else '工具包未就绪'),
+        'tool_package_id': tool_package_id,
+        'tool_name': package.get('name') or '',
+        'install_path': install_path,
+        'target': target,
+        'distribution': distribution,
+    }
+
+
 def _finish_run_record(run_id: str, result: Dict[str, Any]) -> Dict[str, Any]:
-    current = db.fetch_one('SELECT status FROM task_logs WHERE id = ?', (run_id,))
+    current = db.fetch_one(
+        'SELECT status, execution_type, params_json, target_json FROM task_logs WHERE id = ?',
+        (run_id,),
+    )
     if current and current.get('status') == 'cancelled':
         return db.fetch_one('SELECT * FROM task_logs WHERE id = ?', (run_id,))
+    metadata = task_execution_metadata(current or {})
+    payload = _task_result_payload(
+        run_id,
+        result,
+        include_output_preview=metadata.get('execution_source') != 'mcp_tool',
+    )
     db.update('task_logs', {
         'status': result['status'],
-        'stdout': result['stdout'],
-        'stderr': result['stderr'],
         'exit_code': result['exit_code'],
         'duration_ms': result['duration_ms'],
-        'result_json': _json_dumps(_task_result_payload(result)),
+        'result_json': _json_dumps(payload),
         'finished_at': _now_text(),
         'error_message': result['error_message'],
-        'work_dir': result['work_dir'],
+        'log_path': payload['log_ref']['path'],
     }, 'id = ?', (run_id,))
     return db.fetch_one('SELECT * FROM task_logs WHERE id = ?', (run_id,))
 
 
 def _execute_task_definition(task: Dict[str, Any], user_id: int, execution_mode: str = 'manual') -> Dict[str, Any]:
-    run_id = _create_run_record(task, user_id, execution_mode)
-    try:
-        result = _execute_task(run_id, task)
-    except Exception as exc:
-        result = {
-            'status': 'failed',
-            'stdout': '',
-            'stderr': '',
-            'exit_code': -1,
-            'duration_ms': 0,
-            'error_message': str(exc),
-            'work_dir': '',
-        }
-    run_record = _finish_run_record(run_id, result)
+    task = _bind_task_source_revision(task, user_id)
+    if task_execution_metadata(task).get('execution_source') != 'mcp_tool':
+        task = _prepare_task_for_execution(task, user_id)
+    gateway = TaskExecutionGateway(
+        create_run_record=_create_run_record,
+        execute_task=_execute_task,
+        execute_mcp_tool=_execute_mcp_task,
+        finish_run_record=_finish_run_record,
+        audit_callback=_audit_task_run,
+        ensure_tool_package_ready=_ensure_tool_package_distribution_ready,
+        ensure_mcp_tool_ready=_ensure_mcp_tool_ready,
+        mark_run_running=_mark_run_running_record,
+    )
+    return gateway.execute_definition(task, user_id, execution_mode)
 
-    # 审计日志
+
+def _audit_task_run(run_record: Dict[str, Any], task: Dict[str, Any], user_id: int, execution_mode: str) -> None:
     task_name = task.get('name', '')
     target = _json_loads(task.get('target_json'), {})
     target_str = f"{target.get('cluster_name', '')}/{target.get('namespace', '')}/{target.get('pod_name', '')}" if target else ''
@@ -1314,11 +3845,15 @@ def _execute_task_definition(task: Dict[str, Any], user_id: int, execution_mode:
         execution_mode, target_str, run_record.get('status', 'unknown')
     )
 
-    return run_record
-
 
 def _create_failed_task_log(task_id: Optional[int], user_id: int, execution_mode: str, error_message: str) -> str:
     run_id = uuid.uuid4().hex
+    payload = _task_result_payload(run_id, {
+        'status': 'failed',
+        'stderr': error_message,
+        'exit_code': 1,
+        'error_message': error_message,
+    })
     db.insert('task_logs', {
         'id': run_id,
         'task_id': task_id,
@@ -1326,15 +3861,63 @@ def _create_failed_task_log(task_id: Optional[int], user_id: int, execution_mode
         'status': 'failed',
         'execution_mode': execution_mode,
         'execution_type': 'script',
-        'run_type': 'script',
         'target_json': '{}',
         'params_json': '{}',
-        'result_json': _json_dumps({'error': error_message}),
+        'result_json': _json_dumps(payload),
+        'exit_code': 1,
         'started_at': _now_text(),
         'finished_at': _now_text(),
         'error_message': error_message,
+        'log_path': payload['log_ref']['path'],
     })
     return run_id
+
+
+def _seed_builtin_catalog_packages(conn) -> None:
+    for entry in _REFERENCE_TOOL_CATALOG:
+        if not entry.get('is_builtin'):
+            continue
+        try:
+            package = _catalog_package_without_download(entry)
+        except Exception as exc:
+            log.warning('预置工具目录初始化失败: %s', exc)
+            continue
+        payload = {
+            'description': package.get('description', ''),
+            'source_type': package.get('source_type', _TOOL_CATALOG_SOURCE),
+            'source_url': package.get('source_url', ''),
+            'version': package.get('version', ''),
+            'tool_type': package.get('tool_type', 'generic'),
+            'file_path': package.get('file_path', ''),
+            'file_name': package.get('file_name', ''),
+            'file_size': int(package.get('file_size') or 0),
+            'sha256': package.get('sha256', ''),
+            'install_path': package.get('install_path', ''),
+            'supported_systems_json': package.get('supported_systems_json', '[]'),
+            'artifacts_json': package.get('artifacts_json', '[]'),
+            'usage_markdown': package.get('usage_markdown', ''),
+            'launch_command': package.get('launch_command', ''),
+            'source_manifest_json': package.get('source_manifest_json', '{}'),
+            'downloaded_at': package.get('downloaded_at', ''),
+            'last_verified_at': package.get('last_verified_at', ''),
+            'status': package.get('status', 'inactive'),
+            'is_builtin': 1,
+            'updated_at': _now_text(),
+        }
+        row = conn.execute('SELECT id FROM tool_packages WHERE name = ?', (package['name'],)).fetchone()
+        if row:
+            assignments = ', '.join(f'{key} = ?' for key in payload)
+            conn.execute(
+                f'UPDATE tool_packages SET {assignments} WHERE id = ?',
+                tuple(payload.values()) + (row[0],),
+            )
+        else:
+            columns = ['name', *payload.keys(), 'created_by']
+            placeholders = ', '.join('?' for _ in columns)
+            conn.execute(
+                f'INSERT INTO tool_packages ({", ".join(columns)}) VALUES ({placeholders})',
+                (package['name'], *payload.values(), None),
+            )
 
 
 def _seed_default_templates(conn):
@@ -1382,6 +3965,7 @@ def _seed_default_templates(conn):
 
     package_id = conn.execute('SELECT id FROM tool_packages WHERE name = ?', ('builtin',)).fetchone()[0]
     arthas_package_id = conn.execute('SELECT id FROM tool_packages WHERE name = ?', ('builtin-arthas-offline',)).fetchone()[0]
+    _seed_builtin_catalog_packages(conn)
     
     # ✅ 停用旧版种子数据（全新架构无需兼容）
     # 旧版：15 个 user-case 脚本模板 + Arthas 工具脚本
@@ -1561,190 +4145,10 @@ python3 -m http.server "$PORT" --bind 0.0.0.0
         )
 
 
-def init_task_tables():
-    """初始化通用任务平台表结构。"""
-    with db.connection() as conn:
-        cursor = conn.cursor()
-        from backend.core.diagnosis_capabilities import init_capabilities_table, init_skill_registry
-
-        init_capabilities_table(conn)
-        # Phase 7 T01: 初始化 skill_registry 内置 Skill（含 Profiler skills）
-        init_skill_registry(conn)
-        # Phase 7 T04: 初始化默认市场源
-        try:
-            from services.skill_marketplace import get_skill_marketplace
-            mkt = get_skill_marketplace()
-            existing = mkt.list_sources()
-            if not existing:
-                mkt.add_source(
-                    name="K8s Arthas Tool 官方市场",
-                    repo_url="https://github.com/k8s-arthas-tool/skill-marketplace"
-                )
-                log.info("Default marketplace source created")
-        except Exception as e:
-            log.warning("Failed to init default marketplace source: %s", e)
-        for column, ddl in {
-            'status': "ALTER TABLE diagnosis_capabilities ADD COLUMN status TEXT DEFAULT 'active'",
-            'is_builtin': 'ALTER TABLE diagnosis_capabilities ADD COLUMN is_builtin INTEGER DEFAULT 1',
-            'sort_order': 'ALTER TABLE diagnosis_capabilities ADD COLUMN sort_order INTEGER DEFAULT 0',
-            'handler_key': 'ALTER TABLE diagnosis_capabilities ADD COLUMN handler_key TEXT',
-        }.items():
-            try:
-                cursor.execute(f'SELECT {column} FROM diagnosis_capabilities LIMIT 1')
-            except Exception:
-                cursor.execute(ddl)
-        # tool_packages 表由 models/db.py 统一创建，此处不重复
-
-        cursor.execute('''
-            CREATE TABLE IF NOT EXISTS script_templates (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                name TEXT NOT NULL,
-                runtime TEXT NOT NULL DEFAULT 'python',
-                script_body TEXT NOT NULL,
-                default_timeout INTEGER DEFAULT 60,
-                description TEXT,
-                parameters_schema TEXT DEFAULT '{}',
-                tool_package_id INTEGER,
-                created_by INTEGER,
-                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-                updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-                FOREIGN KEY (tool_package_id) REFERENCES tool_packages(id) ON DELETE SET NULL,
-                FOREIGN KEY (created_by) REFERENCES users(id) ON DELETE SET NULL
-            )
-        ''')
-        # 迁移: script_templates 扩展 capability_id
-        try:
-            cursor.execute('ALTER TABLE script_templates ADD COLUMN capability_id INTEGER REFERENCES diagnosis_capabilities(id)')
-            log.info("Schema migrated: script_templates.capability_id added")
-        except Exception:
-            pass  # 列已存在
-
-        cursor.execute('''
-            CREATE TABLE IF NOT EXISTS task_definitions (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                name TEXT NOT NULL,
-                execution_mode TEXT NOT NULL DEFAULT 'node',
-                template_id INTEGER,
-                runtime TEXT,
-                script_body TEXT,
-                timeout_seconds INTEGER DEFAULT 60,
-                params_json TEXT DEFAULT '{}',
-                target_json TEXT DEFAULT '{}',
-                status TEXT DEFAULT 'active',
-                created_by INTEGER,
-                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-                updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-                FOREIGN KEY (template_id) REFERENCES script_templates(id) ON DELETE SET NULL,
-                FOREIGN KEY (created_by) REFERENCES users(id) ON DELETE SET NULL
-            )
-        ''')
-        # task_logs 表由 models/db.py 统一创建，此处只做增量列迁移
-        for column, ddl in {
-            'capability_id': 'ALTER TABLE task_logs ADD COLUMN capability_id INTEGER REFERENCES diagnosis_capabilities(id)',
-            'execution_type': "ALTER TABLE task_logs ADD COLUMN execution_type TEXT DEFAULT 'script'",
-            'run_type': "ALTER TABLE task_logs ADD COLUMN run_type TEXT DEFAULT 'script'",
-            'params_json': "ALTER TABLE task_logs ADD COLUMN params_json TEXT DEFAULT '{}'",
-            'result_json': 'ALTER TABLE task_logs ADD COLUMN result_json TEXT',
-            'stdout': 'ALTER TABLE task_logs ADD COLUMN stdout TEXT',
-            'stderr': 'ALTER TABLE task_logs ADD COLUMN stderr TEXT',
-            'exit_code': 'ALTER TABLE task_logs ADD COLUMN exit_code INTEGER',
-            'work_dir': 'ALTER TABLE task_logs ADD COLUMN work_dir TEXT',
-            'capability_name': 'ALTER TABLE task_logs ADD COLUMN capability_name TEXT',
-            'capability_version': 'ALTER TABLE task_logs ADD COLUMN capability_version INTEGER',
-            'rendered_command': 'ALTER TABLE task_logs ADD COLUMN rendered_command TEXT',
-            'connection_snapshot_json': 'ALTER TABLE task_logs ADD COLUMN connection_snapshot_json TEXT',
-            'capability_snapshot_json': 'ALTER TABLE task_logs ADD COLUMN capability_snapshot_json TEXT',
-            'log_path': 'ALTER TABLE task_logs ADD COLUMN log_path TEXT',
-            'retention_days': 'ALTER TABLE task_logs ADD COLUMN retention_days INTEGER DEFAULT 30',
-            'is_archived': 'ALTER TABLE task_logs ADD COLUMN is_archived INTEGER DEFAULT 0',
-        }.items():
-            try:
-                cursor.execute(f'SELECT {column} FROM task_logs LIMIT 1')
-            except Exception:
-                cursor.execute(ddl)
-        # task_artifacts 表已移除（空壳表，无 INSERT 操作）
-        cursor.execute('''
-            CREATE TABLE IF NOT EXISTS tool_package_distributions (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                package_id INTEGER NOT NULL,
-                user_id INTEGER,
-                target_cluster TEXT NOT NULL,
-                target_namespace TEXT NOT NULL,
-                target_pod TEXT NOT NULL,
-                target_container TEXT,
-                install_path TEXT NOT NULL,
-                local_sha256 TEXT,
-                pod_sha256 TEXT,
-                pod_file_size TEXT,
-                pod_check_status TEXT,
-                status TEXT NOT NULL DEFAULT 'pending',
-                error_message TEXT,
-                stderr TEXT,
-                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-                FOREIGN KEY (package_id) REFERENCES tool_packages(id) ON DELETE CASCADE,
-                FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE SET NULL
-            )
-        ''')
-        cursor.execute('''
-            CREATE INDEX IF NOT EXISTS idx_distributions_package
-            ON tool_package_distributions(package_id, created_at DESC)
-        ''')
-        cursor.execute('''
-            CREATE INDEX IF NOT EXISTS idx_distributions_user
-            ON tool_package_distributions(user_id, created_at DESC)
-        ''')
-        cursor.execute('CREATE INDEX IF NOT EXISTS idx_task_logs_user_created ON task_logs(user_id, created_at DESC)')
-        cursor.execute('CREATE INDEX IF NOT EXISTS idx_task_logs_task_created ON task_logs(task_id, created_at DESC)')
-        cursor.execute('CREATE INDEX IF NOT EXISTS idx_task_logs_status_started ON task_logs(status, started_at DESC)')
-        # 复合索引：step_logs 按 run_id + step_number 排序（替代单列 run_id 索引）
-        cursor.execute('CREATE INDEX IF NOT EXISTS idx_step_logs_run_step ON step_logs(run_id, step_number)')
-        # 复合索引：能力目录按 level + category 排序
-        cursor.execute('CREATE INDEX IF NOT EXISTS idx_diag_caps_level_category ON diagnosis_capabilities(level, category, id)')
-        cursor.execute('''
-            CREATE TABLE IF NOT EXISTS task_schedules (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                task_id INTEGER NOT NULL,
-                user_id INTEGER,
-                name TEXT NOT NULL,
-                schedule_type TEXT NOT NULL DEFAULT 'interval',
-                interval_seconds INTEGER NOT NULL DEFAULT 3600,
-                schedule_config_json TEXT DEFAULT '{}',
-                status TEXT DEFAULT 'active',
-                last_run_at TIMESTAMP,
-                next_run_at TIMESTAMP,
-                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-                updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-                FOREIGN KEY (task_id) REFERENCES task_definitions(id) ON DELETE CASCADE,
-                FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE SET NULL
-            )
-        ''')
-        for column, ddl in {
-            'tool_type': "ALTER TABLE tool_packages ADD COLUMN tool_type TEXT DEFAULT 'generic'",
-            'file_path': 'ALTER TABLE tool_packages ADD COLUMN file_path TEXT',
-            'file_name': 'ALTER TABLE tool_packages ADD COLUMN file_name TEXT',
-            'file_size': 'ALTER TABLE tool_packages ADD COLUMN file_size INTEGER DEFAULT 0',
-            'sha256': 'ALTER TABLE tool_packages ADD COLUMN sha256 TEXT',
-            'install_path': 'ALTER TABLE tool_packages ADD COLUMN install_path TEXT',
-            'supported_systems_json': "ALTER TABLE tool_packages ADD COLUMN supported_systems_json TEXT DEFAULT '[]'",
-            'artifacts_json': "ALTER TABLE tool_packages ADD COLUMN artifacts_json TEXT DEFAULT '[]'",
-            'usage_markdown': 'ALTER TABLE tool_packages ADD COLUMN usage_markdown TEXT',
-            'launch_command': 'ALTER TABLE tool_packages ADD COLUMN launch_command TEXT',
-            'source_manifest_json': "ALTER TABLE tool_packages ADD COLUMN source_manifest_json TEXT DEFAULT '{}'",
-            'downloaded_at': 'ALTER TABLE tool_packages ADD COLUMN downloaded_at TIMESTAMP',
-            'is_builtin': 'ALTER TABLE tool_packages ADD COLUMN is_builtin INTEGER DEFAULT 0',
-            'last_verified_at': 'ALTER TABLE tool_packages ADD COLUMN last_verified_at TIMESTAMP',
-        }.items():
-            try:
-                cursor.execute(f'SELECT {column} FROM tool_packages LIMIT 1')
-            except Exception:
-                cursor.execute(ddl)
-        _seed_default_templates(conn)
-
-
 @task_bp.route('/overview', methods=['GET'])
 @login_required
 def overview():
-    run_where = "user_id = ? AND execution_type = 'script'"
+    run_where = "user_id = ? AND task_id IS NOT NULL"
     return jsonify({
         'templates': db.count('script_templates'),
         'tasks': db.count('task_definitions', 'created_by = ?', (current_user.id,)),
@@ -1767,10 +4171,160 @@ def list_tool_packages():
     return jsonify({'packages': [_row_to_tool_package(row) for row in rows]})
 
 
+@task_bp.route('/tool-options', methods=['GET'])
+@login_required
+def list_tool_options():
+    source_filter = (request.args.get('source') or 'all').strip().lower()
+    try:
+        options = get_user_tool_options(
+            user_id=current_user.id,
+            user_role=current_user.role if hasattr(current_user, 'role') else 'user',
+            source_filter=source_filter,
+        )
+    except ValueError:
+        return _error('unsupported tool option source')
+
+    source_counts = {
+        source: len([option for option in options if option.get('source') == source])
+        for source in ('tool_package', 'diagnosis_capability', 'script_template')
+    }
+
+    return jsonify({
+        'ok': True,
+        'source': source_filter,
+        'sources': source_counts,
+        'options': options,
+    })
+
+
+def get_user_tool_options(
+    user_id: int,
+    user_role: Optional[str] = None,
+    source_filter: str = 'all',
+    scope: Any = None,
+) -> list[Dict[str, Any]]:
+    """Return Task Center option metadata without loopback HTTP or Flask globals."""
+    source_filter = (source_filter or 'all').strip().lower()
+    if source_filter not in {'all', 'tool_package', 'diagnosis_capability', 'script_template'}:
+        raise ValueError('unsupported tool option source')
+    if user_role is None:
+        user = db.fetch_one('SELECT role, status FROM users WHERE id = ?', (user_id,))
+        if not user or (user.get('status') or 'active') != 'active':
+            return []
+        user_role = user.get('role') or 'user'
+
+    options = []
+
+    if source_filter in {'all', 'tool_package'}:
+        rows = db.fetch_all('''
+            SELECT p.*, COUNT(t.id) AS template_count
+            FROM tool_packages p
+            LEFT JOIN script_templates t ON t.tool_package_id = p.id
+            WHERE COALESCE(p.status, 'active') = 'active'
+            GROUP BY p.id
+            ORDER BY p.is_builtin DESC, p.updated_at DESC, p.id DESC
+        ''')
+        allow_metadata_only = user_role == 'admin'
+        selectable_packages = []
+        package_options = []
+        for package in (_row_to_tool_package(row) for row in rows):
+            if not _tool_package_is_task_selectable(package, allow_metadata_only):
+                continue
+            try:
+                resolved = _resolve_authoritative_task_source(
+                    {'execution_source': 'tool_package', 'tool_package_id': package.get('id')},
+                    user_id=user_id,
+                    require_digest=False,
+                    require_execution_adapter=False,
+                )
+            except _TaskSourceError:
+                continue
+            option = _tool_package_to_option(package)
+            option['source_revision_digest'] = resolved['source_revision_digest']
+            selectable_packages.append(package)
+            package_options.append(option)
+        if scope is not None:
+            runtime_target = dict(getattr(scope, 'runtime_target', {}) or {})
+            for package, option in zip(selectable_packages, package_options):
+                if runtime_target.get('status') != 'resolved' or not runtime_target.get('pod_name'):
+                    option['distributed'] = False
+                    option['availability_reason'] = 'target_unresolved'
+                    continue
+                install_path = (
+                    option.get('source_snapshot', {}).get('install_path')
+                    or package.get('install_path')
+                    or _DEFAULT_ARTHAS_INSTALL_PATH
+                )
+                distribution = _tool_package_distribution_status(
+                    package,
+                    runtime_target,
+                    install_path,
+                    option.get('source_snapshot', {}).get('sha256') or package.get('sha256') or '',
+                )
+                option['distributed'] = bool(
+                    distribution.get('distributed') and distribution.get('status') == 'ready'
+                )
+                option['availability_reason'] = distribution.get('status') or ''
+        options.extend(package_options)
+
+    if source_filter in {'all', 'script_template'}:
+        rows = db.fetch_all('''
+            SELECT t.*, p.name AS tool_package_name,
+                   c.status AS capability_status
+            FROM script_templates t
+            LEFT JOIN tool_packages p ON p.id = t.tool_package_id
+            LEFT JOIN diagnosis_capabilities c ON c.id = t.capability_id
+            ORDER BY t.updated_at DESC, t.id DESC
+        ''')
+        template_options = []
+        for row in rows:
+            try:
+                resolved = _resolve_authoritative_task_source(
+                    {'execution_source': 'script_template', 'template_id': row.get('id')},
+                    user_id=user_id,
+                    require_digest=False,
+                    require_execution_adapter=False,
+                )
+            except _TaskSourceError:
+                continue
+            option = _template_to_option(row)
+            option['source_revision_digest'] = resolved['source_revision_digest']
+            template_options.append(option)
+        options.extend(template_options)
+
+    if source_filter in {'all', 'diagnosis_capability'}:
+        where_clauses = ["COALESCE(status, 'active') = 'active'"]
+        params = []
+        actor = SimpleNamespace(id=user_id, is_admin=user_role == 'admin')
+        access_sql, access_params = AuthorizationService.capability_access_filter(actor)
+        where_clauses.append(access_sql)
+        params.extend(access_params)
+        rows = db.fetch_all(
+            f"SELECT * FROM diagnosis_capabilities WHERE {' AND '.join(where_clauses)} ORDER BY level, category, id",
+            tuple(params)
+        )
+        capability_options = []
+        for row in rows:
+            try:
+                resolved = _resolve_authoritative_task_source(
+                    {'execution_source': 'diagnosis_capability', 'capability_id': row.get('id')},
+                    user_id=user_id,
+                    require_digest=False,
+                    require_execution_adapter=False,
+                )
+            except _TaskSourceError:
+                continue
+            option = _capability_to_option(row)
+            option['source_revision_digest'] = resolved['source_revision_digest']
+            capability_options.append(option)
+        options.extend(capability_options)
+    return options
+
+
 @task_bp.route('/tool-packages/catalog', methods=['GET'])
 @login_required
 def list_tool_package_catalog():
-    """返回参考工具目录；用于从飞书表整理后的本地下载清单。"""
+    """返回后端内置参考工具目录；说明型条目只用于登记元数据。"""
     return jsonify({
         'source': _TOOL_CATALOG_SOURCE,
         'local_root': str(_TOOL_PACKAGE_ROOT / 'catalog'),
@@ -1781,9 +4335,10 @@ def list_tool_package_catalog():
 @task_bp.route('/tool-packages/catalog/sync', methods=['POST'])
 @login_required
 def sync_tool_package_catalog():
-    """下载参考目录中的工具到本地目录并登记到 tool_packages。"""
+    """同步参考目录；有下载源的工具下载，说明型工具登记为待上传。"""
     data = request.json or {}
     selected_names = set(data.get('names') or [])
+    download = data.get('download', True) is not False
     entries = [
         entry for entry in _REFERENCE_TOOL_CATALOG
         if not selected_names or entry.get('name') in selected_names
@@ -1791,8 +4346,14 @@ def sync_tool_package_catalog():
     results = []
     for entry in entries:
         try:
-            package = _download_catalog_tool(entry)
-            results.append({'ok': True, 'package': _upsert_tool_package_from_catalog(package)})
+            can_download = download and _catalog_entry_has_download_sources(entry)
+            package = _download_catalog_tool(entry) if can_download else _catalog_package_without_download(entry)
+            results.append({
+                'ok': True,
+                'downloaded': can_download,
+                'requires_upload': not can_download,
+                'package': _upsert_tool_package_from_catalog(package),
+            })
         except Exception as exc:
             log.warning('同步工具目录失败: %s', exc)
             results.append({'ok': False, 'name': entry.get('name', ''), 'error': str(exc)})
@@ -1806,7 +4367,7 @@ def sync_tool_package_catalog():
 @task_bp.route('/tool-packages/catalog/import', methods=['POST'])
 @login_required
 def import_tool_package_catalog():
-    """导入飞书表格导出的工具目录 JSON，并可立即下载/登记。"""
+    """导入后台整理的工具目录 JSON/CSV；默认用于登记说明型元数据。"""
     data = request.get_json(force=True)
     try:
         raw_entries, download = _parse_catalog_import_payload(data)
@@ -1820,17 +4381,14 @@ def import_tool_package_catalog():
             name = entry.get('name', '')
             if not name:
                 raise ValueError('工具名称不能为空')
-            package = _download_catalog_tool(entry) if download else _catalog_entry_to_package(entry)
-            if not download:
-                package.update({
-                    'file_path': '',
-                    'file_size': 0,
-                    'sha256': '',
-                    'status': 'inactive',
-                    'downloaded_at': '',
-                    'last_verified_at': '',
-                })
-            results.append({'ok': True, 'package': _upsert_tool_package_from_catalog(package)})
+            can_download = download and _catalog_entry_has_download_sources(entry)
+            package = _download_catalog_tool(entry) if can_download else _catalog_package_without_download(entry)
+            results.append({
+                'ok': True,
+                'downloaded': can_download,
+                'requires_upload': not can_download,
+                'package': _upsert_tool_package_from_catalog(package),
+            })
         except Exception as exc:
             log.warning('导入工具目录失败: %s', exc)
             results.append({'ok': False, 'name': name, 'error': str(exc)})
@@ -1854,6 +4412,10 @@ def create_tool_package():
         install_path = _validate_tool_install_path(install_path) if install_path else ''
     except ValueError as exc:
         return _error(str(exc))
+    try:
+        launch_command = _validate_tool_launch_command(data.get('launch_command'))
+    except ValueError as exc:
+        return _error(str(exc))
     package_id = db.insert('tool_packages', {
         'name': name,
         'description': (data.get('description') or '').strip(),
@@ -1869,7 +4431,7 @@ def create_tool_package():
         'supported_systems_json': _json_dumps(_normalize_supported_systems(data.get('supported_systems'))),
         'artifacts_json': _json_dumps(data.get('artifacts') or []),
         'usage_markdown': (data.get('usage_markdown') or '').strip(),
-        'launch_command': (data.get('launch_command') or '').strip(),
+        'launch_command': launch_command,
         'source_manifest_json': _json_dumps(data.get('source_manifest') or {}),
         'is_builtin': 0,
         'status': (data.get('status') or 'active').strip(),
@@ -1899,6 +4461,16 @@ def upload_tool_package():
         artifact_system = supported_systems[0] if supported_systems else 'universal'
     if artifact_system not in supported_systems:
         supported_systems.append(artifact_system)
+    existing = db.fetch_one('SELECT * FROM tool_packages WHERE name = ?', (name,))
+    effective_launch_command = (
+        request.form.get('launch_command')
+        or (existing.get('launch_command') if existing else '')
+        or ''
+    )
+    try:
+        launch_command = _validate_tool_launch_command(effective_launch_command)
+    except ValueError as exc:
+        return _error(str(exc))
     target_dir = _TOOL_PACKAGE_ROOT / tool_type
     target_dir.mkdir(parents=True, exist_ok=True)
     target_path = target_dir / f'{uuid.uuid4().hex}-{safe_name}'
@@ -1913,7 +4485,6 @@ def upload_tool_package():
         'install_path': install_path,
         'downloaded_at': _now_text(),
     }
-    existing = db.fetch_one('SELECT * FROM tool_packages WHERE name = ?', (name,))
     if existing:
         existing_artifacts = _json_loads(existing.get('artifacts_json'), [])
         existing_artifacts = [
@@ -1924,6 +4495,18 @@ def upload_tool_package():
         merged_systems = _normalize_supported_systems(
             _json_loads(existing.get('supported_systems_json'), []) + supported_systems
         )
+        source_manifest = _json_loads(existing.get('source_manifest_json'), {})
+        uploaded_systems = _normalize_supported_systems(
+            source_manifest.get('uploaded_systems') or []
+        )
+        uploaded_systems = _normalize_supported_systems(uploaded_systems + [artifact_system])
+        source_manifest.update({
+            'source': 'upload',
+            'requires_upload': False,
+            'uploaded_systems': uploaded_systems,
+            'last_uploaded_system': artifact_system,
+            'original_name': file.filename,
+        })
         db.update('tool_packages', {
             'description': (request.form.get('description') or existing.get('description') or '').strip(),
             'source_type': 'upload',
@@ -1937,7 +4520,9 @@ def upload_tool_package():
             'supported_systems_json': _json_dumps(merged_systems),
             'artifacts_json': _json_dumps(existing_artifacts),
             'usage_markdown': (request.form.get('usage_markdown') or existing.get('usage_markdown') or '').strip(),
-            'launch_command': (request.form.get('launch_command') or existing.get('launch_command') or '').strip(),
+            'launch_command': launch_command,
+            'source_manifest_json': _json_dumps(source_manifest),
+            'status': 'active',
             'last_verified_at': _now_text(),
             'updated_at': _now_text(),
         }, 'id = ?', (existing['id'],))
@@ -1957,7 +4542,7 @@ def upload_tool_package():
             'supported_systems_json': _json_dumps(supported_systems),
             'artifacts_json': _json_dumps([new_artifact]),
             'usage_markdown': (request.form.get('usage_markdown') or '').strip(),
-            'launch_command': (request.form.get('launch_command') or '').strip(),
+            'launch_command': launch_command,
             'source_manifest_json': _json_dumps({
                 'source': 'upload',
                 'original_name': file.filename,
@@ -1984,9 +4569,14 @@ def update_tool_package(package_id: int):
         return _error('工具包不存在', 404)
     data = request.json or {}
     updates: Dict[str, Any] = {'updated_at': _now_text()}
-    for key in ('name', 'description', 'source_url', 'version', 'status', 'usage_markdown', 'launch_command'):
+    for key in ('name', 'description', 'source_url', 'version', 'status', 'usage_markdown'):
         if key in data:
             updates[key] = (data.get(key) or '').strip()
+    if 'launch_command' in data:
+        try:
+            updates['launch_command'] = _validate_tool_launch_command(data.get('launch_command'))
+        except ValueError as exc:
+            return _error(str(exc))
     if 'tool_type' in data:
         updates['tool_type'] = _normalize_tool_type(data.get('tool_type'))
     if 'install_path' in data:
@@ -2104,7 +4694,7 @@ def distribute_tool_package(package_id: int):
 
     # 1. 创建目标目录
     rc_mkdir, out_mkdir, err_mkdir = runner.exec_pod(
-        target['namespace'], target['pod_name'], target['container'],
+        target['namespace'], target['pod_name'], _target_container_name(target),
         f'mkdir -p {_safe_pod_path(install_dir)}', timeout=30
     )
     if rc_mkdir != 0:
@@ -2118,7 +4708,7 @@ def distribute_tool_package(package_id: int):
 
     # 2. 复制文件到 Pod
     rc_cp, out_cp, err_cp = runner.cp_to_pod(
-        target['namespace'], target['pod_name'], target['container'],
+        target['namespace'], target['pod_name'], _target_container_name(target),
         str(local_path), install_path
     )
     if rc_cp != 0:
@@ -2132,7 +4722,7 @@ def distribute_tool_package(package_id: int):
 
     # 3. 校验 Pod 内文件
     rc_check, out_check, err_check = runner.exec_pod(
-        target['namespace'], target['pod_name'], target['container'],
+        target['namespace'], target['pod_name'], _target_container_name(target),
         f'ls -lh {_safe_pod_path(install_path)} && (sha256sum {_safe_pod_path(install_path)} 2>/dev/null || true)',
         timeout=30,
     )
@@ -2207,7 +4797,7 @@ def _record_distribution(
             'target_cluster': target.get('cluster_name', ''),
             'target_namespace': target.get('namespace', ''),
             'target_pod': target.get('pod_name', ''),
-            'target_container': target.get('container', ''),
+            'target_container': _target_container_name(target),
             'install_path': install_path,
             'local_sha256': local_sha256,
             'pod_sha256': pod_sha256,
@@ -2247,6 +4837,115 @@ def _record_tool_distribution(tool_row: Dict[str, Any], target: Dict[str, str], 
         stderr,
         package_name=tool_row.get('name', ''),
     )
+
+
+def _latest_tool_package_distribution(
+    package_id: int,
+    target: Dict[str, str],
+    install_path: str,
+) -> Optional[Dict[str, Any]]:
+    container = _target_container_name(target)
+    return db.fetch_one('''
+        SELECT *
+        FROM tool_package_distributions
+        WHERE package_id = ?
+          AND target_cluster = ?
+          AND target_namespace = ?
+          AND target_pod = ?
+          AND COALESCE(target_container, '') = ?
+          AND install_path = ?
+          AND status = 'success'
+        ORDER BY created_at DESC, id DESC
+        LIMIT 1
+    ''', (
+        package_id,
+        target.get('cluster_name', ''),
+        target.get('namespace', ''),
+        target.get('pod_name', ''),
+        container,
+        install_path,
+    ))
+
+
+def _tool_package_distribution_status(
+    package: Dict[str, Any],
+    target: Dict[str, str],
+    install_path: str = '',
+    expected_sha: str = '',
+) -> Dict[str, Any]:
+    package_id = int(package.get('id') or 0)
+    resolved_install_path = _validate_tool_install_path(
+        install_path or package.get('install_path') or _DEFAULT_ARTHAS_INSTALL_PATH
+    )
+    expected_sha = (expected_sha or package.get('sha256') or '').strip()
+    distribution = _latest_tool_package_distribution(package_id, target, resolved_install_path)
+    target_text = f"{target.get('cluster_name', '')}/{target.get('namespace', '')}/{target.get('pod_name', '')}"
+    if _target_container_name(target):
+        target_text += f"/{_target_container_name(target)}"
+
+    result = {
+        'package_id': package_id,
+        'package_name': package.get('name') or '',
+        'target': target,
+        'target_text': target_text,
+        'install_path': resolved_install_path,
+        'expected_sha256': expected_sha,
+        'distributed': bool(distribution),
+        'sha256_match': None,
+        'status': 'missing',
+        'message': '工具包尚未分发到目标 Pod',
+        'distribution': None,
+    }
+    if not distribution:
+        return result
+
+    local_sha = (distribution.get('local_sha256') or '').strip()
+    pod_sha = (distribution.get('pod_sha256') or '').strip()
+    sha_mismatch = (
+        bool(expected_sha and local_sha and expected_sha != local_sha)
+        or bool(expected_sha and pod_sha and expected_sha != pod_sha)
+    )
+    result.update({
+        'distribution': dict(distribution),
+        'local_sha256': local_sha,
+        'pod_sha256': pod_sha,
+        'sha256_match': False if sha_mismatch else (True if expected_sha and (local_sha or pod_sha) else None),
+        'status': 'sha256_mismatch' if sha_mismatch else 'ready',
+        'message': '目标 Pod 工具 sha256 不一致，请重新分发' if sha_mismatch else '工具包已分发，可创建并执行任务',
+    })
+    return result
+
+
+@task_bp.route('/tool-packages/<int:package_id>/distribution-status', methods=['GET'])
+@login_required
+def get_tool_package_distribution_status(package_id: int):
+    """查询工具包是否已分发到指定 Pod，用于任务创建前预检。"""
+    package = db.fetch_one('SELECT * FROM tool_packages WHERE id = ?', (package_id,))
+    if not package:
+        return _error('工具包不存在或已删除', 404)
+
+    target_payload = {
+        'cluster_name': request.args.get('cluster_name') or request.args.get('cluster') or '',
+        'namespace': request.args.get('namespace') or '',
+        'pod_name': request.args.get('pod_name') or request.args.get('pod') or '',
+        'container': request.args.get('container') or '',
+    }
+    try:
+        target = _validate_pod_target(target_payload)
+        auth_err, auth_code = AuthorizationService.require_namespace_access(
+            current_user, target['cluster_name'], target['namespace'])
+        if auth_err:
+            return _error(auth_err['error'], auth_code)
+        status = _tool_package_distribution_status(
+            package,
+            target,
+            request.args.get('install_path') or '',
+            request.args.get('sha256') or '',
+        )
+    except ValueError as exc:
+        return _error(str(exc))
+
+    return jsonify({'ok': True, **status})
 
 
 @task_bp.route('/tool-packages/distributions', methods=['GET'])
@@ -2293,289 +4992,6 @@ def list_distributions():
         'distributions': distributions,
         'count': len(distributions),
     })
-
-
-@task_bp.route('/distributions/<int:dist_id>', methods=['GET'])
-@login_required
-def get_distribution_detail(dist_id):
-    """获取单条分发记录详情"""
-    row = db.fetch_one('SELECT * FROM tool_distributions WHERE id = ?', (dist_id,))
-    if not row:
-        return _error('记录不存在', 404)
-    return jsonify({'ok': True, 'distribution': dict(row)})
-
-
-@task_bp.route('/distributions/retry', methods=['POST'])
-@login_required
-def retry_distribution():
-    """重试分发"""
-    data = request.json or {}
-    dist_id = data.get('dist_id')
-    if not dist_id:
-        return _error('缺少 dist_id')
-
-    row = db.fetch_one('SELECT * FROM tool_distributions WHERE id = ?', (dist_id,))
-    if not row:
-        return _error('记录不存在', 404)
-
-    tool_row = db.fetch_one('SELECT * FROM tool_packages WHERE id = ?', (row['tool_id'],))
-    if not tool_row:
-        return _error('工具不存在', 404)
-
-    cluster = data.get('cluster') or row['target_cluster']
-    namespace = data.get('namespace') or row['target_namespace']
-    pod = data.get('pod') or row['target_pod']
-    container = data.get('container') or row['target_container'] or ''
-    install_path = data.get('install_path') or row['install_path']
-
-    try:
-        start_time = time.time()
-        _do_distribute(tool_row, cluster, namespace, pod, container, install_path)
-        duration_ms = int((time.time() - start_time) * 1000)
-        db.insert('tool_distributions', {
-            'tool_type': row['tool_type'],
-            'tool_id': row['tool_id'],
-            'tool_name': row['tool_name'],
-            'target_cluster': cluster,
-            'target_namespace': namespace,
-            'target_pod': pod,
-            'target_container': container,
-            'install_path': install_path,
-            'status': 'success',
-            'duration_ms': duration_ms,
-            'distributed_by': current_user.id if hasattr(current_user, 'id') else None,
-        })
-        return jsonify({'ok': True, 'duration_ms': duration_ms})
-    except Exception as e:
-        db.insert('tool_distributions', {
-            'tool_type': row['tool_type'],
-            'tool_id': row['tool_id'],
-            'tool_name': row['tool_name'],
-            'target_cluster': cluster,
-            'target_namespace': namespace,
-            'target_pod': pod,
-            'target_container': container,
-            'install_path': install_path,
-            'status': 'failed',
-            'error_message': str(e),
-            'distributed_by': current_user.id if hasattr(current_user, 'id') else None,
-        })
-        return _error(f'重试失败: {e}', 500)
-
-
-@task_bp.route('/distributions/batch-retry', methods=['POST'])
-@login_required
-def batch_retry_distributions():
-    """批量重试分发"""
-    data = request.json or {}
-    dist_ids = data.get('dist_ids', [])
-    if not dist_ids:
-        return _error('缺少 dist_ids')
-
-    results = []
-    for dist_id in dist_ids:
-        row = db.fetch_one('SELECT * FROM tool_distributions WHERE id = ?', (dist_id,))
-        if not row:
-            results.append({'id': dist_id, 'status': 'skipped', 'error': '记录不存在'})
-            continue
-
-        tool_row = db.fetch_one('SELECT * FROM tool_packages WHERE id = ?', (row['tool_id'],))
-        if not tool_row:
-            results.append({'id': dist_id, 'status': 'skipped', 'error': '工具不存在'})
-            continue
-
-        try:
-            start_time = time.time()
-            _do_distribute(tool_row, row['target_cluster'], row['target_namespace'],
-                          row['target_pod'], row['target_container'] or '', row['install_path'])
-            duration_ms = int((time.time() - start_time) * 1000)
-            db.insert('tool_distributions', {
-                'tool_type': row['tool_type'],
-                'tool_id': row['tool_id'],
-                'tool_name': row['tool_name'],
-                'target_cluster': row['target_cluster'],
-                'target_namespace': row['target_namespace'],
-                'target_pod': row['target_pod'],
-                'target_container': row['target_container'],
-                'install_path': row['install_path'],
-                'status': 'success',
-                'duration_ms': duration_ms,
-                'distributed_by': current_user.id if hasattr(current_user, 'id') else None,
-            })
-            results.append({'id': dist_id, 'status': 'success', 'duration_ms': duration_ms})
-        except Exception as e:
-            db.insert('tool_distributions', {
-                'tool_type': row['tool_type'],
-                'tool_id': row['tool_id'],
-                'tool_name': row['tool_name'],
-                'target_cluster': row['target_cluster'],
-                'target_namespace': row['target_namespace'],
-                'target_pod': row['target_pod'],
-                'target_container': row['target_container'],
-                'install_path': row['install_path'],
-                'status': 'failed',
-                'error_message': str(e),
-                'distributed_by': current_user.id if hasattr(current_user, 'id') else None,
-            })
-            results.append({'id': dist_id, 'status': 'failed', 'error': str(e)})
-
-    success_count = sum(1 for r in results if r['status'] == 'success')
-    failed_count = sum(1 for r in results if r['status'] == 'failed')
-    return jsonify({
-        'ok': True,
-        'results': results,
-        'summary': {'success': success_count, 'failed': failed_count, 'total': len(results)}
-    })
-
-
-# ═══════════════════════════════════════════════════════════════════════════════
-# 脚本工具 API
-# ═══════════════════════════════════════════════════════════════════════════════
-
-@task_bp.route('/script-tools', methods=['GET'])
-@login_required
-def list_script_tools():
-    """查询脚本工具列表"""
-    runtime_filter = request.args.get('runtime')
-    where_clauses = []
-    params = []
-    if runtime_filter:
-        where_clauses.append('runtime = ?')
-        params.append(runtime_filter)
-    where_sql = ' AND '.join(where_clauses) if where_clauses else '1=1'
-    rows = db.fetch_all(
-        f'SELECT * FROM script_tools WHERE {where_sql} ORDER BY id DESC',
-        tuple(params)
-    )
-    return jsonify({'tools': [dict(r) for r in rows]})
-
-
-@task_bp.route('/script-tools', methods=['POST'])
-@login_required
-def create_script_tool():
-    """创建脚本工具"""
-    data = request.get_json(force=True)
-    name = data.get('name', '').strip()
-    script_body = data.get('script_body', '').strip()
-    if not name or not script_body:
-        return _error('名称和脚本内容不能为空')
-    tool_id = db.insert('script_tools', {
-        'name': name,
-        'runtime': data.get('runtime', 'python'),
-        'script_body': script_body,
-        'risk_level': data.get('risk_level', 'low'),
-        'parameters_schema': data.get('parameters_schema'),
-        'capability_id': data.get('capability_id'),
-        'description': data.get('description', ''),
-        'created_by': current_user.id if hasattr(current_user, 'id') else None,
-    })
-    row = db.fetch_one('SELECT * FROM script_tools WHERE id = ?', (tool_id,))
-    return jsonify({'ok': True, 'tool': dict(row)}), 201
-
-
-@task_bp.route('/script-tools/<int:tool_id>', methods=['PUT'])
-@login_required
-def update_script_tool(tool_id: int):
-    """更新脚本工具"""
-    row = db.fetch_one('SELECT * FROM script_tools WHERE id = ?', (tool_id,))
-    if not row:
-        return _error('脚本工具不存在', 404)
-    data = request.get_json(force=True)
-    updates = {}
-    for key in ('name', 'runtime', 'script_body', 'risk_level', 'parameters_schema', 'capability_id', 'description'):
-        if key in data:
-            updates[key] = data[key]
-    if updates:
-        updates['updated_at'] = _now_text()
-        db.update('script_tools', updates, 'id = ?', (tool_id,))
-    row = db.fetch_one('SELECT * FROM script_tools WHERE id = ?', (tool_id,))
-    return jsonify({'ok': True, 'tool': dict(row)})
-
-
-@task_bp.route('/script-tools/<int:tool_id>', methods=['DELETE'])
-@login_required
-def delete_script_tool(tool_id: int):
-    """删除脚本工具"""
-    row = db.fetch_one('SELECT * FROM script_tools WHERE id = ?', (tool_id,))
-    if not row:
-        return _error('脚本工具不存在', 404)
-    db.execute('DELETE FROM script_tools WHERE id = ?', (tool_id,))
-    return jsonify({'ok': True})
-
-
-# ═══════════════════════════════════════════════════════════════════════════════
-# 快捷操作 API
-# ═══════════════════════════════════════════════════════════════════════════════
-
-@task_bp.route('/quick-actions', methods=['GET'])
-@login_required
-def list_quick_actions():
-    """查询快捷操作列表"""
-    category_filter = request.args.get('category')
-    where_clauses = []
-    params = []
-    if category_filter:
-        where_clauses.append('category = ?')
-        params.append(category_filter)
-    where_sql = ' AND '.join(where_clauses) if where_clauses else '1=1'
-    rows = db.fetch_all(
-        f'SELECT * FROM quick_actions WHERE {where_sql} ORDER BY category, id',
-        tuple(params)
-    )
-    return jsonify({'actions': [dict(r) for r in rows]})
-
-
-@task_bp.route('/quick-actions', methods=['POST'])
-@login_required
-def create_quick_action():
-    """创建快捷操作"""
-    data = request.get_json(force=True)
-    name = data.get('name', '').strip()
-    command_template = data.get('command_template', '').strip()
-    if not name or not command_template:
-        return _error('名称和命令模板不能为空')
-    action_id = db.insert('quick_actions', {
-        'name': name,
-        'category': data.get('category'),
-        'command_template': command_template,
-        'risk_level': data.get('risk_level', 'low'),
-        'parameters_schema': data.get('parameters_schema'),
-        'description': data.get('description', ''),
-        'arthas_doc_url': data.get('arthas_doc_url'),
-        'created_by': current_user.id if hasattr(current_user, 'id') else None,
-    })
-    row = db.fetch_one('SELECT * FROM quick_actions WHERE id = ?', (action_id,))
-    return jsonify({'ok': True, 'action': dict(row)}), 201
-
-
-@task_bp.route('/quick-actions/<int:action_id>', methods=['PUT'])
-@login_required
-def update_quick_action(action_id: int):
-    """更新快捷操作"""
-    row = db.fetch_one('SELECT * FROM quick_actions WHERE id = ?', (action_id,))
-    if not row:
-        return _error('快捷操作不存在', 404)
-    data = request.get_json(force=True)
-    updates = {}
-    for key in ('name', 'category', 'command_template', 'risk_level', 'parameters_schema', 'description', 'arthas_doc_url'):
-        if key in data:
-            updates[key] = data[key]
-    if updates:
-        updates['updated_at'] = _now_text()
-        db.update('quick_actions', updates, 'id = ?', (action_id,))
-    row = db.fetch_one('SELECT * FROM quick_actions WHERE id = ?', (action_id,))
-    return jsonify({'ok': True, 'action': dict(row)})
-
-
-@task_bp.route('/quick-actions/<int:action_id>', methods=['DELETE'])
-@login_required
-def delete_quick_action(action_id: int):
-    """删除快捷操作"""
-    row = db.fetch_one('SELECT * FROM quick_actions WHERE id = ?', (action_id,))
-    if not row:
-        return _error('快捷操作不存在', 404)
-    db.execute('DELETE FROM quick_actions WHERE id = ?', (action_id,))
-    return jsonify({'ok': True})
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -2678,14 +5094,14 @@ def distribute_single_tool():
         'cluster_name': target['cluster_name'],
         'namespace': target['namespace'],
         'pod_name': target['pod_name'],
-        'container': target['container'],
+        'container_name': _target_container_name(target),
     }
 
     artifact_system = (data.get('artifact_system') or data.get('system') or '').strip().lower()
     try:
         start_time = time.time()
         _do_distribute(tool_row, target['cluster_name'], target['namespace'],
-                       target['pod_name'], target['container'], install_path, artifact_system)
+                       target['pod_name'], _target_container_name(target), install_path, artifact_system)
         duration_ms = int((time.time() - start_time) * 1000)
         _record_tool_distribution(tool_row, dist_target, install_path, 'success', artifact_system=artifact_system)
         return jsonify({'ok': True, 'duration_ms': duration_ms, 'artifact_system': artifact_system})
@@ -2737,13 +5153,13 @@ def batch_distribute():
             cluster = target.get('cluster') or target.get('cluster_name') or ''
             namespace = target.get('namespace', 'default')
             pod = target.get('pod') or target.get('pod_name') or ''
-            container = target.get('container', '')
+            container = target.get('container_name') or target.get('container') or ''
             artifact_system = (target.get('artifact_system') or target.get('system') or requested_artifact_system).strip().lower()
             dist_target = {
                 'cluster_name': cluster,
                 'namespace': namespace,
                 'pod_name': pod,
-                'container': container,
+                'container_name': container,
             }
 
             # 执行分发
@@ -2838,13 +5254,13 @@ def upload_arthas_source():
     runner = KubectlExecutor(kubeconfig=cluster.get('kubeconfig', ''), context=cluster.get('context', ''))
     pod_path = f"{source_dir.rstrip('/')}/{filename}"
     rc_mkdir, out_mkdir, err_mkdir = runner.exec_pod(
-        target['namespace'], target['pod_name'], target['container'],
+        target['namespace'], target['pod_name'], _target_container_name(target),
         f'mkdir -p {_safe_pod_path(source_dir)}', timeout=30
     )
     if rc_mkdir != 0:
         return _error(f'创建源码目录失败: {err_mkdir or out_mkdir}', 500)
     rc_cp, out_cp, err_cp = runner.cp_to_pod(
-        target['namespace'], target['pod_name'], target['container'], str(local_path), pod_path
+        target['namespace'], target['pod_name'], _target_container_name(target), str(local_path), pod_path
     )
     try:
         local_path.unlink()
@@ -2916,57 +5332,294 @@ def list_definitions():
     return jsonify({'tasks': [_row_to_task(row) for row in rows]})
 
 
-@task_bp.route('/definitions', methods=['POST'])
+@task_bp.route('/definitions/<int:task_id>', methods=['GET'])
 @login_required
-def create_definition():
-    data = request.json or {}
+def get_definition(task_id: int):
+    row = db.fetch_one('''
+        SELECT d.*, t.name AS template_name
+        FROM task_definitions d
+        LEFT JOIN script_templates t ON t.id = d.template_id
+        WHERE d.id = ? AND d.created_by = ?
+    ''', (task_id, current_user.id))
+    if not row:
+        return _error('任务不存在或无权限', 404)
+    return jsonify({'ok': True, 'task': _row_to_task(row, include_script=True)})
+
+
+def _validate_definition_pod_target(target_payload: Any) -> Dict[str, str]:
+    target = _normalize_pod_target(target_payload)
+    if not target['cluster_name']:
+        raise ValueError('Pod 执行目标缺少集群')
+    if not target['pod_name'] and not target['service_name']:
+        raise ValueError('Pod 执行目标缺少 Pod 名称或 service_name')
+    return target
+
+
+def _build_task_definition_payload(
+    data: Dict[str, Any],
+    user_id: Optional[int] = None,
+) -> tuple[Optional[Dict[str, Any]], Any]:
+    # Direct callers may still use _build_task_definition_payload(data).
     name = (data.get('name') or '').strip()
     execution_mode = _validate_execution_mode(data.get('execution_mode') or 'node')
     runtime = _validate_runtime(data.get('runtime') or '') if data.get('runtime') else None
-    template_id = data.get('template_id') or None
+    template_id = _safe_int(data.get('template_id'))
     script_body = (data.get('script_body') or '').strip()
+    tool_option = data.get('tool_option') if isinstance(data.get('tool_option'), dict) else {}
+    execution_source = _normalize_execution_source(
+        data.get('execution_source') or tool_option.get('source') or (
+            'script_template' if template_id else 'inline_script'
+        )
+    )
+    tool_package_id = _safe_int(data.get('tool_package_id') or tool_option.get('tool_package_id'))
+    capability_id = _safe_int(data.get('capability_id') or tool_option.get('capability_id'))
+    template_id = template_id or _safe_int(tool_option.get('template_id'))
+    source_snapshot = data.get('source_snapshot') if isinstance(data.get('source_snapshot'), dict) else {}
+    source_id = str(data.get('source_id') or tool_option.get('source_id') or source_snapshot.get('source_id') or '').strip()
+    params_payload = data.get('params') or {}
+    if not isinstance(params_payload, dict):
+        params_payload = {}
+    params_payload = dict(params_payload)
+    source_revision_digest = str(
+        data.get('source_revision_digest')
+        or tool_option.get('source_revision_digest')
+        or params_payload.get('source_revision_digest')
+        or ''
+    ).strip().lower()
+    if source_revision_digest and (
+        len(source_revision_digest) != 64
+        or any(character not in '0123456789abcdef' for character in source_revision_digest)
+    ):
+        return None, _error('source revision digest is invalid')
+    tool_params = data.get('tool_params') or tool_option.get('params') or params_payload.get('tool_params') or {}
+    if not isinstance(tool_params, dict):
+        tool_params = {}
+    rendered_tool_command = ''
 
     if not name:
-        return _error('任务名称不能为空')
+        return None, _error('任务名称不能为空')
     if not execution_mode:
-        return _error('执行位置仅支持 node / pod')
-    # 安全限制：node 模式下在服务器本地执行脚本，仅限 admin
-    if execution_mode == 'node' and not _is_admin_user():
-        return _error('Node 本机执行仅限管理员', 403)
-    if not template_id and not script_body:
-        return _error('请选择脚本模板或填写内联脚本')
+        return None, _error('执行位置仅支持 node / pod')
+    if not execution_source:
+        return None, _error('unsupported execution_source')
+    if user_id is None:
+        try:
+            user_id = int(current_user.id)
+        except Exception:
+            return None, _error('任务所属用户无效')
     try:
-        target = _validate_pod_target(data.get('target') or {}) if execution_mode == 'pod' else {}
+        actor = _source_actor(user_id)
+    except ValueError as exc:
+        return None, _error(str(exc), 403)
+    if execution_mode == 'node' and not actor.is_admin:
+        return None, _error('Node 本机执行仅限管理员', 403)
+
+    try:
+        target = _validate_definition_pod_target(data.get('target') or {}) if execution_mode == 'pod' else {}
         if execution_mode == 'pod':
             auth_err, auth_code = AuthorizationService.require_namespace_access(
-                current_user, target['cluster_name'], target['namespace'])
+                actor, target['cluster_name'], target['namespace'])
             if auth_err:
-                return _error(auth_err['error'], auth_code)
+                return None, _error(auth_err['error'], auth_code)
     except ValueError as exc:
-        return _error(str(exc))
+        return None, _error(str(exc))
+
+    resolved_source = None
+    if execution_source != 'inline_script':
+        try:
+            resolved_source = _resolve_authoritative_task_source(
+                {
+                    'execution_source': execution_source,
+                    'tool_package_id': tool_package_id,
+                    'capability_id': capability_id,
+                    'template_id': template_id,
+                    'source_id': source_id,
+                    'source_snapshot': source_snapshot,
+                    'tool_params': tool_params,
+                    'target': target,
+                    'source_revision_digest': source_revision_digest,
+                },
+                user_id=user_id,
+                require_digest=False,
+                require_execution_adapter=False,
+            )
+            source_revision_digest = resolved_source['source_revision_digest']
+        except _TaskSourceError as exc:
+            status_code = 409 if exc.reason_code.startswith('source_revision_') else 403
+            return None, _error(str(exc), status_code)
+
+    try:
+        if execution_source == 'tool_package':
+            package = _row_to_tool_package(resolved_source['definition'])
+            unavailable_reason = _tool_package_task_source_unavailable_reason(
+                package,
+                allow_metadata_only=actor.is_admin,
+            )
+            if unavailable_reason:
+                return None, _error(unavailable_reason, 403)
+            source_snapshot = _tool_package_source_snapshot(package)
+            parameters_schema = (
+                source_snapshot.get('parameters_schema')
+                if isinstance(source_snapshot.get('parameters_schema'), dict)
+                else _tool_package_parameters_schema(package)
+            )
+            tool_params = _normalize_tool_params_with_schema(tool_params, parameters_schema)
+            launch_command = _validate_tool_launch_command(package.get('launch_command'))
+            if launch_command:
+                rendered_tool_command = _render_tool_launch_command(launch_command, tool_params)
+            else:
+                rendered_tool_command = (
+                    source_snapshot.get('executable_path')
+                    or source_snapshot.get('install_path')
+                    or package.get('install_path')
+                    or ''
+                )
+            if not script_body and not template_id:
+                script_body = _build_tool_package_script(package, tool_params)
+                runtime = 'shell'
+        elif execution_source == 'script_template':
+            template_id = resolved_source['template_id']
+        elif execution_source == 'diagnosis_capability':
+            capability = resolved_source['definition']
+            capability_id = resolved_source['capability_id']
+            source_snapshot = _capability_source_snapshot(capability)
+            if not script_body and not template_id:
+                script_body = _build_diagnosis_capability_script(capability)
+                runtime = 'shell'
+        elif execution_source == 'mcp_tool':
+            definition = resolved_source['definition']
+            source_id = resolved_source['source_id']
+            source_snapshot = _mcp_source_snapshot(definition)
+            tool_params = resolved_source['tool_params']
+            runtime = 'shell'
+    except ValueError as exc:
+        return None, _error(str(exc))
 
     if template_id:
-        template = _get_template(int(template_id))
+        template = (
+            resolved_source['definition']
+            if execution_source == 'script_template' and resolved_source
+            else _get_template(int(template_id))
+        )
         if not template:
-            return _error('脚本模板不存在', 404)
+            return None, _error('脚本模板不存在', 404)
         runtime = runtime or _validate_runtime(template.get('runtime'))
+        if execution_source == 'script_template':
+            source_snapshot = _template_source_snapshot(template)
+        if not tool_package_id:
+            tool_package_id = _safe_int(template.get('tool_package_id'))
+        if not capability_id:
+            capability_id = _safe_int(template.get('capability_id'))
 
+    if execution_source != 'mcp_tool' and not template_id and not script_body:
+        return None, _error('script_body or template_id is required')
     if not runtime:
-        return _error('运行时仅支持 python / shell')
+        return None, _error('运行时仅支持 python / shell')
 
-    task_id = db.insert('task_definitions', {
+    params_payload.update({
+        'execution_source': execution_source,
+        'source_id': source_id,
+        'registration_id': resolved_source.get('registration_id') if execution_source == 'mcp_tool' and resolved_source else None,
+        'tool_name': resolved_source.get('tool_name') if execution_source == 'mcp_tool' and resolved_source else None,
+        'tool_package_id': tool_package_id,
+        'capability_id': capability_id,
+        'template_id': _safe_int(template_id),
+        'source_snapshot': source_snapshot or {},
+        'tool_params': tool_params or params_payload.get('tool_params') or {},
+        'rendered_tool_command': rendered_tool_command or params_payload.get('rendered_tool_command') or '',
+        'source_revision_digest': source_revision_digest,
+    })
+
+    task_payload = {
         'name': name,
         'execution_mode': execution_mode,
         'template_id': template_id,
         'runtime': runtime,
         'script_body': script_body,
         'timeout_seconds': _normalize_timeout(data.get('timeout_seconds')),
-        'params_json': _json_dumps(data.get('params') or {}),
+        'params_json': _json_dumps(params_payload),
         'target_json': _json_dumps(target),
         'status': 'active',
-        'created_by': current_user.id,
-    })
+    }
+    return task_payload, None
+
+
+@task_bp.route('/definitions', methods=['POST'])
+@login_required
+def create_definition():
+    data = request.json or {}
+    payload, error_response = _build_task_definition_payload(data, user_id=current_user.id)
+    if error_response:
+        return error_response
+    payload['created_by'] = current_user.id
+    task_id = db.insert('task_definitions', payload)
     return jsonify({'ok': True, 'id': task_id}), 201
+
+
+@task_bp.route('/definitions/<int:task_id>', methods=['PUT'])
+@login_required
+def update_definition(task_id: int):
+    row = db.fetch_one(
+        'SELECT * FROM task_definitions WHERE id = ? AND created_by = ?',
+        (task_id, current_user.id)
+    )
+    if not row:
+        return _error('任务不存在或无权限', 404)
+    data = request.json or {}
+    payload, error_response = _build_task_definition_payload(data, user_id=current_user.id)
+    if error_response:
+        return error_response
+    payload['updated_at'] = _now_text()
+    db.update('task_definitions', payload, 'id = ?', (task_id,))
+    row = db.fetch_one('SELECT * FROM task_definitions WHERE id = ?', (task_id,))
+    return jsonify({'ok': True, 'id': task_id, 'task': _row_to_task(row)})
+
+
+@task_bp.route('/definitions/preflight', methods=['POST'])
+@login_required
+def preflight_definition_draft():
+    """对尚未保存的任务定义做预检；不创建 task_definitions，也不创建 task_logs。"""
+    data = request.get_json(force=True, silent=True) or {}
+    params_payload = data.get('params') if isinstance(data.get('params'), dict) else {}
+    params_payload.update({
+        'execution_source': data.get('execution_source') or params_payload.get('execution_source') or 'inline_script',
+        'source_id': data.get('source_id') or params_payload.get('source_id') or '',
+        'registration_id': _safe_int(data.get('registration_id') or params_payload.get('registration_id')),
+        'tool_name': data.get('tool_name') or params_payload.get('tool_name') or '',
+        'tool_package_id': _safe_int(data.get('tool_package_id') or params_payload.get('tool_package_id')),
+        'capability_id': _safe_int(data.get('capability_id') or params_payload.get('capability_id')),
+        'template_id': _safe_int(data.get('template_id') or params_payload.get('template_id')),
+        'source_snapshot': data.get('source_snapshot') or params_payload.get('source_snapshot') or {},
+        'tool_params': data.get('tool_params') or params_payload.get('tool_params') or {},
+        'source_revision_digest': data.get('source_revision_digest') or params_payload.get('source_revision_digest') or '',
+    })
+    task = {
+        'id': None,
+        'name': data.get('name') or 'draft',
+        'execution_mode': data.get('execution_mode') or 'node',
+        'runtime': data.get('runtime') or 'shell',
+        'target_json': _json_dumps(data.get('target') or {}),
+        'params_json': _json_dumps(params_payload),
+        'timeout_seconds': _normalize_timeout(data.get('timeout_seconds')),
+    }
+    try:
+        preflight = _preflight_task_definition(task, current_user.id)
+    except ValueError as exc:
+        return _error(str(exc))
+    return _preflight_response(preflight)
+
+
+@task_bp.route('/definitions/<int:task_id>/preflight', methods=['GET', 'POST'])
+@login_required
+def preflight_definition(task_id: int):
+    task = db.fetch_one('SELECT * FROM task_definitions WHERE id = ? AND created_by = ?', (task_id, current_user.id))
+    if not task:
+        return _error('任务不存在或无权限', 404)
+    try:
+        preflight = _preflight_task_definition(task, current_user.id)
+    except ValueError as exc:
+        return _error(str(exc))
+    return _preflight_response(preflight)
 
 
 @task_bp.route('/definitions/<int:task_id>/run', methods=['POST'])
@@ -2983,6 +5636,10 @@ def run_definition(task_id: int):
     # 安全限制：node 模式下在服务器本地执行脚本，仅限 admin
     if task.get('execution_mode') == 'node' and not _is_admin_user():
         return _error('Node 本机执行仅限管理员', 403)
+
+    preflight = _preflight_task_definition(task, current_user.id)
+    if not preflight.get('can_run'):
+        return _error(preflight.get('message') or '任务预检未通过，不能执行', 409, preflight=preflight)
 
     run = _execute_task_definition(task, current_user.id)
     return jsonify({'ok': True, 'run': _row_to_run(run, include_logs=True)})
@@ -3008,14 +5665,14 @@ def list_runs():
     limit = min(int(request.args.get('limit', 50)), 200)
     offset = int(request.args.get('offset', 0))
     total = db.fetch_one(
-        "SELECT COUNT(*) AS cnt FROM task_logs WHERE user_id = ? AND execution_type = 'script'",
+        "SELECT COUNT(*) AS cnt FROM task_logs WHERE user_id = ? AND task_id IS NOT NULL",
         (current_user.id,)
     )
     rows = db.fetch_all('''
         SELECT r.*, d.name AS task_name
         FROM task_logs r
         LEFT JOIN task_definitions d ON d.id = r.task_id
-        WHERE r.user_id = ? AND r.execution_type = 'script'
+        WHERE r.user_id = ? AND r.task_id IS NOT NULL
         ORDER BY r.created_at DESC
         LIMIT ? OFFSET ?
     ''', (current_user.id, limit, offset))
@@ -3040,16 +5697,175 @@ def get_run_logs(run_id: str):
     ''', (run_id, current_user.id))
     if not row:
         return _error('执行记录不存在或无权限', 404)
-    item = dict(row)
+    item = _row_to_run(row, include_logs=True)
     item['task_name'] = item.get('task_name') or item.get('capability_name') or '即时诊断'
-    item['target'] = _json_loads(item.pop('target_json', None), {})
-    item['params'] = _json_loads(item.pop('params_json', None), {})
-    item['result'] = _json_loads(item.pop('result_json', None), None)
-    item['connection_snapshot'] = _json_loads(item.pop('connection_snapshot_json', None), {})
-    item['capability_snapshot'] = _json_loads(item.pop('capability_snapshot_json', None), {})
-    item['run_id'] = item.get('id')
-    item['execution_id'] = item.get('id')
+    item['error'] = item.get('error_message') or item.get('error') or ''
     return jsonify({'run': item})
+
+
+@task_bp.route('/runs/<run_id>/logs/download', methods=['GET'])
+@login_required
+def download_run_log(run_id: str):
+    row = _get_run_for_current_user(run_id)
+    if not row:
+        return _error('执行记录不存在或无权限', 404)
+    log_path = row.get('log_path')
+    if not log_path:
+        return _error('执行日志不存在或已清理', 404)
+    try:
+        resolved = _run_log_store().resolve_log_path(log_path)
+    except ValueError:
+        return _error('执行日志路径无效', 404)
+    if not resolved.is_file():
+        return _error('执行日志不存在或已清理', 404)
+    AuditService.log_file_downloaded(current_user.id, resolved.name)
+    return send_file(
+        str(resolved),
+        as_attachment=True,
+        download_name=f'{_safe_run_id(run_id)}-execution.log',
+        mimetype='text/plain; charset=utf-8',
+    )
+
+
+@task_bp.route('/runs/<run_id>/artifacts', methods=['GET'])
+@login_required
+def list_run_artifacts(run_id: str):
+    """列出任务运行产物。"""
+    row = _get_run_for_current_user(run_id)
+    if not row:
+        return _error('执行记录不存在或无权限', 404)
+    artifacts = _run_artifacts_with_local_backfill(row, run_id)
+    return jsonify({
+        'ok': True,
+        'run_id': run_id,
+        'artifacts': artifacts,
+        'total': len(artifacts),
+    })
+
+
+@task_bp.route('/runs/<run_id>/artifacts/<artifact_id>/download', methods=['GET'])
+@login_required
+def download_run_artifact(run_id: str, artifact_id: str):
+    """下载任务运行产物。"""
+    row = _get_run_for_current_user(run_id)
+    if not row:
+        return _error('执行记录不存在或无权限', 404)
+    artifacts = _run_artifacts_with_local_backfill(row, run_id)
+    artifact = next((item for item in artifacts if str(item.get('id')) == str(artifact_id)), None)
+    if not artifact:
+        return _error('产物不存在', 404)
+    local_path = _artifact_local_path_for_download(run_id, artifact)
+    if not local_path:
+        return _error('产物文件不存在或已清理', 404)
+    download_name = Path(artifact.get('name') or local_path.name).name
+    AuditService.log_file_downloaded(current_user.id, download_name)
+    return send_file(
+        str(local_path),
+        as_attachment=True,
+        download_name=download_name,
+        mimetype=artifact.get('content_type') or None,
+    )
+
+
+@task_bp.route('/runs/<run_id>/promote-case', methods=['POST'])
+@login_required
+def promote_run_case(run_id: str):
+    """将成功任务 run 沉淀为诊断案例和可选服务记忆候选。
+
+    P0 不新增字段、不新增服务记忆物理表：
+    - 证据索引写入 diagnosis_cases.symptoms 的 JSON 结构；
+    - run_id 追溯同时写入 case_matches.execution_id；
+    - 服务记忆只追加到 data/memory/.../CANDIDATES.md。
+    """
+    row = db.fetch_one('''
+        SELECT t.*, d.name AS task_name
+        FROM task_logs t
+        LEFT JOIN task_definitions d ON d.id = t.task_id
+        WHERE t.id = ? AND t.user_id = ?
+    ''', (run_id, current_user.id))
+    if not row:
+        return _error('执行记录不存在或无权限', 404)
+
+    run = _row_to_run(row, include_logs=True)
+    if run.get('status') != 'success':
+        return _error('只有成功执行的 run 才能沉淀为案例/记忆', 400)
+
+    data = request.json or {}
+    title = (data.get('title') or data.get('case_title') or '').strip()
+    if not title:
+        source_name = (run.get('source_snapshot') or {}).get('name') or run.get('task_name') or run_id
+        title = f'{source_name} 诊断案例'
+
+    conclusion = (data.get('conclusion') or data.get('root_cause') or '').strip()
+    if not conclusion:
+        result = run.get('result') or {}
+        summary = result.get('summary', {}) if isinstance(result, dict) else {}
+        stdout = (run.get('stdout') or summary.get('stdout') or '').strip()
+        conclusion = stdout[:500] if stdout else '由任务中心成功运行沉淀，结论待人工补充。'
+
+    tags = data.get('tags') or []
+    if isinstance(tags, str):
+        tags = [item.strip() for item in re.split(r'[,，\s]+', tags) if item.strip()]
+    if not isinstance(tags, list):
+        tags = []
+    tags = [str(item).strip() for item in tags if str(item or '').strip()]
+
+    severity = (data.get('severity') or 'medium').strip().lower()
+    if severity not in ('low', 'medium', 'high', 'critical'):
+        return _error(f'Invalid severity: {severity}')
+
+    evidence = _case_evidence_payload(run, data)
+    write_memory = bool(data.get('write_memory_candidate') or data.get('write_service_memory_candidate'))
+    if write_memory and not (evidence.get('service_key') or {}).get('service_name'):
+        return _error('写入服务记忆候选需要 service_name')
+
+    description = (data.get('description') or '').strip()
+    if not description:
+        description = (
+            '由任务中心成功 run 沉淀的诊断案例。'
+            f" evidence_run_ids_json={_json_dumps(evidence.get('evidence_run_ids_json') or [])}"
+        )
+
+    now = _now_text()
+    case_id = db.insert('diagnosis_cases', {
+        'title': title,
+        'description': description,
+        'symptoms': _json_dumps(evidence),
+        'root_cause': conclusion,
+        'solution': (data.get('solution') or '').strip(),
+        'capability_id': str(run.get('capability_id') or ''),
+        'tags': _json_dumps(tags),
+        'severity': severity,
+        'status': 'draft',
+        'match_count': 0,
+        'created_by': current_user.id,
+        'created_at': now,
+        'updated_at': now,
+    })
+
+    db.insert('case_matches', {
+        'case_id': case_id,
+        'execution_id': run_id,
+        'match_score': 1.0,
+        'matched_at': now,
+    })
+
+    memory_path = ''
+    if write_memory:
+        memory_path = _append_memory_candidate(case_id, title, conclusion, evidence, tags)
+
+    AuditService.log_event(
+        current_user.id, 'task_run_promoted_case', 'task_log',
+        run_id, f'Promoted task run to diagnosis case: {case_id}'
+    )
+
+    return jsonify({
+        'ok': True,
+        'diagnosis_case_id': case_id,
+        'evidence_run_ids_json': evidence.get('evidence_run_ids_json') or [],
+        'evidence_case_ids_json': evidence.get('evidence_case_ids_json') or [],
+        'memory_path': memory_path,
+    }), 201
 
 
 @task_bp.route('/runs/<run_id>/cancel', methods=['POST'])
@@ -3289,10 +6105,26 @@ def _run_due_schedules_once() -> int:
         user_id = schedule.get('user_id') or task.get('created_by') or 0
         _sched_log.info('调度 %s 触发: task=%s user=%s', schedule['id'], task['id'], user_id)
         try:
-            _execute_task_definition(task, user_id, execution_mode='scheduled')
+            prepared_task = _prepare_task_for_execution(task, user_id)
+            preflight = _preflight_task_definition(prepared_task, user_id)
+        except (PermissionError, ValueError) as exc:
+            _sched_log.warning('调度 %s 预检异常，跳过执行: %s', schedule['id'], exc)
         except Exception as exc:
-            _sched_log.error('调度 %s 执行异常: %s', schedule['id'], exc)
+            _sched_log.error('调度 %s 预检异常: %s', schedule['id'], exc)
             _create_failed_task_log(task.get('id'), user_id, 'scheduled', str(exc))
+        else:
+            if not preflight.get('can_run'):
+                _sched_log.warning(
+                    '调度 %s 预检未通过，跳过执行: %s',
+                    schedule['id'],
+                    preflight.get('message') or preflight.get('status') or 'unknown',
+                )
+            else:
+                try:
+                    _execute_task_definition(prepared_task, user_id, execution_mode='scheduled')
+                except Exception as exc:
+                    _sched_log.error('调度 %s 执行异常: %s', schedule['id'], exc)
+                    _create_failed_task_log(task.get('id'), user_id, 'scheduled', str(exc))
 
         next_run = _compute_next_run_at(schedule['interval_seconds'])
         db.update('task_schedules', {
@@ -3330,6 +6162,19 @@ def start_task_scheduler():
         thread.start()
         _SCHEDULER_STARTED = True
         _sched_log.info('任务调度线程已启动 (daemon=True)')
+        recovery_thread = threading.Thread(
+            target=_reconcile_profiler_runs_on_startup,
+            name='profiler-completion-recovery',
+            daemon=True,
+        )
+        recovery_thread.start()
+
+
+def _reconcile_profiler_runs_on_startup() -> None:
+    try:
+        reconcile_profiler_runs()
+    except Exception:
+        _sched_log.error('Profiler completion reconciliation failed during startup', exc_info=True)
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -3348,7 +6193,7 @@ def _build_connection_snapshot(connection_row: Dict[str, Any]) -> Dict[str, Any]
         'local_port': connection_row.get('local_port'),
         'java_pid': connection_row.get('java_pid'),
         'arthas_version': connection_row.get('arthas_version'),
-        'user_id': connection_row.get('user_id') or connection_row.get('owner_user_id'),
+        'owner_user_id': connection_row.get('owner_user_id'),
         'captured_at': _now_text(),
     }
 
@@ -3385,6 +6230,9 @@ def _create_task_log_for_diagnosis(
     user_id: int,
     rendered_command: str,
 ) -> None:
+    log_path = _run_log_store().write_execution_log(run_id, command=rendered_command)
+    stored_params = dict(params)
+    stored_params['rendered_command'] = rendered_command
     db.insert('task_logs', {
         'id': run_id,
         'task_id': None,
@@ -3392,10 +6240,6 @@ def _create_task_log_for_diagnosis(
         'user_id': user_id,
         'execution_mode': 'immediate',
         'execution_type': 'diagnosis',
-        'run_type': 'diagnosis',
-        'capability_name': capability.get('name'),
-        'capability_version': capability.get('version') or 1,
-        'rendered_command': rendered_command,
         'status': 'running',
         'target_json': _json_dumps({
             'connection_id': connection.get('id'),
@@ -3404,10 +6248,11 @@ def _create_task_log_for_diagnosis(
             'pod_name': connection.get('pod_name'),
             'container_name': connection.get('container_name'),
         }),
-        'params_json': _json_dumps(params),
+        'params_json': _json_dumps(stored_params),
         'connection_snapshot_json': _json_dumps(_build_connection_snapshot(connection)),
         'capability_snapshot_json': _json_dumps(_build_capability_snapshot(capability, extension)),
         'started_at': _now_text(),
+        'log_path': log_path,
     })
 
 
@@ -3418,12 +6263,17 @@ def _update_task_log_success(run_id: str, result: Dict[str, Any]) -> Optional[Di
     status = result.get('status') or 'success'
     if status == 'completed':
         status = 'success'
+    normalized_result = dict(result)
+    normalized_result['status'] = status
+    payload = _task_result_payload(run_id, normalized_result, append_log=True)
     db.update('task_logs', {
         'status': status,
-        'result_json': _json_dumps(result),
+        'result_json': _json_dumps(payload),
+        'exit_code': payload.get('exit_code'),
         'duration_ms': result.get('duration_ms', result.get('total_duration_ms', 0)),
         'finished_at': _now_text(),
         'error_message': result.get('error_message') or result.get('error') or '',
+        'log_path': payload['log_ref']['path'],
     }, 'id = ?', (run_id,))
     return db.fetch_one('SELECT * FROM task_logs WHERE id = ?', (run_id,))
 
@@ -3432,10 +6282,19 @@ def _update_task_log_failed(run_id: str, error: Any) -> Optional[Dict[str, Any]]
     current = db.fetch_one('SELECT status FROM task_logs WHERE id = ?', (run_id,))
     if current and current.get('status') == 'cancelled':
         return db.fetch_one('SELECT * FROM task_logs WHERE id = ?', (run_id,))
+    payload = _task_result_payload(run_id, {
+        'status': 'failed',
+        'stderr': str(error),
+        'exit_code': 1,
+        'error_message': str(error),
+    }, append_log=True)
     db.update('task_logs', {
         'status': 'failed',
+        'result_json': _json_dumps(payload),
+        'exit_code': 1,
         'error_message': str(error),
         'finished_at': _now_text(),
+        'log_path': payload['log_ref']['path'],
     }, 'id = ?', (run_id,))
     return db.fetch_one('SELECT * FROM task_logs WHERE id = ?', (run_id,))
 
@@ -3446,15 +6305,7 @@ def _is_task_log_cancelled(run_id: str) -> bool:
 
 
 def _row_to_diagnosis_run(row: Dict[str, Any]) -> Dict[str, Any]:
-    item = dict(row)
-    item['target'] = _json_loads(item.pop('target_json', None), {})
-    item['params'] = _json_loads(item.pop('params_json', None), {})
-    item['result'] = _json_loads(item.pop('result_json', None), None)
-    item['connection_snapshot'] = _json_loads(item.pop('connection_snapshot_json', None), {})
-    item['capability_snapshot'] = _json_loads(item.pop('capability_snapshot_json', None), {})
-    item['run_id'] = item.get('id')
-    item['execution_id'] = item.get('id')
-    return item
+    return _row_to_run(row, include_logs=True)
 
 
 def _ensure_connection_ready_for_capability(connection: Dict[str, Any], capability: Dict[str, Any]) -> None:
@@ -3538,11 +6389,8 @@ def execute_diagnosis():
     if not capability:
         return _error('诊断能力不存在', 404)
 
-    user_role = current_user.role if hasattr(current_user, 'role') else 'user'
-    if user_role != 'admin':
-        visible = capability.get('visibility') == 'public' or capability.get('created_by') == current_user.id
-        if not visible:
-            return _error('无权执行该诊断能力', 403)
+    if not AuthorizationService.can_access_capability(current_user, capability):
+        return _error('无权执行该诊断能力', 403)
 
     extension = load_extension(capability['category'], capability_id)
     error = ParameterValidator.validate(capability.get('parameters_schema', '{}'), params)
@@ -3552,7 +6400,7 @@ def execute_diagnosis():
     connection = db.fetch_one('SELECT * FROM connections WHERE id = ?', (connection_id,))
     if not connection:
         return _error('连接不存在', 404)
-    if connection.get('user_id') not in (None, current_user.id) and not getattr(current_user, 'is_admin', False):
+    if connection.get('owner_user_id') != current_user.id and not getattr(current_user, 'is_admin', False):
         return _error('无权使用该连接', 403)
 
     try:
@@ -3763,7 +6611,7 @@ def _execute_ai_diagnosis(capability, extension, params, connection):
         from services.ai_skill_handler import execute_ai_skill
         skill_params = dict(params)
         skill_params['handler_key'] = handler_key
-        skill_params['user_id'] = connection.get('user_id')
+        skill_params['user_id'] = connection.get('owner_user_id')
         result = execute_ai_skill(skill_params, connection['id'])
         if not result.get('ok'):
             raise ValueError(result.get('error', 'AI 技能执行失败'))
@@ -3830,7 +6678,7 @@ def list_script_templates():
     )
     return jsonify({
         'ok': True,
-        'templates': [dict(t) for t in templates]
+        'templates': [_row_to_template(t) for t in templates]
     })
 
 
@@ -3838,7 +6686,7 @@ def list_script_templates():
 @login_required
 def create_script_template():
     """创建脚本模板"""
-    data = request.get_json()
+    data = request.get_json() or {}
     
     name = data.get('name', '').strip()
     runtime = data.get('runtime', 'python').strip()
@@ -3850,14 +6698,22 @@ def create_script_template():
         return jsonify({'ok': False, 'message': '模板名称不能为空'}), 400
     if not script_body:
         return jsonify({'ok': False, 'message': '脚本内容不能为空'}), 400
+
+    creator_id = current_user.id if hasattr(current_user, 'id') else None
+    template_key = (data.get('template_key') or '').strip()
+    if not template_key:
+        template_key = f'custom-{creator_id or "anonymous"}-{secrets.token_hex(8)}'
     
     template_id = db.insert('script_templates', {
+        'template_key': template_key,
         'name': name,
         'runtime': runtime,
         'script_body': script_body,
         'capability_id': capability_id,
         'description': description,
-        'created_by': current_user.id if hasattr(current_user, 'id') else None,
+        'source_type': 'custom',
+        'review_status': 'approved',
+        'created_by': creator_id,
     })
     
     return jsonify({
@@ -3959,7 +6815,7 @@ def check_connections_health():
         connections = db.fetch_all('SELECT * FROM connections WHERE status = ?', ('active',))
     else:
         connections = db.fetch_all(
-            'SELECT * FROM connections WHERE status = ? AND user_id = ?',
+            'SELECT * FROM connections WHERE status = ? AND owner_user_id = ?',
             ('active', current_user.id)
         )
     

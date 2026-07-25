@@ -46,6 +46,23 @@ TOOLS = [
         }
     },
     {
+        "name": "thread_stack",
+        "description": "获取 CPU 热点线程的堆栈，用于定位高 CPU 线程正在执行的方法。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "count": {
+                    "type": "integer",
+                    "default": 10,
+                    "minimum": 1,
+                    "maximum": 100,
+                    "description": "热点线程数量"
+                }
+            },
+            "additionalProperties": False
+        }
+    },
+    {
         "name": "deadlock_detect",
         "description": "检测线程死锁和持锁阻塞。用于接口无响应、请求堆积场景。",
         "inputSchema": {
@@ -279,6 +296,31 @@ def _format_result(result: Any) -> str:
     return str(result)
 
 
+def execute_tool_with_connection(conn: Any, tool_name: str, arguments: Dict[str, Any]) -> str:
+    """Execute Task Center-approved MCP tools with a trusted connection object."""
+    if conn is None:
+        raise ValueError("trusted Arthas connection is required")
+    if not isinstance(arguments, dict):
+        raise ValueError("tool arguments must be an object")
+
+    from backend.core.arthas_executor import ArthasCommandExecutor
+
+    if tool_name == "jvm_dashboard":
+        command = f"dashboard -n {arguments.get('refresh_count', 1)}"
+    elif tool_name in {"thread_top", "thread_stack"}:
+        command = f"thread -n {arguments.get('count', 10)}"
+    elif tool_name == "deadlock_detect":
+        command = "thread -b"
+    elif tool_name == "memory_info":
+        command = "memory"
+    elif tool_name == "jvm_info":
+        command = "jvm"
+    else:
+        raise ValueError(f"Task Center MCP tool is not executable in this phase: {tool_name}")
+
+    return _format_result(ArthasCommandExecutor.execute(conn, command))
+
+
 async def execute_tool(tool_name: str, arguments: Dict[str, Any]) -> str:
     """执行 MCP Tool，返回文本结果"""
     conn_id = arguments.get("connection_id", "")
@@ -297,6 +339,12 @@ async def execute_tool(tool_name: str, arguments: Dict[str, Any]) -> str:
             return _format_result(result)
 
         elif tool_name == "thread_top":
+            count = arguments.get("count", 10)
+            cmd = f"thread -n {count}"
+            result = ArthasCommandExecutor.execute(conn, cmd)
+            return _format_result(result)
+
+        elif tool_name == "thread_stack":
             count = arguments.get("count", 10)
             cmd = f"thread -n {count}"
             result = ArthasCommandExecutor.execute(conn, cmd)

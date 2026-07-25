@@ -271,7 +271,9 @@ class AgentToolGateway:
 
         # 执行工具
         try:
-            result = tool['handler'](params, context or {})
+            handler_context = dict(context or {})
+            handler_context['user_id'] = user_id
+            result = tool['handler'](params, handler_context)
 
             # 记录审计日志
             self._log_audit(tool_name, params, user_id, context)
@@ -282,13 +284,25 @@ class AgentToolGateway:
             return {"success": False, "error": str(e)}
 
     def get_tool_definitions(self) -> List[Dict[str, Any]]:
-        """获取工具定义（供 Agent 使用）"""
+        """获取兼容工具定义，不暴露执行 handler。"""
+        return self.get_sanitized_tool_metadata()
+
+    def get_sanitized_tool_metadata(self) -> List[Dict[str, Any]]:
+        """返回只读工具元数据；执行仍必须通过受控网关。"""
         definitions = []
         for name, tool in self.tools.items():
             definitions.append({
+                "id": name,
+                "source": "platform_tool",
                 "name": name,
                 "description": tool["description"],
-                "parameters": tool["parameters"]
+                "category": "platform",
+                "version": "1",
+                "status": "available",
+                "parameters": json.loads(json.dumps(tool["parameters"])),
+                "parameters_schema": json.loads(json.dumps(tool["parameters"])),
+                "evidence_expectation": ["task_log"],
+                "risk_level": tool.get("risk_level", "low"),
             })
         return definitions
 
@@ -312,17 +326,21 @@ class AgentToolGateway:
     def _log_audit(self, tool_name: str, params: Dict[str, Any],
                   user_id: int = None, context: Dict[str, Any] = None):
         """记录审计日志"""
-        from services.audit_service import log_audit_action
-        log_audit_action(
-            action=f"agent_tool:{tool_name}",
-            resource_type="agent_tool",
-            resource_id=tool_name,
-            details=json.dumps({
-                "params": params,
-                "user_id": user_id,
-                "context": context
-            })
-        )
+        try:
+            from services.audit_service import AuditService
+            AuditService._log_raw(
+                user_id,
+                f"agent_tool:{tool_name}",
+                "agent_tool",
+                tool_name,
+                json.dumps({
+                    "params": params,
+                    "user_id": user_id,
+                    "context": context,
+                }, ensure_ascii=False),
+            )
+        except Exception as exc:
+            log.warning("Agent tool audit failed for %s: %s", tool_name, exc)
 
     def _execute_capability(self, params: Dict[str, Any], context: Dict[str, Any]) -> Any:
         """执行诊断能力"""
@@ -350,7 +368,7 @@ class AgentToolGateway:
 
     def _get_pod_status(self, params: Dict[str, Any], context: Dict[str, Any]) -> Any:
         """获取Pod状态"""
-        connection_id = params.get('connection_id')
+        connection_id = params.get('connection_id') or context.get('connection_id')
         detail = params.get('detail', 'basic')
         if not connection_id:
             raise ValueError("connection_id is required")
@@ -382,7 +400,7 @@ class AgentToolGateway:
 
     def _get_pod_metrics(self, params: Dict[str, Any], context: Dict[str, Any]) -> Any:
         """获取Pod指标"""
-        connection_id = params.get('connection_id')
+        connection_id = params.get('connection_id') or context.get('connection_id')
         if not connection_id:
             raise ValueError("connection_id is required")
 
@@ -462,10 +480,25 @@ class AgentToolGateway:
         if not run_id:
             raise ValueError("run_id is required")
 
-        run = self.db.fetch_one(
-            "SELECT * FROM task_logs WHERE id = ?",
-            (run_id,)
+        user_id = context.get('user_id')
+        if not user_id:
+            raise PermissionError('authenticated user is required')
+
+        user = self.db.fetch_one(
+            'SELECT role FROM users WHERE id = ?', (user_id,),
         )
+        is_admin = bool(user and user.get('role') == 'admin')
+
+        if is_admin:
+            run = self.db.fetch_one(
+                "SELECT * FROM task_logs WHERE id = ?",
+                (run_id,)
+            )
+        else:
+            run = self.db.fetch_one(
+                "SELECT * FROM task_logs WHERE id = ? AND user_id = ?",
+                (run_id, user_id)
+            )
 
         if not run:
             return {"error": f"Execution {run_id} not found"}
@@ -476,18 +509,32 @@ class AgentToolGateway:
             (run_id,)
         )
 
+        def parse_json(value: Any, default: Any) -> Any:
+            if isinstance(value, (dict, list)):
+                return value
+            try:
+                return json.loads(value or '')
+            except (TypeError, json.JSONDecodeError):
+                return default
+
         return {
             "run_id": run["id"],
             "status": run["status"],
+            "execution_type": run.get("execution_type"),
+            "exit_code": run.get("exit_code"),
             "started_at": run.get("started_at"),
             "finished_at": run.get("finished_at"),
             "error_message": run.get("error_message"),
+            "log_path": run.get("log_path"),
+            "result": parse_json(run.get("result_json"), {}),
             "steps": [
                 {
                     "step_number": s["step_number"],
                     "step_name": s.get("step_name"),
                     "status": s["status"],
-                    "output": s.get("output")
+                    "result": parse_json(s.get("result_json"), {}),
+                    "log_path": s.get("log_path"),
+                    "evidence_refs": parse_json(s.get("evidence_refs_json"), []),
                 }
                 for s in steps
             ]
@@ -721,3 +768,8 @@ def get_agent_tool_gateway() -> AgentToolGateway:
     if _agent_tool_gateway is None:
         _agent_tool_gateway = AgentToolGateway()
     return _agent_tool_gateway
+
+
+def list_sanitized_agent_tool_metadata(user_id: int = None) -> List[Dict[str, Any]]:
+    """Compatibility provider for CapabilityRegistry discovery only."""
+    return get_agent_tool_gateway().get_sanitized_tool_metadata()

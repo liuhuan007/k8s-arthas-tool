@@ -1,7 +1,7 @@
 # 合并状态说明
 
 > **状态**: Partially Superseded / 部分合并  
-> **当前权威**: `docs/specs/15-jvm-diagnosis-agent-platform.md` §9、`docs/specs/16-diagnosis-ontology-model.md` §8  
+> **当前权威**: `docs/specs/15-intelligent-diagnosis-agent-platform.md` §9、`docs/specs/16-diagnosis-ontology-model.md` §8
 > **处理规则**: 本文保留前端布局、组件、任务轮询、能力操作等通用交互；但“AI 助手”不再按 Arthas/K8s/Ops/MCP/Skill 分组暴露，目标入口应收敛为“服务诊断工作台 + JVM 诊断 Agent + 能力就绪状态 + 证据/记忆面板”。
 
 ---

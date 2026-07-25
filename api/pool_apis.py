@@ -51,9 +51,9 @@ def _check_conn_owner(conn_id: str) -> bool:
         return True
     pool_conn = _pool.get(conn_id)
     if pool_conn:
-        return pool_conn.user_id == current_user.id
-    row = _db.fetch_one('SELECT user_id FROM connections WHERE id = ?', (conn_id,))
-    return row is not None and row.get('user_id') == current_user.id
+        return pool_conn.owner_user_id == current_user.id
+    row = _db.fetch_one('SELECT owner_user_id FROM connections WHERE id = ?', (conn_id,))
+    return row is not None and row.get('owner_user_id') == current_user.id
 
 
 # ── 连接池操作 ──────────────────────────────────────────────────────────────
@@ -141,7 +141,7 @@ def pool_connect():
     register_connection(
         conn_id,
         conn,
-        user_id=current_user.id,
+        owner_user_id=current_user.id,
         level="arthas",
         mcp_available=mcp_available,
     )
@@ -160,7 +160,7 @@ def pool_connect():
             'last_ping_at': now_ts,
             'last_active_at': now_ts,
             'ttl_hours': ttl_hours,
-            'user_id': current_user.id,
+            'owner_user_id': current_user.id,
             'updated_at': now_ts,
         }, 'id = ?', (conn_id,))
     else:
@@ -178,7 +178,7 @@ def pool_connect():
             'last_ping_at': now_ts,
             'last_active_at': now_ts,
             'ttl_hours': ttl_hours,
-            'user_id': current_user.id,
+            'owner_user_id': current_user.id,
             'updated_at': now_ts,
         })
     
@@ -255,7 +255,7 @@ def pool_list():
     if not current_user.is_admin:
         connections = [
             c for c in connections 
-            if c.get('user_id') == current_user.id
+            if c.get('owner_user_id') == current_user.id
         ]
     
     return jsonify({

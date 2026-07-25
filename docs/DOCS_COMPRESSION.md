@@ -1,39 +1,52 @@
-# docs 文档压缩与删除候选清单
+# docs 文档压缩、删除证明与最终处置
 
-本文记录本轮文档整理结论：把当前理念收敛到少数权威文档，保留历史内容可追溯，并列出后续可以物理删除或移动到 archive 的候选。
+本文记录文档整理结论：把当前理念收敛到少数权威文档，保留历史内容可追溯，登记已完成处置，并列出仍需未来决策的候选。
 
 ---
 
-## 1. 本轮已合并的核心口径
+## 1. Task 2 权威收敛决策
+
+- 原 JVM 诊断 Agent 平台规格已重命名为 `docs/specs/15-intelligent-diagnosis-agent-platform.md`；旧文件名只保留在实施计划的重命名历史和契约测试中的旧路径不存在断言中。
+- `01 / 03 / 12 / 15` 的职责拆分为：01 平台总览、15 产品级 Agent 平台、03 高级人工诊断工作台、12 能力治理与执行交接。
+- 保留旧 15 文档中的全部独有内容和既有未提交扩展，并在新文件中提升平台定位、诊断域、Harness、诊断角色、Model Gateway、Evidence、报告和记忆契约。
+- 03 保留人工诊断、统一执行字段、场景、快速诊断、结果、产物和历史细节；重复的 Skill/Workflow、通用 RCA/LLM 和知识循环改为引用 12 或 15。
+- 12 保留 Skill 导入/校验/发布、Workflow/DSL、Capability Gateway、安全与审计细节，不拥有产品 Agent 会话、诊断角色、问题理解、报告或记忆。
+- **Task 2 不物理删除或归档任何文档**；后续压缩批次必须重新确认内容、引用和完整性扫描结果。
+
+---
+
+## 2. 本轮已合并的核心口径
 
 | 主题 | 合并后的权威位置 | 说明 |
 |---|---|---|
-| 平台定位 | `docs/specs/15-jvm-diagnosis-agent-platform.md` | 明确系统是 Arthas 驱动的 Java/JVM 在线诊断平台，不是泛 Agent 平台。 |
-| Agent 诊断本体 | `docs/specs/15-jvm-diagnosis-agent-platform.md` 第 3 节 | 使用 `JavaService → ProblemStatement → Symptom → Hypothesis → Plan → Action → Evidence → Report → MemoryCandidate` 链路。 |
-| WorkBuddy 式工作台 | `docs/specs/15-jvm-diagnosis-agent-platform.md` 第 7 节 | 项目形态收敛为 Java Service Diagnosis Workspace。 |
-| Skill / MCP / CLI 关系 | `docs/specs/15-jvm-diagnosis-agent-platform.md` 第 5、6、7、8 节 | Skill、MCP、CLI 都是 Agent 工作台挂载能力，不再让用户先手动选择工具分组。 |
-| 服务记忆 | `docs/specs/15-jvm-diagnosis-agent-platform.md` 第 4 节 | P0 使用 `data/memory/` 本地文件，暂不新增 `service_memory_items`。 |
-| MCP 服务级绑定 | `docs/specs/15-jvm-diagnosis-agent-platform.md` 第 6 节 | 从 Pod/connection 绑定提升为 `service_name + cluster_name + namespace`，运行时解析当前 Pod。 |
-| 当前 AI 助手差距 | `docs/specs/15-jvm-diagnosis-agent-platform.md` 第 8 节 | 对齐 `api/ai_chat.py`、`api/agent.py`、`api/agent_framework.py`、`agent-chat.js` 等现状。 |
+| 平台定位 | `docs/specs/15-intelligent-diagnosis-agent-platform.md` | 面向 Kubernetes 的全链路智能诊断与运维分析；Arthas/JVM 是差异化核心但不是唯一诊断域。 |
+| Agent 诊断本体 | `docs/specs/15-intelligent-diagnosis-agent-platform.md` 第 2、3 节 | 使用 `DiagnosisScope → ProblemStatement → Hypothesis → DiagnosisPlan → DiagnosisAction → Evidence → VersionedReport → MemoryCandidate` 链路。 |
+| Agent 工作台 | `docs/specs/15-intelligent-diagnosis-agent-platform.md` 第 7、9 节 | 以 DiagnosisScope Workspace 组织问题、诊断角色、能力、Evidence 和报告。 |
+| Skill / MCP / 平台工具关系 | `docs/specs/12-skill-registry-workflow-engine-gateway.md` + `docs/specs/15-intelligent-diagnosis-agent-platform.md` | 12 治理能力，15 决定产品 Agent 如何选择并消费能力。 |
+| 服务记忆 | `docs/specs/15-intelligent-diagnosis-agent-platform.md` 第 4 节 | P0 使用 `data/memory/` 本地文件，Agent 只写候选。 |
+| 稳定 scope 解析 | `docs/specs/15-intelligent-diagnosis-agent-platform.md` 第 2 节 | service/workload 在正式执行时解析当前 Pods。 |
+| 高级人工诊断 | `docs/specs/03-diagnosis-center.md` | 快速诊断、场景执行、诊断角色工具回退、结果、产物、报告展示和执行历史。 |
 
 ---
 
-## 2. 当前建议保留的 active 文档
+## 3. 当前建议保留的 active 文档
 
 | 文档 | 保留原因 |
 |---|---|
 | `docs/README.md` | 文档入口和权威关系。 |
 | `docs/DOCS_COMPRESSION.md` | 文档压缩记录和删除候选。 |
 | `docs/specs/01-system-overview.md` | 系统总览。 |
-| `docs/specs/15-jvm-diagnosis-agent-platform.md` | 新定位下的 Agent/Skill/MCP/Memory 核心权威文档。 |
+| `docs/specs/15-intelligent-diagnosis-agent-platform.md` | 唯一产品级 Agent 平台权威文档。 |
+| `docs/specs/03-diagnosis-center.md` | 高级人工诊断、场景执行、诊断角色工具回退、结果/产物展示和执行历史权威。 |
+| `docs/specs/12-skill-registry-workflow-engine-gateway.md` | Skill/Workflow/Capability Gateway 能力治理与 Task Center 执行交接权威。 |
 | `docs/specs/06-data-model.md` | 表结构和字段清理的权威文档。 |
-| `docs/specs/07-api-design.md` | API 设计权威文档，后续需同步 15 号文档中的服务级 Agent API。 |
+| `docs/specs/07-api-design.md` | API 设计权威文档，已同步 15 号文档中的 scope-centered Agent API。 |
 | `docs/specs/08-frontend-design.md` | 前端交互主文档，已同步 Agent 工作台入口和诊断时间线。 |
 | `docs/specs/09-security-audit.md` | 权限、安全、审计和风险确认。 |
 | `docs/specs/13-maintainability-design.md` | 可维护性约束。 |
 | `docs/specs/14-performance-design.md` | 性能与非功能约束。 |
 | `docs/plans/00-implementation-master-plan.md` | 总体实施计划入口。 |
-| `docs/plans/11-agent-integration-plan.md` | AI 助手与 Agent Harness 的当前实施计划。 |
+| `docs/plans/11-intelligent-diagnosis-platform-roadmap.md` | Diagnosis Agent Harness、AgentScope 可选运行时与能力治理的当前实施路线图。 |
 | `docs/references/database-schema.md` | 当前数据库结构参考。 |
 | `docs/references/database-migration-guide.md` | 数据库迁移规范。 |
 | `docs/references/arthas-commands.md` | Arthas 命令速查。 |
@@ -41,36 +54,36 @@
 
 ---
 
-## 3. 可删除或归档候选
+## 4. 可删除或归档候选
 
-> 删除前必须先确认 `docs/archive/` 已有等价副本，或确认内容已经合并到第 2 节的 active 文档。
+> 删除前必须先确认 `docs/archive/` 已有等价副本，或确认内容已经合并到第 3 节的 active 文档。03 和 12 是当前权威，除非未来显式架构决策指定替代文档，否则不得列入删除或归档批次。
 
-### 3.1 可以优先从 active 目录删除的重复文件
+### 4.1 可以优先从 active 目录删除的重复文件
 
-这些文件当前与 `docs/archive/` 中副本完全一致，适合优先物理删除 active 副本：
+Task 12 已完成以下 8 组物理处置；保留本标题是为了维持文档契约，当前 scanner 报告 0 个 exact duplicate group：
 
-| active 文件 | archive 副本 |
-|---|---|
-| `docs/specs/05-toolbox.md` | `docs/archive/specs/05-toolbox.md` |
-| `docs/specs/16b-tunnel-portforward-conflict-resolution.md` | `docs/archive/specs/16b-tunnel-portforward-conflict-resolution.md` |
-| `docs/plans/13-maintainability-plan.md` | `docs/archive/plans/13-maintainability-plan.md` |
-| `docs/review/architecture-review.md` | `docs/archive/review/architecture-review.md` |
-| `docs/review/review-sync-status.md` | `docs/archive/review/review-sync-status.md` |
-| `docs/references/phase7-architecture.md` | `docs/archive/references/phase7-architecture.md` |
-| `docs/references/system_design.md` | `docs/archive/references/system_design.md` |
-| `docs/compose/plans/2026-06-19-connection-pool.md` | `docs/archive/compose/plans/2026-06-19-connection-pool.md` |
+| 重复组 | 最终保留 | 已删除 |
+|---|---|---|
+| Toolbox spec | `docs/specs/05-toolbox.md` | `docs/archive/specs/05-toolbox.md` |
+| Port-forward conflict spec | `docs/specs/16b-tunnel-portforward-conflict-resolution.md` | `docs/archive/specs/16b-tunnel-portforward-conflict-resolution.md` |
+| Maintainability plan | `docs/plans/13-maintainability-plan.md` | `docs/archive/plans/13-maintainability-plan.md` |
+| Architecture review | `docs/archive/review/architecture-review.md` | `docs/review/architecture-review.md` |
+| Review sync status | `docs/archive/review/review-sync-status.md` | `docs/review/review-sync-status.md` |
+| Phase 7 architecture | `docs/archive/references/phase7-architecture.md` | `docs/references/phase7-architecture.md` |
+| Historical system design | `docs/archive/references/system_design.md` | `docs/references/system_design.md` |
+| Connection-pool compose plan | `docs/archive/compose/plans/2026-06-19-connection-pool.md` | `docs/compose/plans/2026-06-19-connection-pool.md` |
 
-### 3.2 建议归档但需先同步内容的文件
+### 4.2 建议归档但需先同步内容的文件
 
 这些 active 文件与 archive 副本不完全一致，不能直接删除。应先把 active 最新内容同步到 archive，或抽取仍有价值的内容到权威文档。
 
 | 类型 | 候选文件 | 处理建议 |
 |---|---|---|
-| 旧模块规格 | `docs/specs/02-connection-center.md`、`03-diagnosis-center.md`、`04-task-center.md`、`05-toolbox.md` | 保留必要模块细节；与 Agent/Skill/MCP 重叠部分以 15 号文档为准。 |
+| 旧模块规格 | `docs/specs/02-connection-center.md`、`docs/specs/04-task-center.md`、`docs/specs/05-toolbox.md` | 保留必要模块细节；不得把 03 当前人工诊断权威并入本候选。 |
 | 旧前端细节 | `docs/specs/08b-frontend-design-detail.md` | 保留 `08-frontend-design.md` 主文档；旧细节可归档，Agent 工作台以 15 号文档第 9 节为准。 |
-| Agent/Skill 旧设计 | `docs/specs/11-agent-integration-architecture.md`、`12-skill-registry-workflow-engine-gateway.md` | 抽取仍有效的 SDK、Skill DSL、Gateway 细节；泛 Agent/泛 Skill 口径归档。 |
+| Agent 历史设计 | `docs/archive/specs/11-agent-integration-architecture.md` | 已归档；仍有效的 Provider 兼容边界已进入 roadmap 与 15，12 当前能力治理权威保持 active。 |
 | 旧专项方案 | `docs/specs/2026-06-19-connection-pool-redesign.md` | 若已实现或被当前连接设计吸收，移入 archive。 |
-| 旧计划 | `docs/plans/01-connection-center-plan.md` 到 `10-implementation-plan.md`、`12-skill-registry-plan.md` 到 `14-performance-plan.md` | 保留 `00-implementation-master-plan.md` 和已重写的 `11-agent-integration-plan.md`，其他模块级旧计划归档。 |
+| 旧计划 | `docs/plans/01-connection-center-plan.md` 到 `10-implementation-plan.md`、`docs/archive/plans/12-skill-registry-plan.md`、`docs/plans/13-maintainability-plan.md`、`docs/plans/14-performance-plan.md` | 保留 `00-implementation-master-plan.md`、当前 `11-intelligent-diagnosis-platform-roadmap.md` 和仍有效的 13/14 模块计划；退休 Skill plan 的归档目标明确为 `docs/archive/plans/12-skill-registry-plan.md`。 |
 | 历史评审 | `docs/review/**` | 评审记录只保留 archive，不进入 active。 |
 | 早期参考 | `docs/references/03-diagnosis-center-agent-sdk.md`、`15/16/17-phase*.md` | 移入 archive；当前 Agent 方向以 15 号文档为准。 |
 | compose 草案 | `docs/compose/**` | 全部归档；active 不保留临时 mockup / compose 草案。 |
@@ -79,17 +92,15 @@
 
 ---
 
-## 4. 后续压缩执行批次
+## 5. 后续压缩执行批次
 
 ### 批次 A：安全删除 active 重复副本
 
-目标：删除第 3.1 节中“完全重复”的 active 文件。
-
-预期效果：减少 active 文档噪声，不丢失内容。
+状态：已完成。实际保留方向以第 4.1 节和第 7 节为准；其中 3 组保留 active、5 组保留 archive。
 
 ### 批次 B：同步后归档旧模块文档
 
-目标：把 02/03/04/08/11/12 中仍有效的细节抽取到 `15`、`06`、`07`、`08` 后，再移动到 archive。
+目标：把 02/04/08/11 中仍有效的历史细节抽取到对应权威文档后，再移动到 archive。03 与 12 保持 active，除非未来显式 replacement decision 完成新的职责迁移。
 
 预期效果：active specs 从“模块堆叠”压缩成“少数权威文档 + 必要参考”。
 
@@ -101,7 +112,7 @@
 
 ---
 
-## 5. 删除前检查
+## 6. 删除前检查
 
 每次物理删除前执行：
 
@@ -109,3 +120,66 @@
 2. 使用 `rg` 检查 active 文档是否还引用待删除文件。
 3. 更新 `docs/README.md` 中的阅读入口。
 4. 使用 `git diff -- docs` 检查只改文档，不误改代码。
+
+---
+
+## 7. Task 12 文档处置与独有内容证明
+
+下表是 Task 12 的删除前记录。所有处置均先确认 archive 完整副本、权威合并目标或 exact SHA256 重复，再执行移动/删除。
+
+| 文档/重复组 | 处置 | 独有内容去向 | 处置理由 |
+|---|---|---|---|
+| `docs/plans/11-agent-integration-plan.md` | 重命名并压缩为 `docs/plans/11-intelligent-diagnosis-platform-roadmap.md` | Scope、Session、SafetyGate、Task Center、Evidence、前端与阶段路线保留在新 roadmap；AgentScope 映射补入 roadmap/12/15 | 旧名称继续暗示 AI 助手独立产品，需改为平台路线图 |
+| `docs/specs/11-agent-integration-architecture.md` | 删除 active，保留 `docs/archive/specs/11-agent-integration-architecture.md` | archive 比 active 多 8 行状态头，其余正文逐行相同；Provider/配置/降级价值收敛到 roadmap 与 15，旧 Session/Tool 直连只保留历史 | 历史 Agent SDK 产品架构不再是 active 权威 |
+| `docs/plans/12-skill-registry-plan.md` | 删除 active，保留 `docs/archive/plans/12-skill-registry-plan.md` | archive 比 active 多 8 行状态头，其余正文逐行相同；当前发布/执行状态与 SKILL.md 正文 gap 合并到 12 spec 和 roadmap | 旧实施计划已被 active 12 spec 与平台 roadmap 覆盖 |
+| `docs/superpowers/plans/2026-07-09-agent-harness-phase0-contract-plan.md` | 原样移入 `docs/archive/superpowers/plans/` | Phase 0 的 Session/Event/Evidence 契约已实现在 Harness，并在 15 与 roadmap 总结 | Phase 0 已完成，不再作为当前主计划 |
+| `docs/compose/plans/2026-06-19-connection-pool.md` / archive | 删除 active，保留 archive | exact duplicate，无独有内容 | compose 草案属于历史材料 |
+| `docs/plans/13-maintainability-plan.md` / archive | 保留 active，删除 archive | exact duplicate，无独有内容 | active 模块计划仍是当前维护入口，archive 副本冗余 |
+| `docs/references/phase7-architecture.md` / archive | 删除 active，保留 archive | exact duplicate，无独有内容 | 早期 phase 参考仅保留历史追溯 |
+| `docs/references/system_design.md` / archive | 删除 active，保留 archive | exact duplicate，无独有内容 | 旧系统设计已被 01/15 权威替代 |
+| `docs/review/architecture-review.md` / archive | 删除 active，保留 archive | exact duplicate，无独有内容 | review 记录不作为 active 决策入口 |
+| `docs/review/review-sync-status.md` / archive | 删除 active，保留 archive | exact duplicate，无独有内容 | review 同步状态只保留历史 |
+| `docs/specs/05-toolbox.md` / archive | 保留 active，删除 archive | exact duplicate，无独有内容 | 05 仍是工具箱 active 规格 |
+| `docs/specs/16b-tunnel-portforward-conflict-resolution.md` / archive | 保留 active，删除 archive | exact duplicate，无独有内容 | 16b 仍是当前冲突处理规格 |
+
+旧文件名在主实施计划、Task 报告和历史 review 中作为事实记录时允许保留；active authority、索引和当前交叉引用必须改用新 roadmap 或 archive 路径，不为 scanner 数字无意义改写历史事实。
+
+---
+
+## 8. Task 13 最终文档审计
+
+### Final State
+
+- Markdown documents: 104（active 55、archive 49）。
+- Exact active/archive duplicate groups: 0。
+- Broken relative Markdown links: 0。
+- Old filename observations: 1；`docs/review/data-model-review.md -> 06-data-model.md` 是历史 review 事实，不是 active authority 或加载引用。
+- 当前 roadmap：`docs/plans/11-intelligent-diagnosis-platform-roadmap.md`。
+- 当前 Agent authority：`docs/specs/15-intelligent-diagnosis-agent-platform.md`。
+
+### Active / Archived / Deleted
+
+- Renamed: `docs/plans/11-agent-integration-plan.md` → `docs/plans/11-intelligent-diagnosis-platform-roadmap.md`。
+- Renamed: 旧 JVM 单域 15 号规格 → `docs/specs/15-intelligent-diagnosis-agent-platform.md`。
+- Archived and removed from active: `docs/specs/11-agent-integration-architecture.md`、`docs/plans/12-skill-registry-plan.md`、`docs/superpowers/plans/2026-07-09-agent-harness-phase0-contract-plan.md`。
+- Exact duplicate disposal: 8 groups completed as listed in 4.1 and 7。
+
+### Deferred Documentation Work
+
+- `agentscope-ai/skills` 是编码助手知识包仓库，不是 AgentScope Python 运行时或本项目 Marketplace；三份权威文档锁定 `agentscope==2.0.4.post1` / Python 3.11+ 同进程边界。
+- P0 计划使用受控的单角色 2.x Agent adapter；真实 AgentScope adapter/factory 尚未实现。实现时不得向 AgentScope 暴露 live MCP client、执行器、凭据、数据库或 Evidence writer；真实动作仍经过 `CapabilityRegistry -> SafetyGate -> ActionExecutor -> Task Center -> task_logs.id（对外 run_id） -> Evidence`。
+- 完整 Skill 导入、真实 MCP 隔离执行与 P1 团队 API 评估仍是 roadmap items。
+- 完整 Skill 目录资产要求保留 `SKILL.md` Markdown 正文、`references/`、`scripts/` 和 resources；本项目当前 frontmatter-only Marketplace/Registry 仍会丢失这些内容，gap 未实现。
+- Capability sources still marked `execution_adapter_missing` remain unavailable until real Task Center adapters exist; documentation must not describe them as executable.
+
+最终命令、测试摘要、Git 状态和 concerns 见 `.superpowers/sdd/task-13-report.md`。
+
+---
+
+## 9. AgentScope 2.x 契约
+
+当前权威事实是 `agentscope==2.0.4.post1` 与 `Python 3.11` 或更高。可信工厂使用 `agentscope.agent.Agent + ChatModelBase + Toolkit + AgentState + ContextConfig + ReActConfig`，且 `Agent.__init__` 不接收独立 `formatter` 参数；Toolkit 使用 `Toolkit(tools=..., skills_or_loaders=..., mcps=..., tool_groups=...)` 装配。
+
+`agentscope.skill.LocalSkillLoader` 解析 `SKILL.md` frontmatter 并保存 `Skill.markdown`。`agentscope.tool._builtin.SkillViewer` 是只读、非 MCP 内部工具，只返回目标正文，不自动执行 `scripts/` 或读取全部资源。`agentscope.workspace.LocalWorkspace` 复制完整 Skill 目录并持久化 `.mcp`、`skills/`、`sessions/`；其 SHA-256 重复检测只覆盖 `SKILL.md`，平台 provenance/version 的**全目录 digest**必须覆盖整个 Skill 包。
+
+`AgentEvent`、`RequireUserConfirmEvent`、`RequireExternalExecutionEvent` 只能映射平台分析、确认和外部执行事件，不能替代 SafetyGate、Task Center 或 Evidence。P0 保留 `AgentCoordinator` 确定性协调；P1 才评估 `SubAgentTemplate + TeamCreate + AgentCreate + TeamSay`。当前 Marketplace/Registry 仍只保存 frontmatter，完整导入尚未实现。

@@ -11,6 +11,23 @@ from unittest.mock import MagicMock, patch
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 
+@pytest.fixture(scope="session")
+def verified_agentscope_runtime() -> pathlib.Path:
+    from tools.verify_agentscope_contract import verify_contract
+
+    runtime_value = os.environ.get("AGENTSCOPE_RUNTIME_DIR")
+    wheel_value = os.environ.get("AGENTSCOPE_WHEEL_PATH")
+    if not runtime_value or not wheel_value:
+        pytest.skip("verified AgentScope runtime and wheel were not provided")
+    runtime = pathlib.Path(runtime_value)
+    wheel = pathlib.Path(wheel_value)
+    if not runtime.is_dir() or not wheel.is_file():
+        pytest.skip("verified AgentScope runtime and wheel are unavailable")
+    report = verify_contract(runtime_dir=runtime, wheel_path=wheel)
+    assert report["status"] == "compatible", report
+    return runtime.resolve()
+
+
 @pytest.fixture(scope='session')
 def temp_db():
     """创建临时数据库用于测试"""
@@ -31,7 +48,6 @@ def temp_db():
             pod_name TEXT NOT NULL,
             level TEXT NOT NULL DEFAULT 'arthas',
             local_port INTEGER,
-            user_id INTEGER,
             updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
             owner_user_id INTEGER,
             container_name TEXT,
@@ -143,7 +159,7 @@ def temp_db():
     
     # 插入测试连接
     cursor.execute('''
-        INSERT INTO connections (id, user_id, cluster_name, namespace, pod_name, status, local_port, java_pid)
+        INSERT INTO connections (id, owner_user_id, cluster_name, namespace, pod_name, status, local_port, java_pid)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
     ''', ('test-conn-001', 1, 'test-cluster', 'default', 'test-pod-001', 'connected', 3658, 12345))
     

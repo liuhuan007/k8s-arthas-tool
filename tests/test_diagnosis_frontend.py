@@ -110,7 +110,7 @@ class TestDiagnosisCenterHtml:
         content = (STATIC_DIR / 'diagnosis-center.html').read_text(encoding='utf-8')
         assert 'dc-panel-quick' in content
         assert 'dc-panel-history' in content
-        assert 'dc-panel-ai' in content
+        assert 'dc-panel-agent' in content
 
     def test_html_has_search_input(self):
         """包含搜索输入框"""
@@ -140,17 +140,87 @@ class TestDiagnosisCenterHtml:
     def test_html_has_chat_input(self):
         """包含 Agent 对话输入"""
         content = (STATIC_DIR / 'diagnosis-center.html').read_text(encoding='utf-8')
-        assert 'dcChatInput' in content
+        assert 'dcAgentWorkbenchMount' in content
+        assert 'dcChatInput' not in content
 
     def test_html_has_chat_messages(self):
         """包含消息容器"""
         content = (STATIC_DIR / 'diagnosis-center.html').read_text(encoding='utf-8')
-        assert 'dcChatMessages' in content
+        assert 'dcChatMessages' not in content
 
-    def test_html_has_quick_actions(self):
-        """包含快捷问题按钮"""
+    def test_html_has_shared_agent_workbench_mount(self):
+        """诊断中心只保留 shared controller 挂载点"""
         content = (STATIC_DIR / 'diagnosis-center.html').read_text(encoding='utf-8')
-        assert 'dcAgentQuickAsk' in content
+        assert 'dc-panel-agent' in content
+        assert 'dcAgentWorkbenchMount' in content
+        assert 'data-section="agent"' in content
+        assert 'data-phase="0.5"' not in content
+
+    def test_html_keeps_advanced_diagnosis_sections(self):
+        """保留快捷、场景和历史高级回退"""
+        content = (STATIC_DIR / 'diagnosis-center.html').read_text(encoding='utf-8')
+        assert 'dc-panel-quick' in content
+        assert 'dc-panel-scenario' in content
+        assert 'dc-panel-history' in content
+
+
+class TestDiagnosisCenterIndexEmbedding:
+    """主页面内嵌诊断中心入口测试"""
+
+    def _read_index(self):
+        return (STATIC_DIR / 'index.html').read_text(encoding='utf-8')
+
+    def _read_app_ui(self):
+        return (JS_DIR / 'app-ui.js').read_text(encoding='utf-8')
+
+    def test_index_sidebar_removes_legacy_diagnosis_navigation(self):
+        """主侧栏不再暴露旧诊断中心的四个子入口"""
+        content = self._read_index()
+        assert 'data-side-group="diagnosis"' not in content
+        assert "navigateToDiagnosis('quick')" not in content
+        assert "navigateToDiagnosis('scenario')" not in content
+        assert "navigateToDiagnosis('agent')" not in content
+        assert "navigateToDiagnosis('history')" not in content
+
+    def test_index_uses_shared_agent_workbench_mount(self):
+        """主页面内嵌版使用 shared controller 挂载点"""
+        content = self._read_index()
+        assert 'dcAgentWorkbenchMount' in content
+        assert 'dc-panel-agent' in content
+        assert 'agent-panel.js' not in content
+
+    def test_index_keeps_top_diagnosis_entry_available(self):
+        content = self._read_index()
+        assert 'diagnosis-agent-top-entry' in content
+        assert 'openIntelligentDiagnosis()' in content
+
+    def test_app_ui_opens_focused_connection_agent_tab(self):
+        """有焦点连接时，智能诊断进入连接工作区的 Agent 标签"""
+        content = self._read_app_ui()
+        match = re.search(
+            r'function openIntelligentDiagnosis\(\)\s*\{(?P<body>.*?)\n\}',
+            content,
+            re.DOTALL,
+        )
+        assert match, 'openIntelligentDiagnosis() implementation not found'
+        body = match.group('body')
+        show_workspace = body.find('window.showWorkspace();')
+        switch_to_agent = body.find("ConnectionWorkspace.switchTab('agent');")
+        assert show_workspace >= 0, 'focused diagnosis must show the workspace first'
+        assert switch_to_agent >= 0, 'focused diagnosis must switch to the agent tab'
+        assert show_workspace < switch_to_agent, (
+            'workspace must be visible before switching to the agent tab'
+        )
+
+
+class TestDiagnosisCenterDemoEntry:
+    """Demo landing page entry for Phase 0.5 visualization."""
+
+    def test_demo_has_agent_workbench_entry(self):
+        content = (STATIC_DIR / 'demo.html').read_text(encoding='utf-8')
+        assert 'data-demo="intelligent-diagnosis-workbench"' in content
+        assert '/?tab=agent' in content
+        assert '智能诊断工作台' in content
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -626,108 +696,41 @@ class TestDiagnosisReportJs:
 
 
 class TestAgentChatJs:
-    """agent-chat.js 组件测试"""
+    """shared Diagnosis Agent Session controller tests"""
 
     def _read(self):
         return (COMPONENTS_DIR / 'agent-chat.js').read_text(encoding='utf-8')
 
-    def test_has_dc_agent_send(self):
-        """导出 dcAgentSend"""
+    def test_exports_shared_controller_entrypoints(self):
         content = self._read()
-        assert 'window.dcAgentSend' in content
+        assert 'window.openDiagnosisAgent' in content
+        assert 'window.renderDiagnosisAgentWorkbench' in content
+        assert 'window.DiagnosisAgentWorkbench' in content
 
-    def test_has_dc_agent_quick_ask(self):
-        """导出 dcAgentQuickAsk"""
+    def test_global_entry_uses_focused_connection_context(self):
         content = self._read()
-        assert 'window.dcAgentQuickAsk' in content
+        assert 'ConnectionWorkspace.getDiagnosisContext()' in content
 
-    def test_has_dc_agent_clear_chat(self):
-        """导出 dcAgentClearChat"""
+    def test_uses_session_api_not_legacy_stream(self):
         content = self._read()
-        assert 'window.dcAgentClearChat' in content
+        assert '/api/agent/sessions' in content
+        assert '/api/agent/send_message' not in content
+        assert '/events?after_sequence=' in content
+        assert 'getReader' in content
 
-    def test_has_dc_agent_stop(self):
-        """导出 dcAgentStop"""
+    def test_renders_typed_events_and_persisted_actions(self):
         content = self._read()
-        assert 'window.dcAgentStop' in content
+        for event_type in ('analysis', 'role_start', 'role_result', 'plan', 'need_confirmation', 'need_action', 'evidence', 'report', 'error'):
+            assert event_type in content
+        assert 'action_id' in content
 
-    def test_has_dc_agent_init(self):
-        """导出 dcAgentInit"""
+    def test_scope_and_owner_safe_session_preference(self):
         content = self._read()
-        assert 'window.dcAgentInit' in content
-
-    def test_has_streaming_support(self):
-        """支持流式响应"""
-        content = self._read()
-        assert 'getReader' in content or 'ReadableStream' in content or 'stream' in content
-
-    def test_has_abort_controller(self):
-        """支持请求取消"""
-        content = self._read()
-        assert 'AbortController' in content
-
-    def test_has_markdown_rendering(self):
-        """包含 Markdown 渲染"""
-        content = self._read()
-        assert '_renderMd' in content or 'renderMd' in content
-
-    def test_has_local_storage_persistence(self):
-        """对话历史持久化到 localStorage"""
-        content = self._read()
+        for scope_type in ('service', 'workload', 'pod', 'node', 'cluster', 'incident'):
+            assert scope_type in content
+        assert 'stable_scope' in content or 'stableScope' in content
         assert 'localStorage' in content
-
-    def test_has_storage_key(self):
-        """定义存储 key"""
-        content = self._read()
-        assert 'STORAGE_KEY' in content or '_STORAGE_KEY' in content
-
-    def test_has_message_add(self):
-        """包含消息添加方法"""
-        content = self._read()
-        assert '_addMessage' in content
-
-    def test_has_message_update(self):
-        """包含消息更新方法"""
-        content = self._read()
-        assert '_updateMessage' in content
-
-    def test_has_tool_start_handling(self):
-        """处理 tool_start 事件"""
-        content = self._read()
-        assert 'tool_start' in content
-
-    def test_has_tool_result_handling(self):
-        """处理 tool_result 事件"""
-        content = self._read()
-        assert 'tool_result' in content
-
-    def test_has_analysis_event_handling(self):
-        """处理 analysis 事件"""
-        content = self._read()
-        assert "data.type === 'analysis'" in content
-        assert '_renderAnalysisCard' in content
-
-    def test_analysis_card_shows_service_symptom_intent(self):
-        """analysis 卡片展示服务、症状和意图"""
-        content = self._read()
-        assert 'dc-agent-analysis-card' in content
-        assert 'service_key' in content
-        assert 'symptom' in content
-        assert 'intent' in content
-        assert 'hypotheses' in content
-
-    def test_send_message_passes_service_context(self):
-        """发送消息时传递服务上下文"""
-        content = self._read()
-        assert '_getAgentServiceContext' in content
-        assert 'service_name' in content
-        assert 'cluster_name' in content
-        assert 'namespace' in content
-
-    def test_has_welcome_page(self):
-        """包含欢迎页"""
-        content = self._read()
-        assert 'dcChatWelcome' in content
+        assert 'session_id' in content
 
     def test_has_dom_content_loaded(self):
         """在 DOMContentLoaded 后初始化"""

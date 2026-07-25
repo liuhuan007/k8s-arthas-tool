@@ -142,7 +142,7 @@ class ConnectionTTLConfig:
         params: tuple = ()
 
         if user_id is not None:
-            sql += " AND user_id = ?"
+            sql += " AND owner_user_id = ?"
             params = (user_id,)
 
         sql += " ORDER BY updated_at DESC"

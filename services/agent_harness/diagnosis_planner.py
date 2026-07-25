@@ -1,0 +1,631 @@
+from __future__ import annotations
+
+import hashlib
+import json
+import math
+import re
+from datetime import datetime, timezone
+from decimal import Decimal, InvalidOperation
+from typing import Any, Mapping
+
+from backend.agent.diagnosis_role_contracts import DiagnosisRoleResult
+
+from .capability_registry import CAPABILITY_SOURCES, SOURCE_PRIORITY, CapabilityOption
+from .contracts import ContextBundle, DiagnosisPlan, PlanStep, normalize_security_key
+
+
+_RISK_PRIORITY = {"low": 0, "medium": 1, "high": 2, "forbidden": 3}
+_FREE_KEYS = frozenset(
+    {
+        "command",
+        "commands",
+        "cmd",
+        "inline_script",
+        "launch_command",
+        "rendered_command",
+        "script",
+        "script_body",
+        "shell",
+        "sql",
+        "executor",
+        "task_definition_draft",
+        "tool_result",
+    }
+)
+
+
+class DiagnosisPlanner:
+    def __init__(self, max_steps: int = 20, min_timeout: int = 1, max_timeout: int = 900):
+        self._max_steps = max(1, min(int(max_steps), 100))
+        self._min_timeout = max(1, int(min_timeout))
+        self._max_timeout = max(self._min_timeout, min(int(max_timeout), 900))
+
+    def build_plan(
+        self,
+        context: ContextBundle,
+        role_results: list[DiagnosisRoleResult],
+        capabilities: list[CapabilityOption],
+    ) -> DiagnosisPlan:
+        if not isinstance(context, ContextBundle):
+            raise ValueError("context must be a ContextBundle")
+        hypotheses = self._hypotheses(context, role_results)
+        options = self._options(capabilities)
+        if self._is_cpu_high(context):
+            return self._build_cpu_high_plan(context, hypotheses, options)
+        candidates = []
+        for result in role_results or []:
+            if not isinstance(result, DiagnosisRoleResult) or result.status != "completed":
+                continue
+            result_hypotheses = [
+                key for key in hypotheses if key.startswith(f"{result.role_key}:")
+            ]
+            default_hypothesis = result_hypotheses[0] if result_hypotheses else next(iter(hypotheses), "")
+            for index, request in enumerate(result.capability_requests or []):
+                if not isinstance(request, Mapping):
+                    continue
+                params = request.get("params")
+                self._reject_unsafe(params)
+                source = str(request.get("source") or "").strip().lower()
+                source_id = str(request.get("source_id") or "").strip()
+                if source not in CAPABILITY_SOURCES or not source_id:
+                    continue
+                option = options.get((source, source_id, result.role_key))
+                if option is None:
+                    continue
+                hypothesis_id = str(request.get("hypothesis_id") or default_hypothesis)
+                if hypothesis_id not in hypotheses:
+                    continue
+                normalized_params = self._validate_params(params, option.parameters_schema)
+                action_seed = {
+                    "session_id": context.session_id,
+                    "scope_key": context.scope_key,
+                    "hypothesis_id": hypothesis_id,
+                    "role_key": result.role_key,
+                    "source": option.source,
+                    "source_id": option.source_id,
+                    "params": normalized_params,
+                }
+                action_id = "act-" + hashlib.sha256(
+                    json.dumps(action_seed, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+                ).hexdigest()[:24]
+                plan_step_id = "step-" + action_id[4:]
+                timeout = self._authoritative_timeout(option)
+                candidates.append(
+                    {
+                        "hypothesis_id": hypothesis_id,
+                        "hypothesis_priority": self._hypothesis_priority(hypotheses[hypothesis_id]),
+                        "risk_priority": _RISK_PRIORITY.get(option.risk_level, 99),
+                        "source_priority": SOURCE_PRIORITY[option.source],
+                        "source_id": option.source_id,
+                        "step": PlanStep(
+                            action_id=action_id,
+                            plan_step_id=plan_step_id,
+                            hypothesis_id=hypothesis_id,
+                            role_key=result.role_key,
+                            execution_source=option.source,
+                            source_id=option.source_id,
+                            params=normalized_params,
+                            risk_level=option.risk_level,
+                            requires_confirmation=option.risk_level in {"medium", "high"},
+                            evidence_expectation=self._expectation(option.evidence_expectation),
+                            timeout_seconds=timeout,
+                            display={
+                                "name": option.name,
+                                "description": option.description,
+                                "category": option.category,
+                                "version": option.version,
+                            },
+                        ),
+                    }
+                )
+
+        ordered = sorted(
+            candidates,
+            key=lambda item: (
+                -item["hypothesis_priority"],
+                item["risk_priority"],
+                item["source_priority"],
+                item["source_id"],
+                item["step"].action_id,
+            ),
+        )
+        unique = []
+        seen = set()
+        for item in ordered:
+            key = item["step"].action_id
+            if key in seen:
+                continue
+            seen.add(key)
+            unique.append(item["step"])
+            if len(unique) >= self._max_steps:
+                break
+
+        plan_seed = {
+            "session_id": context.session_id,
+            "scope_key": context.scope_key,
+            "steps": [step.to_dict() for step in unique],
+        }
+        plan_id = "plan-" + hashlib.sha256(
+            json.dumps(plan_seed, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        ).hexdigest()[:24]
+        return DiagnosisPlan(
+            plan_id=plan_id,
+            session_id=context.session_id,
+            scope_key=context.scope_key,
+            version=1,
+            status="active",
+            created_at=datetime.now(timezone.utc).isoformat(),
+            steps=unique,
+            metadata={"step_count": len(unique)},
+        )
+
+    def _build_cpu_high_plan(
+        self,
+        context: ContextBundle,
+        hypotheses: Mapping[str, Mapping[str, Any]],
+        available_options: Mapping[tuple[str, str, str], CapabilityOption],
+    ) -> DiagnosisPlan:
+        contracts = (
+            ("cpu.jvm_overview", "jvm_dashboard", "low", False, "jvm_overview", {"refresh_count": 1}),
+            ("cpu.thread_top", "thread_top", "low", False, "top_cpu_threads", {"count": 10}),
+            ("cpu.thread_stack", "thread_stack", "low", False, "thread_stacks", {"count": 10}),
+            ("cpu.jvm_info", "jvm_info", "low", False, "gc_summary", {}),
+            ("cpu.profiler", "profiler_cpu", "medium", True, "cpu_profile", {"duration": 30, "event": "cpu"}),
+        )
+        hypothesis_id = "business_thread_hotspot" if "business_thread_hotspot" in hypotheses else next(
+            iter(hypotheses), "cpu_high"
+        )
+        steps = []
+        need_actions = []
+        for plan_step_id, reference_id, expected_risk, requires_confirmation, evidence, params in contracts:
+            matching = sorted(
+                (
+                    option
+                    for option in available_options.values()
+                    if option.source == "mcp_tool"
+                    and option.role_key == "cpu-performance-role"
+                    and option.reference_id == reference_id
+                ),
+                key=lambda option: option.source_id,
+            )
+            option = matching[0] if matching else None
+            if option is None:
+                reason_code = "capability_unavailable"
+                need_actions.append(
+                    {"capability_id": reference_id, "reason_code": reason_code}
+                )
+                source_id = reference_id
+                normalized_params = dict(params)
+                timeout = 60
+                display = {
+                    "name": reference_id,
+                    "description": "required CPU diagnostic capability is unavailable",
+                    "category": "cpu_diagnosis",
+                    "version": "",
+                }
+                execution_state = "blocked"
+                blocking_reason_code = reason_code
+            elif option.risk_level != expected_risk:
+                reason_code = "risk_policy_conflict"
+                need_actions.append(
+                    {"capability_id": reference_id, "reason_code": reason_code}
+                )
+                source_id = option.source_id
+                normalized_params = dict(params)
+                timeout = self._authoritative_timeout(option)
+                display = {
+                    "name": option.name,
+                    "description": option.description,
+                    "category": option.category,
+                    "version": option.version,
+                }
+                execution_state = "blocked"
+                blocking_reason_code = reason_code
+            else:
+                source_id = option.source_id
+                normalized_params = self._validate_params(params, option.parameters_schema)
+                timeout = self._authoritative_timeout(option)
+                display = {
+                    "name": option.name,
+                    "description": option.description,
+                    "category": option.category,
+                    "version": option.version,
+                }
+                execution_state = "ready"
+                blocking_reason_code = ""
+            action_seed = {
+                "session_id": context.session_id,
+                "scope_key": context.scope_key,
+                "hypothesis_id": hypothesis_id,
+                "role_key": "cpu-performance-role",
+                "source": "mcp_tool",
+                "source_id": source_id,
+                "params": normalized_params,
+            }
+            action_id = "act-" + hashlib.sha256(
+                json.dumps(action_seed, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+            ).hexdigest()[:24]
+            steps.append(
+                PlanStep(
+                    action_id=action_id,
+                    plan_step_id=plan_step_id,
+                    hypothesis_id=hypothesis_id,
+                    role_key="cpu-performance-role",
+                    execution_source="mcp_tool",
+                    source_id=source_id,
+                    params=normalized_params,
+                    risk_level=expected_risk,
+                    requires_confirmation=requires_confirmation,
+                    evidence_expectation=(evidence,),
+                    timeout_seconds=timeout,
+                    execution_state=execution_state,
+                    blocking_reason_code=blocking_reason_code,
+                    display=display,
+                )
+            )
+        plan_seed = {
+            "session_id": context.session_id,
+            "scope_key": context.scope_key,
+            "steps": [step.to_dict() for step in steps],
+        }
+        plan_id = "plan-" + hashlib.sha256(
+            json.dumps(plan_seed, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        ).hexdigest()[:24]
+        return DiagnosisPlan(
+            plan_id=plan_id,
+            session_id=context.session_id,
+            scope_key=context.scope_key,
+            version=1,
+            status="active",
+            created_at=datetime.now(timezone.utc).isoformat(),
+            steps=steps,
+            metadata={"step_count": len(steps), "need_actions": need_actions},
+        )
+
+    @staticmethod
+    def _is_cpu_high(context: ContextBundle) -> bool:
+        analysis = context.problem_analysis
+        if not isinstance(analysis, Mapping):
+            return False
+        symptom = analysis.get("symptom")
+        return isinstance(symptom, Mapping) and str(symptom.get("type") or "").strip().lower() == "cpu_high"
+
+    def _options(self, capabilities: list[CapabilityOption]) -> dict[tuple[str, str, str], CapabilityOption]:
+        options = {}
+        for option in capabilities or []:
+            if not isinstance(option, CapabilityOption):
+                continue
+            if option.source not in CAPABILITY_SOURCES:
+                continue
+            if not option.available or not option.scope_allowed or option.risk_level == "forbidden":
+                continue
+            key = (option.source, option.source_id, option.role_key)
+            options.setdefault(key, option)
+        return options
+
+    def _hypotheses(self, context: ContextBundle, results: list[DiagnosisRoleResult]) -> dict[str, dict[str, Any]]:
+        raw = context.problem_analysis.get("hypotheses")
+        hypotheses = {}
+        if isinstance(raw, list):
+            for index, item in enumerate(raw, 1):
+                if not isinstance(item, Mapping):
+                    continue
+                hypothesis_id = str(item.get("hypothesis_id") or f"h{index}")
+                hypotheses[hypothesis_id] = {
+                    "hypothesis_id": hypothesis_id,
+                    "title": str(item.get("title") or "")[:240],
+                    "confidence": self._number(item.get("confidence"), 0),
+                }
+        if hypotheses:
+            return hypotheses
+        for result in results or []:
+            if not isinstance(result, DiagnosisRoleResult):
+                continue
+            for index, item in enumerate(result.hypotheses or [], 1):
+                if not isinstance(item, Mapping):
+                    continue
+                hypothesis_id = f"{result.role_key}:h{index}"
+                hypotheses[hypothesis_id] = {
+                    "hypothesis_id": hypothesis_id,
+                    "title": str(item.get("title") or "")[:240],
+                    "confidence": self._number(item.get("confidence"), 0),
+                }
+        return hypotheses
+
+    def _validate_params(self, params: Any, schema: Mapping[str, Any]) -> dict[str, Any]:
+        if not isinstance(params, Mapping):
+            raise ValueError("capability params must be an object")
+        params = dict(params)
+        self._validate_value(params, schema or {"type": "object", "additionalProperties": False}, "params")
+        return json.loads(json.dumps(params, ensure_ascii=False, sort_keys=True))
+
+    def _validate_value(self, value: Any, schema: Mapping[str, Any], path: str) -> None:
+        if not isinstance(schema, Mapping):
+            raise ValueError(f"{path} has an invalid capability schema")
+        self._validate_combinators(value, schema, path)
+        expected = schema.get("type")
+        if expected is not None:
+            expected_types = self._schema_types(expected, path)
+            if not any(self._matches_type(value, type_name) for type_name in expected_types):
+                expected_label = ", ".join(expected_types)
+                raise ValueError(f"{path} must be of type {expected_label}")
+        elif not self._is_json_value(value):
+            raise ValueError(f"{path} contains an unsupported value")
+
+        if "enum" in schema:
+            enum = schema["enum"]
+            if not isinstance(enum, (list, tuple)) or not enum:
+                raise ValueError(f"{path}.enum is invalid")
+            if not any(self._json_equal(value, candidate) for candidate in enum):
+                raise ValueError(f"{path} is not an allowed value from enum")
+        if "const" in schema and not self._json_equal(value, schema["const"]):
+            raise ValueError(f"{path} does not match const")
+
+        if self._matches_type(value, "object"):
+            if not isinstance(value, dict):
+                raise ValueError(f"{path} must be an object")
+            properties = schema.get("properties", {})
+            if not isinstance(properties, Mapping):
+                raise ValueError(f"{path}.properties is invalid")
+            for property_name, property_schema in properties.items():
+                if not isinstance(property_name, str) or not isinstance(property_schema, Mapping):
+                    raise ValueError(f"{path}.properties contains an invalid schema")
+            required = schema.get("required", [])
+            if not isinstance(required, (list, tuple)) or any(
+                not isinstance(key, str) or not key for key in required
+            ) or len(set(required)) != len(required):
+                raise ValueError(f"{path}.required is invalid")
+            for key in required:
+                if key not in value:
+                    raise ValueError(f"{path}.{key} is required")
+            additional = schema.get("additionalProperties", False)
+            if not isinstance(additional, (bool, Mapping)):
+                raise ValueError(f"{path}.additionalProperties is invalid")
+            for key, child in value.items():
+                if not isinstance(key, str):
+                    raise ValueError(f"{path} contains an invalid parameter name")
+                if key not in properties and additional is False:
+                    raise ValueError(f"{path}.{key} is not allowed")
+                if key in properties:
+                    self._validate_value(child, properties[key], f"{path}.{key}")
+                elif isinstance(additional, Mapping):
+                    self._validate_value(child, additional, f"{path}.{key}")
+            return
+        if self._matches_type(value, "array"):
+            if not isinstance(value, list):
+                raise ValueError(f"{path} must be an array")
+            self._validate_integer_constraint(schema, "minItems", path, minimum=0)
+            self._validate_integer_constraint(schema, "maxItems", path, minimum=0)
+            if "minItems" in schema and len(value) < schema["minItems"]:
+                raise ValueError(f"{path} violates minItems")
+            if "maxItems" in schema and len(value) > schema["maxItems"]:
+                raise ValueError(f"{path} violates maxItems")
+            if schema.get("uniqueItems") is not None and not isinstance(schema.get("uniqueItems"), bool):
+                raise ValueError(f"{path}.uniqueItems is invalid")
+            if schema.get("uniqueItems") and len({json.dumps(item, sort_keys=True, ensure_ascii=False) for item in value}) != len(value):
+                raise ValueError(f"{path} violates uniqueItems")
+            items = schema.get("items")
+            if isinstance(items, Mapping):
+                for index, item in enumerate(value):
+                    self._validate_value(item, items, f"{path}[{index}]")
+            elif items is not None:
+                raise ValueError(f"{path}.items is invalid")
+            return
+        if self._matches_type(value, "string"):
+            self._validate_integer_constraint(schema, "minLength", path, minimum=0)
+            self._validate_integer_constraint(schema, "maxLength", path, minimum=0)
+            if "minLength" in schema and len(value) < schema["minLength"]:
+                raise ValueError(f"{path} violates minLength")
+            if "maxLength" in schema and len(value) > schema["maxLength"]:
+                raise ValueError(f"{path} violates maxLength")
+            if "pattern" in schema:
+                pattern = schema["pattern"]
+                if not isinstance(pattern, str):
+                    raise ValueError(f"{path}.pattern is invalid")
+                try:
+                    matched = re.search(pattern, value)
+                except re.error as exc:
+                    raise ValueError(f"{path}.pattern is invalid") from exc
+                if matched is None:
+                    raise ValueError(f"{path} violates pattern")
+            return
+        if self._matches_type(value, "number") or self._matches_type(value, "integer"):
+            self._validate_numeric_constraints(value, schema, path)
+
+    def _validate_combinators(self, value: Any, schema: Mapping[str, Any], path: str) -> None:
+        for keyword in ("allOf", "anyOf", "oneOf"):
+            if keyword not in schema:
+                continue
+            variants = schema[keyword]
+            if not isinstance(variants, (list, tuple)) or not variants:
+                raise ValueError(f"{path}.{keyword} is invalid")
+            matches = 0
+            errors = []
+            for variant in variants:
+                if not isinstance(variant, Mapping):
+                    raise ValueError(f"{path}.{keyword} contains an invalid schema")
+                try:
+                    self._validate_value(value, variant, path)
+                    matches += 1
+                except ValueError as exc:
+                    errors.append(exc)
+            if keyword == "allOf" and matches != len(variants):
+                raise ValueError(f"{path} does not match allOf") from errors[0] if errors else None
+            if keyword == "anyOf" and matches == 0:
+                raise ValueError(f"{path} does not match anyOf") from errors[0] if errors else None
+            if keyword == "oneOf" and matches != 1:
+                raise ValueError(f"{path} does not match oneOf")
+        if "not" in schema:
+            nested = schema["not"]
+            if not isinstance(nested, Mapping):
+                raise ValueError(f"{path}.not is invalid")
+            try:
+                self._validate_value(value, nested, path)
+            except ValueError:
+                pass
+            else:
+                raise ValueError(f"{path} matches forbidden schema")
+
+    @staticmethod
+    def _schema_types(expected: Any, path: str) -> tuple[str, ...]:
+        valid_types = {"object", "array", "string", "number", "integer", "boolean", "null"}
+        if isinstance(expected, str):
+            expected_types = (expected,)
+        elif isinstance(expected, (list, tuple)) and expected:
+            expected_types = tuple(expected)
+        else:
+            raise ValueError(f"{path}.type is invalid")
+        if any(type(item) is not str or item not in valid_types for item in expected_types):
+            raise ValueError(f"{path}.type is invalid")
+        if len(set(expected_types)) != len(expected_types):
+            raise ValueError(f"{path}.type contains duplicates")
+        return expected_types
+
+    @staticmethod
+    def _matches_type(value: Any, expected: str) -> bool:
+        if expected == "object":
+            return type(value) is dict
+        if expected == "array":
+            return type(value) is list
+        if expected == "string":
+            return isinstance(value, str)
+        if expected == "integer":
+            return type(value) is int
+        if expected == "number":
+            return type(value) in {int, float} and math.isfinite(value)
+        if expected == "boolean":
+            return type(value) is bool
+        if expected == "null":
+            return value is None
+        return False
+
+    @classmethod
+    def _is_json_value(cls, value: Any) -> bool:
+        if value is None or isinstance(value, (str, bool, int)):
+            return True
+        if isinstance(value, float):
+            return math.isfinite(value)
+        if type(value) is list:
+            return all(cls._is_json_value(item) for item in value)
+        if type(value) is dict:
+            return all(isinstance(key, str) and cls._is_json_value(item) for key, item in value.items())
+        return False
+
+    @staticmethod
+    def _json_equal(left: Any, right: Any) -> bool:
+        if type(left) in {int, float} and type(right) in {int, float}:
+            return not isinstance(left, bool) and not isinstance(right, bool) and left == right
+        return type(left) is type(right) and left == right
+
+    @staticmethod
+    def _validate_integer_constraint(
+        schema: Mapping[str, Any],
+        keyword: str,
+        path: str,
+        minimum: int,
+    ) -> None:
+        if keyword not in schema:
+            return
+        value = schema[keyword]
+        if type(value) is not int or value < minimum:
+            raise ValueError(f"{path}.{keyword} is invalid")
+
+    def _validate_numeric_constraints(self, value: Any, schema: Mapping[str, Any], path: str) -> None:
+        for keyword in ("minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum", "multipleOf"):
+            if keyword not in schema:
+                continue
+            constraint = schema[keyword]
+            if keyword.startswith("exclusive") and isinstance(constraint, bool):
+                if constraint and keyword[9:].lower() not in schema:
+                    raise ValueError(f"{path}.{keyword} is invalid")
+                continue
+            if isinstance(constraint, bool) or not isinstance(constraint, (int, float)) or not math.isfinite(constraint):
+                raise ValueError(f"{path}.{keyword} is invalid")
+            if keyword == "minimum" and value < constraint:
+                raise ValueError(f"{path} violates minimum")
+            if keyword == "maximum" and value > constraint:
+                raise ValueError(f"{path} violates maximum")
+            if keyword == "exclusiveMinimum" and value <= constraint:
+                raise ValueError(f"{path} violates exclusiveMinimum")
+            if keyword == "exclusiveMaximum" and value >= constraint:
+                raise ValueError(f"{path} violates exclusiveMaximum")
+            if keyword == "multipleOf":
+                try:
+                    divisor = Decimal(str(constraint))
+                    remainder = Decimal(str(value)) % divisor
+                except (InvalidOperation, ZeroDivisionError) as exc:
+                    raise ValueError(f"{path}.multipleOf is invalid") from exc
+                if divisor <= 0 or remainder != 0:
+                    raise ValueError(f"{path} violates multipleOf")
+        if schema.get("exclusiveMinimum") is True and value <= schema["minimum"]:
+            raise ValueError(f"{path} violates exclusiveMinimum")
+        if schema.get("exclusiveMaximum") is True and value >= schema["maximum"]:
+            raise ValueError(f"{path} violates exclusiveMaximum")
+
+    def _reject_unsafe(self, value: Any) -> None:
+        if isinstance(value, dict):
+            for key, child in value.items():
+                normalized = normalize_security_key(key)
+                if normalized in _FREE_KEYS or set(normalized.split("_")) & {
+                    "command",
+                    "script",
+                    "shell",
+                    "sql",
+                    "executor",
+                    "token",
+                    "secret",
+                    "password",
+                    "credential",
+                    "authorization",
+                    "cookie",
+                    "result",
+                    "results",
+                    "stdout",
+                    "stderr",
+                    "draft",
+                    "live",
+                }:
+                    raise ValueError(f"unsafe capability parameter key: {key}")
+                self._reject_unsafe(child)
+        elif isinstance(value, (list, tuple)):
+            for item in value:
+                self._reject_unsafe(item)
+
+    def _authoritative_timeout(self, option: CapabilityOption) -> int:
+        raw = getattr(option, "timeout_seconds", None)
+        if raw in (None, ""):
+            snapshot = getattr(option, "source_snapshot", {})
+            if isinstance(snapshot, Mapping):
+                raw = snapshot.get("timeout_seconds") or snapshot.get("timeout")
+        if raw in (None, ""):
+            raw = 60
+        try:
+            timeout = int(raw)
+        except (TypeError, ValueError):
+            timeout = 60
+        return max(self._min_timeout, min(timeout, self._max_timeout))
+
+    @staticmethod
+    def _expectation(value: Any) -> tuple[str, ...]:
+        if isinstance(value, str):
+            return (value.strip(),) if value.strip() else ()
+        if isinstance(value, (list, tuple)):
+            return tuple(str(item).strip() for item in value if str(item).strip())
+        return ()
+
+    @staticmethod
+    def _hypothesis_priority(value: Mapping[str, Any]) -> float:
+        return DiagnosisPlanner._number(value.get("confidence"), 0)
+
+    @staticmethod
+    def _number(value: Any, default: float) -> float:
+        if isinstance(value, bool):
+            return default
+        try:
+            return float(value)
+        except (TypeError, ValueError):
+            return default
+
+
+def validate_capability_params(params: Any, schema: Mapping[str, Any]) -> dict[str, Any]:
+    return DiagnosisPlanner()._validate_params(params, schema)

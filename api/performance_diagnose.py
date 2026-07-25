@@ -21,6 +21,8 @@ from flask import Blueprint, request, jsonify
 from flask_login import login_required, current_user
 
 from backend.core.rule_engine import RuleEngine, extract_metrics_from_diagnosis
+from models.db import db
+from services.agent_harness.report_writer import ReportConflictError, ReportNotFoundError, ReportWriter
 
 log = logging.getLogger(__name__)
 diag_bp = Blueprint('performance_diagnose', __name__)
@@ -61,7 +63,7 @@ def _get_alive_connection(connection_id: str):
                 alive = [(cid, e) for cid, e in connections.items() if e.get('conn')]
             else:
                 alive = [(cid, e) for cid, e in connections.items()
-                         if e.get('user_id') == current_user.id and e.get('conn')]
+                         if e.get('owner_user_id') == current_user.id and e.get('conn')]
             if alive:
                 return alive[-1][1]['conn']
         return None
@@ -78,7 +80,7 @@ def _get_alive_connection(connection_id: str):
             if not entry:
                 return None
         # admin 可以访问所有连接，非 admin 只能访问自己的
-        if not current_user.is_admin and entry.get('user_id') != current_user.id:
+        if not current_user.is_admin and entry.get('owner_user_id') != current_user.id:
             return None
         conn = entry.get('conn')
         if not conn:
@@ -95,7 +97,7 @@ def _list_diagnosable_instances() -> list:
     with connections_lock:
         for cid, entry in connections.items():
             # admin 可看所有，非 admin 仅自己的
-            if not current_user.is_admin and entry.get('user_id') != current_user.id:
+            if not current_user.is_admin and entry.get('owner_user_id') != current_user.id:
                 continue
             conn = entry.get('conn')
             if conn:
@@ -439,76 +441,35 @@ def diagnose_performance():
 @diag_bp.route('/api/ai/diagnose_performance/report', methods=['POST'])
 @login_required
 def generate_diagnose_report():
-    """
-    基于诊断结果 + LLM 生成自然语言诊断报告。
-    需要先有 AI 配置（ai_chat 中的 config）。
-
-    POST /api/ai/diagnose_performance/report
-    {
-        "diagnosis": { ... }   // _run_diagnosis 返回的结构化数据
-    }
-    """
-    d = request.json or {}
-    diagnosis = d.get('diagnosis', {})
-
-    if not diagnosis:
-        return jsonify({"error": "缺少 diagnosis 数据"}), 400
-
-    # 检查 AI 配置
-    from models.db import db
-    config = db.fetch_one('SELECT * FROM ai_config WHERE user_id = ?', (current_user.id,))
-    if not config:
-        return jsonify({
-            "error": "请先配置大模型（API Key + 模型名称）",
-            "need_config": True,
-            "hint": "点击「⚙️ 配置大模型」或在 AI 助手面板的 ⚙️ 按钮中配置"
-        }), 400
-
-    # 构建 LLM Prompt
-    prompt = _build_llm_report_prompt(diagnosis)
-
+    data = request.get_json(silent=True)
+    if data is None:
+        data = {}
+    if not isinstance(data, dict):
+        return jsonify({"error": "JSON object body is required"}), 400
+    if set(data) - {"session_id", "regenerate"}:
+        return jsonify({"error": "only session_id and regenerate are accepted"}), 400
+    session_id = data.get("session_id")
+    if not isinstance(session_id, str) or not session_id.strip():
+        return jsonify({"error": "session_id is required"}), 400
+    regenerate = data.get("regenerate", False)
+    if type(regenerate) is not bool:
+        return jsonify({"error": "regenerate must be boolean"}), 400
     try:
-        import urllib.request
-        base_url = config['base_url'].rstrip('/')
-        url = f"{base_url}/chat/completions"
-
-        payload = {
-            "model": config['model'],
-            "messages": [
-                {
-                    "role": "system",
-                    "content": "你是一个专业的 Java 性能诊断工程师，帮助用户分析 Arthas 诊断数据，生成结构化诊断报告。直接输出报告，不要额外解释。"
-                },
-                {
-                    "role": "user",
-                    "content": prompt
-                }
-            ],
-            "max_tokens": 4096,
-            "temperature": 0.3,
-        }
-
-        body = json.dumps(payload, ensure_ascii=False).encode('utf-8')
-        req = urllib.request.Request(url, data=body, method='POST')
-        req.add_header('Content-Type', 'application/json')
-        if config.get('api_key'):
-            req.add_header('Authorization', f"Bearer {config['api_key']}")
-
-        with urllib.request.urlopen(req, timeout=180) as resp:
-            result = json.loads(resp.read().decode('utf-8'))
-            content = result.get('choices', [{}])[0].get('message', {}).get('content', '')
-            return jsonify({
-                "report": content,
-                "diagnosis_summary": {
-                    "severity": diagnosis.get('severity', 'unknown'),
-                    "rules_triggered": [r['name'] for r in diagnosis.get('rules_triggered', [])],
-                    "recommendations": diagnosis.get('recommendations', [])
-                }
-            })
-
-    except Exception as e:
-        log.error("generate_diagnose_report failed: %s", e)
-        return jsonify({"error": f"LLM 报告生成失败: {str(e)}"}), 500
+        writer = ReportWriter(database=db)
+        report = writer.regenerate(session_id.strip(), current_user.id) if regenerate else writer.generate(session_id.strip(), current_user.id)
+        return jsonify({
+            "success": True,
+            "deprecated": True,
+            "forwarded_to": f"/api/agent/sessions/{session_id.strip()}/report",
+            "report": report,
+        }), 201
+    except ReportNotFoundError:
+        return jsonify({"error": "session or report not found"}), 404
+    except ReportConflictError as exc:
+        return jsonify({"error": str(exc)}), 409
+    except Exception:
+        log.exception("generate_diagnose_report forwarding failed")
+        return jsonify({"error": "report generation failed"}), 500
 
 
 def _build_llm_report_prompt(diagnosis: dict) -> str:

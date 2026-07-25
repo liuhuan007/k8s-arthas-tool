@@ -274,53 +274,6 @@ def load_user(user_id: int):
 # 注册 API 蓝图
 register_blueprints(app)
 
-# ✅ 关键修复: 首先初始化主数据库表 (users, clusters, connections 等)
-try:
-    db.initialize()
-    print("[OK] 数据库初始化成功")
-except Exception as e:
-    print(f"[ERROR] 数据库初始化失败: {e}")
-    raise
-
-# 初始化 MCP 数据库表
-from api.mcp_proxy import init_mcp_tables
-init_mcp_tables()
-
-# 初始化 AI 数据库表
-from api.ai_chat import init_ai_tables
-init_ai_tables()
-
-# 初始化 Agent Framework
-try:
-    from backend.agent.llm_client import LLMClient
-    from backend.agent.router import AgentRouter, AgentRegistry
-    from backend.agent.agents import create_arthas_agent, create_k8s_agent, create_ops_agent
-    from api.agent_framework import init_agent_framework
-
-    _llm_client = LLMClient(
-        provider=os.environ.get("LLM_PROVIDER", "openai"),
-        model=os.environ.get("LLM_MODEL", "gpt-4o-mini"),
-        api_key=os.environ.get("LLM_API_KEY", ""),
-    )
-    _agent_registry = AgentRegistry()
-    _agent_registry.register(create_arthas_agent(_llm_client))
-    _agent_registry.register(create_k8s_agent(_llm_client))
-    _agent_registry.register(create_ops_agent(_llm_client))
-    _agent_router = AgentRouter(_agent_registry, _llm_client)
-    init_agent_framework(_agent_registry, _agent_router)
-    print("[OK] Agent Framework 初始化成功")
-except Exception as e:
-    print(f"[WARN] Agent Framework 初始化失败: {e}")
-
-# 初始化任务中心数据库表
-from api.task_center import init_task_tables, start_task_scheduler
-init_task_tables()
-start_task_scheduler()
-
-# 初始化 Scheduler 模块
-from api.scheduler_routes import init_scheduler
-init_scheduler()
-
 # 启动 task_logs 定时清理服务
 def _start_cleanup_scheduler():
     """启动 task_logs 清理定时任务"""
@@ -374,22 +327,16 @@ def _start_cleanup_scheduler():
     except Exception as e:
         log.error("启动清理调度器失败: %s", e, exc_info=True)
 
-_start_cleanup_scheduler()
-
 # ── 启动异常检测引擎 ─────────────────────────────────────────────────────────
 def _start_anomaly_detector():
     """初始化异常检测表并启动后台检测线程"""
     try:
         from services.anomaly_detector import get_anomaly_detector
         detector = get_anomaly_detector(db=db)
-        detector.init_tables()
         detector.start(interval_seconds=60)
         log.info("异常检测引擎已启动")
     except Exception as e:
         log.error("启动异常检测引擎失败: %s", e, exc_info=True)
-
-_start_anomaly_detector()
-
 
 # ── Phase 5: 启动健康检查服务和连接恢复 ──────────────────────────────────────
 def _start_phase5_services():
@@ -425,7 +372,6 @@ def _start_phase5_services():
 # ═══════════════════════════════════════════════════════════════════════════════
 
 OUTPUT_DIR = Path(Config.OUTPUT_DIR)
-OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 
 
 def _load_clusters() -> List[Dict]:
@@ -717,22 +663,24 @@ from backend.app_context import (
     get_conn as _get_conn,
     save_arthas_command as _save_arthas_command,
 )
-_state_manager = _get_state_manager()
-
-_start_phase5_services()
-
-# ✅ 初始化连接池
-from backend.core.connection_pool import ConnectionPool
-_connection_pool = ConnectionPool(state_manager=_state_manager, max_connections=20)
-_set_connection_pool(_connection_pool)
-_connection_pool.start_heartbeat(interval=5)
-print("[OK] 连接池初始化成功")
+_state_manager = None
+_connection_pool = None
 
 # 注册连接池 API
 from api.pool_apis import pool_bp, init_pool_api
 app.register_blueprint(pool_bp, url_prefix='/api/pool')
-init_pool_api(_connection_pool, db, _make_runner, _state_manager)
-print("[OK] 连接池 API 注册成功")
+
+
+def _initialize_connection_runtime():
+    global _state_manager, _connection_pool
+
+    _state_manager = _get_state_manager()
+    _start_phase5_services()
+    _connection_pool = ConnectionPool(state_manager=_state_manager, max_connections=20)
+    _set_connection_pool(_connection_pool)
+    _connection_pool.start_heartbeat(interval=5)
+    init_pool_api(_connection_pool, db, _make_runner, _state_manager)
+    log.info("连接池运行时服务已启动")
 
 
 # ── Phase 5: 启动恢复（实际 Arthas 连接重建）─────────────────────────────────
@@ -747,7 +695,7 @@ def _recover_connections_on_startup():
     try:
         rows = db.fetch_all(
             'SELECT id, cluster_name, namespace, pod_name, container_name, '
-            'user_id, status, level, local_port, java_pid FROM connections '
+            'owner_user_id, status, level, local_port, java_pid FROM connections '
             'WHERE status IN (?, ?)',
             ('ready', 'connected')
         )
@@ -820,7 +768,7 @@ def _recover_connections_on_startup():
                 _register_connection(
                     conn_id,
                     conn,
-                    user_id=row.get('user_id'),
+                    owner_user_id=row.get('owner_user_id'),
                     level=row.get('level') or 'arthas',
                 )
                 recovered.append(conn_id)
@@ -858,7 +806,7 @@ def _check_conn_owner(conn_id: str) -> bool:
     if current_user.is_admin:
         return True
     entry = _get_connection_entry(conn_id)
-    return entry and entry.get('user_id') == current_user.id
+    return entry and entry.get('owner_user_id') == current_user.id
 
 
 def _get_conn(conn_id: str):
@@ -868,7 +816,7 @@ def _get_conn(conn_id: str):
         return None
     
     # 权限检查: 非 admin 只能访问自己的连接
-    if not current_user.is_admin and entry.get('user_id') != current_user.id:
+    if not current_user.is_admin and entry.get('owner_user_id') != current_user.id:
         return None
     
     return entry.get('conn')
@@ -920,7 +868,7 @@ def arthas_connect():
         _register_connection(
             conn_id,
             conn,
-            user_id=current_user.id,
+            owner_user_id=current_user.id,
             level="arthas",
             mcp_available=mcp_available,
         )
@@ -937,7 +885,7 @@ def arthas_connect():
                 'last_ping_at': now_ts,
                 'last_active_at': now_ts,
                 'ttl_hours': ttl_hours,
-                'user_id': current_user.id,
+                'owner_user_id': current_user.id,
                 'updated_at': now_ts,
             }, 'id = ?', (conn_id,))
         else:
@@ -955,7 +903,7 @@ def arthas_connect():
                 'last_ping_at': now_ts,
                 'last_active_at': now_ts,
                 'ttl_hours': ttl_hours,
-                'user_id': current_user.id,
+                'owner_user_id': current_user.id,
                 'updated_at': now_ts,
             })
         
@@ -1109,7 +1057,7 @@ def _ensure_connection(conn_id: str, d: dict):
                 'status': 'ready',
                 'last_ping_at': now_ts,
                 'last_active_at': now_ts,
-                'user_id': current_user.id,
+                'owner_user_id': current_user.id,
                 'updated_at': now_ts,
             }, 'id = ?', (conn_id,))
         else:
@@ -1126,11 +1074,11 @@ def _ensure_connection(conn_id: str, d: dict):
                 'status': 'ready',
                 'last_ping_at': now_ts,
                 'last_active_at': now_ts,
-                'user_id': current_user.id,
+                'owner_user_id': current_user.id,
                 'updated_at': now_ts,
             })
         
-        _register_connection(conn_id, conn, user_id=current_user.id, level="arthas")
+        _register_connection(conn_id, conn, owner_user_id=current_user.id, level="arthas")
     log.info("Auto-reconnected: %s", conn_id)
     return conn, None
 
@@ -1221,8 +1169,8 @@ def cleanup_stale_connections():
         if not conn_id:
             continue
 
-        row = db.fetch_one('SELECT user_id FROM connections WHERE id = ?', (conn_id,))
-        if row and not current_user.is_admin and row.get('user_id') != current_user.id:
+        row = db.fetch_one('SELECT owner_user_id FROM connections WHERE id = ?', (conn_id,))
+        if row and not current_user.is_admin and row.get('owner_user_id') != current_user.id:
             denied.append(conn_id)
             continue
         if conn_id in _connections and not _check_conn_owner(conn_id):
@@ -1319,7 +1267,7 @@ def get_connections_health():
         entry = _connections.get(conn_id)
         if entry:
             # 权限检查
-            if not current_user.is_admin and entry.get('user_id') != current_user.id:
+            if not current_user.is_admin and entry.get('owner_user_id') != current_user.id:
                 continue
         result[conn_id] = health
 
@@ -1343,7 +1291,7 @@ def cleanup_ttl_connections():
 
     # 查找过期连接
     rows = db.fetch_all(
-        'SELECT id, last_active_at, ttl_hours, user_id FROM connections '
+        'SELECT id, last_active_at, ttl_hours, owner_user_id FROM connections '
         'WHERE status NOT IN (?, ?) AND last_active_at IS NOT NULL',
         ('disconnected', 'failed')
     )
@@ -1357,7 +1305,7 @@ def cleanup_ttl_connections():
             continue
 
         # 权限检查
-        if not current_user.is_admin and row.get('user_id') != current_user.id:
+        if not current_user.is_admin and row.get('owner_user_id') != current_user.id:
             continue
 
         # 使用自定义 TTL 或手动传入的阈值
@@ -2558,6 +2506,36 @@ def download_local_file(filename: str):
 # 主入口
 # ═══════════════════════════════════════════════════════════════════════════════
 
+_runtime_services_initialized = False
+
+
+def initialize_runtime_services():
+    """Initialize database-backed services and background workers explicitly."""
+    global _runtime_services_initialized
+    if _runtime_services_initialized:
+        return
+
+    db.initialize()
+
+    from services.model_gateway import initialize_model_gateway
+    from api.mcp_proxy import init_mcp_tables
+    from api.ai_chat import init_ai_tables
+    from api.task_center import start_task_scheduler
+
+    initialize_model_gateway(database=db)
+    init_mcp_tables()
+    init_ai_tables()
+    OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+    _sync_clusters_to_db()
+    start_task_scheduler()
+    _start_cleanup_scheduler()
+    _start_anomaly_detector()
+    _initialize_connection_runtime()
+    _recover_connections_on_startup()
+
+    _runtime_services_initialized = True
+
+
 if __name__ == "__main__":
     import argparse
     import atexit
@@ -2569,12 +2547,7 @@ if __name__ == "__main__":
     parser.add_argument("--reload", action="store_true", help="enable Werkzeug auto reloader")
     args = parser.parse_args()
     
-    # 初始化数据库
-    db.initialize()
-    # 从 clusters.json 同步到数据库（仅补充缺失的记录）
-    _sync_clusters_to_db()
-    # Phase 5: 从数据库恢复上次活跃的连接
-    _recover_connections_on_startup()
+    initialize_runtime_services()
     # 注册退出清理钩子，释放所有 kubectl port-forward 进程
     def _cleanup_port_forwards():
         try:

@@ -1,0 +1,21 @@
+{
+  "role_key": "application-performance-role",
+  "name": "Application Performance Diagnosis Role",
+  "description": "Analyzes latency, throughput, timeouts, and slow application paths.",
+  "domain": "application",
+  "symptom_types": ["application_slow", "latency_high", "timeout", "throughput_drop"],
+  "supported_scope_types": ["service", "workload", "pod", "incident"],
+  "prompt_files": ["diagnosis/roles/application-performance.md"],
+  "skill_refs": ["application-latency-analysis"],
+  "mcp_tool_refs": [],
+  "tool_refs": ["application.latency_snapshot", "jvm.method_trace_reference", "profiler.cpu_profile"],
+  "routing_priority": 95,
+  "collaboration_policy": {"mode": "advisory", "parallel_execution": false},
+  "risk_policy": {"default_level": "medium", "direct_execution": "forbidden", "requires_safety_gate": true},
+  "input_schema": {"type": "object", "properties": {"problem": {"type": "string"}, "scope": {"type": "object"}, "context": {"type": "object"}}},
+  "output_schema": {"type": "object", "properties": {"hypotheses": {"type": "array"}, "observations": {"type": "array"}, "inferences": {"type": "array"}, "capability_requests": {"type": "array"}, "unresolved_items": {"type": "array"}, "confidence": {"type": "number"}}, "required": ["hypotheses", "observations", "inferences", "capability_requests", "unresolved_items", "confidence"], "additionalProperties": false},
+  "version": "1.0.0",
+  "status": "published",
+  "scenes": ["application_performance", "latency_analysis"],
+  "tags": ["application", "latency", "slow", "timeout", "throughput"]
+}

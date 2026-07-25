@@ -1,7 +1,7 @@
 # 合并状态说明
 
 > **状态**: Constrained / 范围收敛  
-> **当前权威**: `docs/specs/15-jvm-diagnosis-agent-platform.md`、`docs/specs/16-diagnosis-ontology-model.md`、`docs/specs/12-skill-registry-workflow-engine-gateway.md`  
+> **当前权威**: `docs/specs/15-intelligent-diagnosis-agent-platform.md`、`docs/specs/16-diagnosis-ontology-model.md`、`docs/specs/12-skill-registry-workflow-engine-gateway.md`
 > **处理规则**: 本文保留 AgentInterface、AgentFactory、FallbackAgent、SessionManager、Agent Tool Gateway 等工程抽象；但产品形态不再是泛化 AI 助手或多 SDK 展示页，而是“按 Java 服务组织的 JVM 诊断 Agent / 服务诊断工作台”。`connection_id` 只能作为运行时连接提示或兼容字段，长期上下文以 `cluster + namespace + service_name` 为准。
 
 ---

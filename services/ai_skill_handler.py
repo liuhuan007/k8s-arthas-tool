@@ -3,7 +3,7 @@
 
 This module provides the handler function invoked by the task_center when
 an AI skill is executed. It translates skill parameters into LLM API calls,
-reusing the user's existing AI configuration (ai_config table).
+using the shared encrypted model-config compatibility boundary.
 
 The handler function signature matches the profiler_skill_handler pattern:
     func(params: dict, connection_id: str) -> Any
@@ -13,7 +13,7 @@ Supported handler_keys:
     - ai.chat:      General AI conversation
     - ai.analyze_performance:  AI analysis of performance profiling data
 
-Each handler reads the user's AI config from ai_config, constructs an
+Each handler reads the user's enabled default model config, constructs an
 appropriate system prompt, calls the LLM via OpenAI-compatible API, and
 returns a structured result dict.
 
@@ -28,6 +28,9 @@ import logging
 import urllib.request
 from datetime import datetime
 from typing import Any, Dict
+
+from models.db import db
+from services.model_config_compat import load_default_model_config
 
 log = logging.getLogger(__name__)
 
@@ -195,15 +198,10 @@ def _analyze_performance(config: Dict[str, Any], params: Dict[str, Any],
 # ═══════════════════════════════════════════════════════════════════════════════
 
 def _load_ai_config(user_id: int) -> Dict[str, Any]:
-    """Load user's AI config from database."""
+    """Load the user's decrypted enabled default model config."""
     if not user_id:
         return None
-    try:
-        from models.db import db
-        return db.fetch_one('SELECT * FROM ai_config WHERE user_id = ?', (user_id,))
-    except Exception as e:
-        log.error("Failed to load AI config for user %s: %s", user_id, e)
-        return None
+    return load_default_model_config(user_id, database=db)
 
 
 def _call_llm_and_wrap(config: Dict[str, Any], messages: list,
@@ -237,7 +235,7 @@ def _call_llm(config: Dict[str, Any], messages: list) -> str:
     suitable for background thread execution.
 
     Args:
-        config: AI config dict from ai_config table
+        config: Runtime model config from the shared compatibility boundary
         messages: Chat messages list
 
     Returns:

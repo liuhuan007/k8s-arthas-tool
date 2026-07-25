@@ -6,9 +6,11 @@ flask-cors>=4.0.0   # 跨域支持（浏览器直接打开 index.html 时必须�
 flask-sock>=0.7.0   # WebSocket 实时推送支持
 flask-login>=0.6.3    # 用户认证和会话管理
 bcrypt>=4.0.0        # 密码哈希
+cryptography>=42.0.0  # Fernet authenticated encryption for model API keys
 
 # --- AI / Agent ---
 mcp>=1.0.0              # MCP Server SDK (Claude Desktop / Cursor / Cherry Studio)
+PyYAML>=6                # Expert Framework configuration loading
 
 # --- Optional: load testing ---
 # locust>=2.0          # 压力测试 (pip install locust)

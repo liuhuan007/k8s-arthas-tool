@@ -1,7 +1,54 @@
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Mapping
 
 
 class DeterministicDiagnosisReporter:
+    def build_evidence_sections(self, correlation: Mapping[str, Any], scope: Mapping[str, Any] | None = None) -> Dict[str, Any]:
+        facts = correlation.get("facts") if isinstance(correlation, Mapping) else []
+        inferences = correlation.get("inferences") if isinstance(correlation, Mapping) else []
+        unresolved = correlation.get("unresolved_items") if isinstance(correlation, Mapping) else []
+        facts = facts if isinstance(facts, list) else []
+        inferences = inferences if isinstance(inferences, list) else []
+        unresolved = unresolved if isinstance(unresolved, list) else []
+        scope_key = str((scope or {}).get("scope_key") or "")
+        inference_texts = [
+            str(item.get("text") or "")[:600]
+            for item in inferences
+            if isinstance(item, Mapping) and str(item.get("text") or "").strip()
+        ]
+        confidence_values = [
+            int(item.get("confidence") or 0)
+            for item in inferences
+            if isinstance(item, Mapping) and type(item.get("confidence", 0)) is int
+        ]
+        confidence = max(confidence_values, default=0)
+        if inference_texts:
+            root_cause = inference_texts[0]
+            summary = f"Authoritative evidence was correlated for {scope_key or 'the diagnosis scope'}."
+        elif facts:
+            root_cause = "Authoritative facts are available, but no supported root cause is established."
+            summary = "Authoritative evidence was collected without a confirmed root cause."
+        else:
+            root_cause = "No authoritative evidence is available to support a root cause."
+            summary = "The report remains evidence-limited."
+        recommendations = (
+            ["Collect the missing authoritative evidence before confirming a root cause."]
+            if unresolved
+            else ["Review the correlated evidence window and confirm the supported hypothesis."]
+        )
+        next_actions = (
+            ["Resolve each unresolved evidence item before taking a high-impact action."]
+            if unresolved
+            else ["Compare the next evidence snapshot with this report before changing service configuration."]
+        )
+        return {
+            "summary": summary[:1200],
+            "root_cause": root_cause[:1200],
+            "confidence": max(0, min(100, confidence)),
+            "inferences": inference_texts[:20],
+            "recommendations": recommendations,
+            "next_actions": next_actions,
+        }
+
     def build_content(self, analysis: Dict[str, Any], reason: str = "") -> str:
         problem = analysis.get("problem") or {}
         service_key = problem.get("service_key") or {}
