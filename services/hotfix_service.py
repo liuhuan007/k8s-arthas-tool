@@ -617,7 +617,7 @@ class HotfixService:
             context_name = None
             try:
                 import json
-                clusters_file = Path(__file__).parent.parent / 'data' / 'conf' / 'clusters.json'
+                clusters_file = Path(__file__).parent.parent / 'data' / 'config' / 'clusters.json'
                 if clusters_file.exists():
                     with open(clusters_file, 'r', encoding='utf-8') as f:
                         clusters_data = json.load(f)
@@ -862,7 +862,7 @@ class HotfixService:
             context_name = None
             try:
                 import json
-                clusters_file = PathLib(__file__).parent.parent / 'data' / 'conf' / 'clusters.json'
+                clusters_file = PathLib(__file__).parent.parent / 'data' / 'config' / 'clusters.json'
                 if clusters_file.exists():
                     with open(clusters_file, 'r', encoding='utf-8') as f:
                         clusters_data = json.load(f)

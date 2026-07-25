@@ -157,6 +157,12 @@ html:not([data-ops-theme="devops"]),html:not([data-ops-theme="devops"]) body{bac
 }
 .remember-row span{font-size:11px;color:var(--tx2)}
 
+/* ── Auth tabs ── */
+.auth-tabs{display:flex;border-bottom:1px solid var(--ln);margin:-22px -24px 22px -24px;background:var(--bg2)}
+.auth-tab{flex:1;padding:12px 8px;text-align:center;font-size:12px;font-weight:600;color:var(--tx3);cursor:pointer;border-bottom:2px solid transparent;transition:all .15s;user-select:none}
+.auth-tab:hover{color:var(--a);background:rgba(22,119,255,.05)}
+.auth-tab.active{color:var(--a);border-bottom-color:var(--a);background:var(--bg1)}
+
 .err-msg{
   background:rgba(248,113,113,.08);
   border:1px solid rgba(248,113,113,.25);
@@ -268,6 +274,11 @@ html:not([data-ops-theme="devops"]),html:not([data-ops-theme="devops"]) body{bac
     </div>
 
     <div class="card-body">
+      <div class="auth-tabs" id="authTabs">
+        <div class="auth-tab active" data-type="local" onclick="switchAuthType('local')">标准登录</div>
+        <div class="auth-tab" data-type="ldap" id="ldapTab" onclick="switchAuthType('ldap')">LDAP 登录</div>
+      </div>
+
       <div class="err-msg" id="errMsg">
         <svg viewBox="0 0 24 24" style="width:13px;height:13px;fill:var(--a5);flex-shrink:0"><path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm1 15h-2v-2h2v2zm0-4h-2V7h2v6z"/></svg>
         用户名或密码错误，请重试
@@ -298,7 +309,7 @@ html:not([data-ops-theme="devops"]),html:not([data-ops-theme="devops"]) body{bac
           </div>
         </div>
 
-        <label class="remember-row">
+        <label class="remember-row" id="rememberRow">
           <input type="checkbox" id="rememberMe">
           <span>记住我</span>
         </label>
@@ -306,19 +317,19 @@ html:not([data-ops-theme="devops"]),html:not([data-ops-theme="devops"]) body{bac
         <button class="btn-login" type="submit" id="loginBtn">
           <svg viewBox="0 0 24 24"><path d="M10 17v-3H3v-4h7V7l5 5-5 5zM20 3H4c-1.1 0-2 .9-2 2v4h2V5h16v14H4v-4H2v4c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2z"/></svg>
           <div class="spinner" id="spinner"></div>
-          登 录
+          <span id="loginBtnText">登 录</span>
         </button>
       </form>
     </div>
 
     <div class="card-foot">
       <svg viewBox="0 0 24 24" style="width:12px;height:12px;fill:var(--tx3)"><path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm1 15h-2v-2h2v2zm0-4h-2V7h2v6z"/></svg>
-      内部诊断工具 · 请联系管理员获取账号
+      <span id="loginFootText">内部诊断工具 · 请联系管理员获取账号</span>
     </div>
   </div>
 
   <!-- 底部提示 -->
-  <div class="hint">
+  <div class="hint" id="loginHint">
     输入账号密码登录系统
   </div>
 
@@ -347,14 +358,14 @@ window.addEventListener('DOMContentLoaded', async () => {
   // 恢复记住我
   try {
     const d = JSON.parse(localStorage.getItem(REMEMBER_KEY) || 'null');
-    if (d) {
+    if (d && currentAuthType === 'local') {
       document.getElementById('username').value = d.u || '';
       document.getElementById('password').value = d.p || '';
       document.getElementById('rememberMe').checked = true;
     }
   } catch {}
 
-  // 自动聚焦
+  await loadAuthConfig();
   setTimeout(() => {
     const u = document.getElementById('username');
     (u.value ? document.getElementById('password') : u).focus();
@@ -364,6 +375,41 @@ window.addEventListener('DOMContentLoaded', async () => {
 // 登录成功后直接跳转
 function redirectToIndex() {
   window.location.href = '/index.html';
+}
+
+let currentAuthType = 'local';
+let ldapEnabled = false;
+
+function switchAuthType(type) {
+  currentAuthType = type;
+  document.querySelectorAll('.auth-tab').forEach(t => t.classList.toggle('active', t.dataset.type === type));
+  document.getElementById('rememberRow').style.display = type === 'ldap' ? 'none' : 'flex';
+  document.getElementById('loginBtnText').textContent = type === 'ldap' ? 'LDAP 登 录' : '登 录';
+  document.getElementById('loginFootText').textContent = type === 'ldap'
+    ? 'LDAP 账号登录后需管理员分配集群/命名空间权限'
+    : '内部诊断工具 · 请联系管理员获取账号';
+  document.getElementById('loginHint').textContent = type === 'ldap'
+    ? '使用企业 LDAP 账号登录'
+    : '输入账号密码登录系统';
+  clearErr();
+  setTimeout(() => document.getElementById('username').focus(), 50);
+}
+
+async function loadAuthConfig() {
+  try {
+    const resp = await fetch('/api/auth/config', { credentials: 'include' });
+    if (resp.ok) {
+      const cfg = await resp.json();
+      ldapEnabled = !!(cfg && cfg.ldap_enabled);
+      const ldapTab = document.getElementById('ldapTab');
+      ldapTab.style.display = ldapEnabled ? 'block' : 'none';
+      if (ldapEnabled && window.location.hash === '#ldap') {
+        switchAuthType('ldap');
+      }
+    }
+  } catch (e) {
+    console.log('Auth config load skipped:', e.message);
+  }
 }
 
 async function doLogin(e) {
@@ -381,13 +427,13 @@ async function doLogin(e) {
   try {
     console.log('Logging in...', u);
     console.log('API URL:', typeof API !== 'undefined' ? API : 'not loaded yet');
-    const resp = await safePost('/auth/login', { username: u, password: p });
+    const resp = await safePost('/auth/login', { username: u, password: p, auth_type: currentAuthType });
     console.log('Login response:', resp);
     
     // 登录成功 - 兼容处理
     if (resp.ok === true || (resp.ok !== false && !resp.error)) {
       console.log('Login OK, setting token...');
-      if (rm) {
+      if (rm && currentAuthType === 'local') {
         localStorage.setItem(REMEMBER_KEY, JSON.stringify({ u, p }));
       } else {
         localStorage.removeItem(REMEMBER_KEY);

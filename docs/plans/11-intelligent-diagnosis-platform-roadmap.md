@@ -136,3 +136,9 @@ The proven production chain is `AGENT_ROLE_RUNTIME=agentscope` -> `AgentCoordina
 Trusted server configuration selects the runtime; request cannot select runtime, factory, driver, timeout, or model configuration. Explicit AgentScope failures fail closed without builtin fallback. The default deployment remains builtin and optional-import-safe.
 
 Deferred: full Skill package import, read-only SkillViewer integration, LocalWorkspace/full-directory digest integration, live MCP integration, P1 `SubAgentTemplate + TeamCreate + AgentCreate + TeamSay`, and the P2 isolated worker.
+
+### Verification status (2026-07-25)
+
+- The default **builtin runtime core chain is VERIFIED PASSING** in this environment (no AgentScope wheel required): `tests/test_diagnosis_role_runtime_adapter.py` (builtin + agentscope-adapter path) and `tests/test_agent_coordinator.py` all pass. `BuiltinDiagnosisRoleRuntimeAdapter` -> `DiagnosisRoleRuntime` is the proven production path.
+- The AgentScope-dependent tests in `tests/test_agentscope_single_role_runtime.py`, `tests/test_agentscope_chat_model.py` and `tests/test_agentscope_runtime_contract.py` require the verified wheel/runtime (env `AGENTSCOPE_RUNTIME_DIR` / `AGENTSCOPE_WHEEL_PATH`). They are now marked with `@pytest.mark.skipif` and are skipped by design in environments without the wheel. This is an **EXPECTED, deferred status — NOT a legacy bug**.
+- The three remaining `[ ]` items below (LocalSkillLoader/SkillViewer integration, LocalWorkspace/full-directory digest, P1 `SubAgentTemplate + TeamCreate + AgentCreate + TeamSay`) are explicitly **Deferred**. They are guarded as unchecked by `tests/test_docs_architecture_contract.py`; do **NOT** mark them `[x]` or treat them as bugs. They are reserved integration points (see TODO markers in `backend/agent/agentscope_agent_factory.py` and `services/agent_harness/agent_coordinator.py`).

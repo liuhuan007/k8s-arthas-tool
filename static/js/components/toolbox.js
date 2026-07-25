@@ -851,9 +851,54 @@
       _allTools.binary = data.packages || [];
       renderBinaryToolCards(_allTools.binary);
       document.getElementById('countBinary').textContent = _allTools.binary.length;
+      _loadDistributionStatus();
     } catch (e) {
       console.error('加载二进制工具失败:', e);
     }
+  }
+
+  let _distStatusByPackage = {};
+
+  async function _loadDistributionStatus() {
+    try {
+      const data = await safeGet('/tasks/tool-packages/distributions?limit=200');
+      const map = {};
+      (data.distributions || []).forEach(d => {
+        const pid = d.package_id;
+        if (pid == null) return;
+        const prev = map[pid];
+        if (!prev || (prev.created_at || '') <= (d.created_at || '')) {
+          map[pid] = d;
+        }
+      });
+      _distStatusByPackage = map;
+      _applyDistBadges();
+    } catch (e) {
+      console.warn('加载分发状态失败:', e);
+    }
+  }
+
+  function _applyDistBadges() {
+    Object.keys(_distStatusByPackage).forEach(pid => {
+      const el = document.getElementById('distBadge-' + pid);
+      if (!el) return;
+      const d = _distStatusByPackage[pid];
+      if (!d) {
+        el.className = 'badge badge-low';
+        el.textContent = '未分发';
+        return;
+      }
+      if (d.status === 'success') {
+        el.className = 'badge badge-success';
+        el.textContent = '已分发';
+      } else if (d.status === 'failed') {
+        el.className = 'badge badge-error';
+        el.textContent = '分发失败';
+      } else {
+        el.className = 'badge badge-low';
+        el.textContent = '分发: ' + (d.status || '未知');
+      }
+    });
   }
 
   window.toolboxSyncReferenceCatalog = async function() {
@@ -978,6 +1023,7 @@
             ${p.is_builtin ? '<span class="badge badge-low">\u5185\u7f6e</span>' : ''}
             <span class="badge ${statusClass}">${statusText}</span>
             <span class="toolbox-readiness-pill is-${readinessClass}">${readinessText}</span>
+            <span id="distBadge-${p.id}" class="badge badge-low">分发: 加载中</span>
           </div>
           <div class="toolbox-card-meta">
             <span><b>\u7c7b\u578b</b>${esc(p.tool_type || '-')}</span>
@@ -1886,6 +1932,26 @@
     const nsCluster = document.querySelector('#batchTargetNamespace select');
     if (nsCluster) {
       nsCluster.innerHTML = '<option value="">选择集群</option>' + clusterOptions;
+      nsCluster.onchange = async () => {
+        const nsContainer = document.getElementById('batchNsList');
+        if (!nsContainer) return;
+        if (!nsCluster.value) {
+          nsContainer.innerHTML = '<div style="text-align:center;color:var(--tx2);font-size:12px;padding:20px">请先选择集群</div>';
+          return;
+        }
+        nsContainer.innerHTML = '<div style="text-align:center;color:var(--tx2);font-size:12px;padding:20px">加载中...</div>';
+        const nss = await _loadBatchNamespaces(nsCluster.value);
+        if (!nss.length) {
+          nsContainer.innerHTML = '<div style="text-align:center;color:var(--tx2);font-size:12px;padding:20px">暂无 Namespace</div>';
+          return;
+        }
+        nsContainer.innerHTML = nss.map(n => `
+          <label style="display:flex;align-items:center;gap:10px;padding:8px 10px;background:rgba(0,0,0,.2);border:1px solid rgba(40,61,90,.4);border-radius:6px;cursor:pointer">
+            <input type="checkbox" value="${esc(n)}" style="width:14px;height:14px">
+            <span style="flex:1;font-size:12px;font-weight:600">${esc(n)}</span>
+          </label>
+        `).join('');
+      };
     }
 
     // Label target cluster select
@@ -1907,7 +1973,7 @@
     }
 
     container.innerHTML = pods.map(p => `
-      <label style="display:flex;align-items:center;gap:10px;padding:8px 10px;background:rgba(0,0,0,.2);border:1px solid rgba(40,61,90,.4);border-radius:6px;cursor:pointer">
+      <label style="display:flex;align-items:center;gap:10px;padding:8px 10px;background:rgba(0,0,0,.2);border:1px solid rgba(40,61,90,.4);border-radius:6px;cursor:pointer" data-cluster="${esc(cluster)}" data-namespace="${esc(namespace)}">
         <input type="checkbox" value="${esc(p.name)}" style="width:14px;height:14px">
         <div style="flex:1;font-size:12px">
           <span style="font-weight:600">${esc(p.name)}</span>
@@ -1925,10 +1991,121 @@
     }
   };
 
-  window.executeBatchDistribute = function() {
-    toast('批量分发功能开发中', 'info');
-    closeModal('batchDistModal');
+  function _batchTargetVisible(id) {
+    const el = document.getElementById(id);
+    return el && el.style.display !== 'none';
+  }
+
+  function _batchCollectPods(containerId) {
+    const container = document.getElementById(containerId);
+    if (!container) return [];
+    return Array.from(container.querySelectorAll('input[type=checkbox]:checked')).map(c => {
+      const label = c.closest('label');
+      const cluster = label?.getAttribute('data-cluster') || '';
+      const namespace = label?.getAttribute('data-namespace') || 'default';
+      return {
+        cluster_name: cluster,
+        namespace: namespace,
+        pod_name: c.value,
+      };
+    });
+  }
+
+  window.executeBatchDistribute = async function() {
+    const toolIds = Array.from(
+      document.querySelectorAll('#batchToolListBinary input:checked, #batchToolListScript input:checked')
+    ).map(c => parseInt(c.value, 10)).filter(Boolean);
+    if (!toolIds.length) {
+      toast('请先选择至少一个工具', 'warn');
+      return;
+    }
+
+    let requests = [];
+    if (_batchTargetVisible('batchTargetNamespace')) {
+      const cluster = document.querySelector('#batchTargetNamespace select')?.value;
+      const namespaces = Array.from(
+        document.querySelectorAll('#batchNsList input[type=checkbox]:checked')
+      ).map(c => c.value);
+      if (!cluster) { toast('请选择集群', 'warn'); return; }
+      if (!namespaces.length) { toast('请选择至少一个 Namespace', 'warn'); return; }
+      // 后端按单个 Namespace 展开，逐一对每个 Namespace 发起请求并聚合结果。
+      requests = namespaces.map(ns => ({
+        tool_ids: toolIds, target_type: 'namespace', cluster_name: cluster, namespace: ns,
+      }));
+    } else if (_batchTargetVisible('batchTargetLabel')) {
+      const cluster = document.querySelector('#batchTargetLabel select')?.value;
+      const selector = document.querySelector('#batchTargetLabel input.inp')?.value?.trim();
+      if (!cluster) { toast('请选择集群', 'warn'); return; }
+      if (!selector) { toast('请填写标签选择器（如 app=frontend）', 'warn'); return; }
+      requests = [{ tool_ids: toolIds, target_type: 'selector', cluster_name: cluster, label_selector: selector }];
+    } else {
+      // 按 Pod / Node：收集勾选的 Pod
+      const pods = _batchCollectPods('batchPodList').concat(_batchCollectPods('batchNodeList'));
+      if (!pods.length) { toast('请选择至少一个 Pod', 'warn'); return; }
+      requests = [{ tool_ids: toolIds, target_type: 'pods', targets: pods }];
+    }
+
+    const btn = document.querySelector('#batchDistModal .modal-footer .btn-p');
+    if (btn) { btn.disabled = true; btn.textContent = '分发中...'; }
+
+    let allResults = [];
+    let totalSuccess = 0, totalFailed = 0, totalSkipped = 0;
+    for (const req of requests) {
+      try {
+        const data = await safePost('/tasks/batch-distribute', req);
+        const results = data.results || [];
+        allResults = allResults.concat(results);
+        totalSuccess += (data.summary?.success) || 0;
+        totalFailed += (data.summary?.failed) || 0;
+        totalSkipped += (data.summary?.skipped) || 0;
+      } catch (e) {
+        totalFailed += 1;
+        allResults.push({ error: '请求失败: ' + (e?.message || e) });
+      }
+    }
+
+    if (btn) { btn.disabled = false; btn.textContent = '确认分发'; }
+    _renderBatchResult(allResults, { success: totalSuccess, failed: totalFailed, skipped: totalSkipped });
   };
+
+  function _renderBatchResult(results, summary) {
+    const modal = document.getElementById('batchDistModal');
+    if (!modal) return;
+    const body = modal.querySelector('.modal-body');
+    if (!body) return;
+    const rows = results.map(r => {
+      const target = r.target || {};
+      const status = r.status || (r.error ? 'failed' : 'unknown');
+      const statusBadge = _distStatusBadge(status);
+      const detail = r.error
+        ? esc(r.error)
+        : `${esc(target.cluster_name || '')}/${esc(target.namespace || '')}/${esc(target.pod || '')} · ${statusBadge}` +
+          (r.sha256_match === true ? ' · sha✓' : (r.sha256_match === false ? ' · sha✗' : ''));
+      return `<div style="padding:6px 10px;background:rgba(0,0,0,.2);border:1px solid rgba(40,61,90,.4);border-radius:6px;font-size:12px;margin-bottom:4px">${detail}</div>`;
+    }).join('');
+    body.innerHTML = `
+      <div style="font-size:14px;font-weight:600;color:var(--tx);margin-bottom:12px">批量分发完成</div>
+      <div style="display:flex;gap:16px;margin-bottom:14px">
+        <span style="color:var(--g)">成功 ${summary.success}</span>
+        <span style="color:var(--r)">失败 ${summary.failed}</span>
+        <span style="color:var(--a)">跳过 ${summary.skipped}</span>
+      </div>
+      <div style="max-height:50vh;overflow-y:auto">${rows || '<div style="color:var(--tx2);font-size:12px">无结果</div>'}</div>
+      <div style="margin-top:16px;text-align:right">
+        <button class="btn btn-g btn-sm" onclick="closeModal('batchDistModal')">关闭</button>
+      </div>
+    `;
+  }
+
+  function _distStatusBadge(status) {
+    const map = {
+      success: ['badge-success', '已分发'],
+      skipped: ['badge-running', '已是最新'],
+      failed: ['badge-error', '失败'],
+    };
+    const [cls, label] = map[status] || ['badge', status];
+    return `<span class="badge ${cls}">${label}</span>`;
+  }
 
   function _updateBatchStepIndicator(step) {
     const indicators = document.querySelectorAll('#batchWizardSteps .batch-step-indicator');

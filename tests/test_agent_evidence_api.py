@@ -321,3 +321,36 @@ def test_empty_failed_evidence_items_have_failed_http_semantics():
 
     assert response.status_code == 409
     assert response.get_json()["success"] is False
+
+
+def test_evidence_api_returns_plan_required_when_session_has_no_plan(tmp_path, monkeypatch):
+    """会话尚未生成 Plan 事件时，evidence 端点应返回 200 + plan_required + 空证据，
+    避免将正常中间态误报为 409 污染其他页面。"""
+    original_db_file = Config.DB_FILE
+    Config.DB_FILE = str(tmp_path / "task9-agent-np.db")
+    Database._instance = None
+    db_module._db_instance = None
+    database = Database()
+    database.initialize()
+    database.execute(
+        "INSERT INTO users (id, username, password_hash, role, status) VALUES (?, ?, ?, ?, ?)",
+        (9101, "task9-user-9101", "hash", "user", "active"),
+    )
+    store = AgentSessionStore(database=database)
+    session = store.create_session(9101, "diagnosis", _scope(), "CPU is high", session_id="session-np")
+    monkeypatch.setattr(agent_module, "get_agent_session_store", lambda **kwargs: store)
+    monkeypatch.setattr(agent_module, "current_user", SimpleNamespace(id=9101))
+    app = Flask(__name__)
+    try:
+        with app.test_request_context(f"/api/agent/sessions/{session['id']}/evidence"):
+            response = agent_module.list_agent_session_evidence.__wrapped__(session["id"])
+        resp_obj = response[0] if isinstance(response, tuple) else response
+        status = response[1] if isinstance(response, tuple) else response.status_code
+        assert status == 200
+        data = resp_obj.get_json()
+        assert data["status"] == "plan_required"
+        assert data["evidence_items"] == []
+    finally:
+        Database._instance = None
+        db_module._db_instance = None
+        Config.DB_FILE = original_db_file

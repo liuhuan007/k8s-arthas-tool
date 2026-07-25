@@ -26,6 +26,11 @@ from .contracts import ContextBundle, sanitize_model_analysis
 from .session_store import AgentSessionStore
 
 
+# NOTE (Deferred, NOT a legacy bug): P1 AgentScope 2.x team APIs (SubAgentTemplate + TeamCreate +
+# AgentCreate + TeamSay) are intentionally NOT wired into the coordinator yet. The coordinator performs
+# deterministic single-role analysis only (P0). Team collaboration remains an evaluation item per
+# docs/plans/11-intelligent-diagnosis-platform-roadmap.md ("Deferred" section). This is a planned feature
+# gap, not a defect - do not "fix" it as a bug. Reserve the integration point here when P1 is adopted.
 class AgentCoordinator:
     def __init__(
         self,

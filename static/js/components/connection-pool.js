@@ -229,6 +229,7 @@ const ConnectionPool = (function() {
     const displayPod = textValue(pod, textValue(id));
     const compactPod = displayPod === '—' ? displayPod : (displayPod.split('-').slice(0, -2).join('-') || displayPod);
 
+    const displayRuntimeType = textValue(runtimeType) === 'unknown' ? '未知' : textValue(runtimeType);
     return {
       raw: c,
       id,
@@ -238,8 +239,9 @@ const ConnectionPool = (function() {
       container: textValue(container, ''),
       shortName: compactPod,
       runtimeType: textValue(runtimeType),
+      runtimeDisplayType: displayRuntimeType,
       runtimeVersion: textValue(runtimeVersion, ''),
-      runtimeLabel: [runtimeType, runtimeVersion].filter(Boolean).join(' ') || '—',
+      runtimeLabel: [displayRuntimeType, runtimeVersion].filter(Boolean).join(' ') || '—',
       pid: textValue(pid),
       state,
       level,
@@ -310,12 +312,12 @@ const ConnectionPool = (function() {
       ${c.state === 'connected' && c.level !== 'arthas' ? `<button class="pool-card-upgrade-btn" onclick="event.stopPropagation();ConnectionPool.upgradeArthas('${idArg}')">🚀 启动 Arthas</button>` : ''}
       <div class="pool-card-meta">
         <span>${escapeHtml(c.cluster)}/${escapeHtml(c.namespace)}</span>
-        <span>${escapeHtml(c.runtimeType)}</span>
+        <span title="${escapeHtml(c.runtimeType)}">${escapeHtml(c.runtimeDisplayType)}</span>
       </div>
       <div class="pool-card-detail${expanded ? ' show' : ''}">
         <div class="pool-card-detail-inner">
           <div class="pool-card-row"><span class="pool-card-k">Pod</span><span class="pool-card-v">${escapeHtml(c.pod)}</span></div>
-          <div class="pool-card-row"><span class="pool-card-k">运行时</span><span class="pool-card-v">${escapeHtml(c.runtimeLabel)}</span></div>
+          <div class="pool-card-row"><span class="pool-card-k">运行时</span><span class="pool-card-v" title="${escapeHtml(c.runtimeType)} ${escapeHtml(c.runtimeVersion)}">${escapeHtml(c.runtimeLabel)}</span></div>
           <div class="pool-card-row"><span class="pool-card-k">PID</span><span class="pool-card-v">${escapeHtml(c.pid)}</span></div>
           ${c.level === 'arthas' ? `<div class="pool-card-row"><span class="pool-card-k">Arthas</span><span class="pool-card-v">${arthasLabel}</span></div>` : ''}
           <div class="pool-card-health pool-card-health-${c.health}">${getHealthText(c)}</div>

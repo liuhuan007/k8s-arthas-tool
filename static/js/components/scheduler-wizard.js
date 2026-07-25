@@ -14,6 +14,8 @@
   var _toolOptionsLoading = false;
   var _toolOptionsLoaded = false;
   var _toolOptionsError = '';
+  var _toolOptionsQuery = '';
+  var _toolOptionsSearchTimer = null;
 
   // ── 公开入口 ──────────────────────────────────────────────────────────
   window.scOpenWizard = function (editTask) {
@@ -237,12 +239,17 @@
       return '<div class="sc-field" id="sc-wiz-tool-option-area" style="' + visibleStyle + '">'
         + '<div class="sc-field-label">选择工具</div>'
         + '<div class="sc-hint">正在加载工具箱工具、诊断能力和脚本模板...</div>'
+        + '<div class="sc-skeleton-list">'
+        + '  <div class="sc-skeleton-row"></div><div class="sc-skeleton-row"></div>'
+        + '  <div class="sc-skeleton-row"></div><div class="sc-skeleton-row"></div>'
+        + '</div>'
         + '</div>';
     }
     if (_toolOptionsError) {
       return '<div class="sc-field" id="sc-wiz-tool-option-area" style="' + visibleStyle + '">'
         + '<div class="sc-field-label">选择工具</div>'
         + '<div class="sc-hint" style="color:#ff9f0a">加载失败：' + _esc(_toolOptionsError) + '</div>'
+        + '<button class="btn btn-g btn-sm" style="margin-top:8px" onclick="_retryToolOptions()">重试</button>'
         + '</div>';
     }
     var selectedValue = _formData.execution_source && _formData._tool_option_id
@@ -258,6 +265,7 @@
     var selected = _findSelectedToolOption();
     return '<div class="sc-field" id="sc-wiz-tool-option-area" style="' + visibleStyle + '">'
       + '  <div class="sc-field-label">选择工具箱工具 / 诊断能力 / 脚本模板</div>'
+      + '  <input class="sc-field-input" id="sc-wiz-tool-option-search" type="text" placeholder="搜索名称或描述（后端分页检索）" value="' + _esc(_toolOptionsQuery) + '" style="margin-bottom:8px" />'
       + '  <select class="sc-field-input" id="sc-wiz-tool-option">'
       + '    <option value="">请选择一个来源</option>'
       + optionsHtml
@@ -622,16 +630,33 @@
       + '</div>';
   }
 
-  async function _ensureToolOptionsLoaded() {
-    if (_toolOptionsLoaded || _toolOptionsLoading) return;
+  function _classifyToolOptionsError(e) {
+    var msg = (e && e.message) ? e.message : 'unknown error';
+    if (/timeout|超时|timed out|timedout/i.test(msg)) return '网络超时：工具列表加载较慢，可点击重试';
+    if (/403|无权限|permission|forbidden|unauthorized/i.test(msg)) return '无权限：当前账号无权访问工具来源';
+    if (/404|not found|no (available )?tool/i.test(msg)) return '无可用工具：后端未返回工具来源';
+    return '加载失败：' + msg;
+  }
+
+  window._retryToolOptions = function () {
+    _toolOptionsError = '';
+    _toolOptionsLoaded = false;
+    _ensureToolOptionsLoaded(_toolOptionsQuery);
+  };
+
+  async function _ensureToolOptionsLoaded(query) {
+    if (_toolOptionsLoading) return;
     _toolOptionsLoading = true;
     _toolOptionsError = '';
+    _toolOptionsQuery = typeof query === 'string' ? query : (_toolOptionsQuery || '');
     try {
-      var data = await safeGet('/tasks/tool-options', {});
+      var params = { limit: 100, offset: 0 };
+      if (_toolOptionsQuery) params.q = _toolOptionsQuery;
+      var data = await safeGet('/tasks/tool-options', params);
       _toolOptions = Array.isArray(data.options) ? data.options : [];
       _toolOptionsLoaded = true;
     } catch (e) {
-      _toolOptionsError = e.message || 'unknown error';
+      _toolOptionsError = _classifyToolOptionsError(e);
     } finally {
       _toolOptionsLoading = false;
       if (_step === 2 && _overlay) _render();
@@ -713,6 +738,18 @@
       toolOptionSelect.onchange = function () {
         _applyToolOptionValue(this.value);
         _render();
+      };
+    }
+
+    var toolOptionSearch = document.getElementById('sc-wiz-tool-option-search');
+    if (toolOptionSearch) {
+      toolOptionSearch.oninput = function () {
+        var value = this.value || '';
+        if (_toolOptionsSearchTimer) clearTimeout(_toolOptionsSearchTimer);
+        _toolOptionsSearchTimer = setTimeout(function () {
+          _toolOptionsLoaded = false;
+          _ensureToolOptionsLoaded(value);
+        }, 300);
       };
     }
 
@@ -1009,10 +1046,6 @@
   window.scWizardSubmit = async function () {
     _collectStepData();
     if (!_formData.name.trim()) { alert('请输入任务名称'); return; }
-    if (_formData.target_type === 'namespace') {
-      alert('新版任务中心暂不支持按 Namespace 批量执行，请先选择 Node 本机或指定 Pod。');
-      return;
-    }
     if (_formData.script_source === 'tool_option' && !_formData._tool_option_id) {
       alert('请选择工具箱工具、诊断能力或脚本模板');
       return;
@@ -1054,6 +1087,7 @@
     var payload = {
       name: _formData.name,
       execution_mode: executionMode,
+      target_type: _formData.target_type || (executionMode === 'pod' ? 'pod' : 'node'),
       runtime: runtime,
       target: executionMode === 'pod' ? (_formData.target_config || {}) : {},
       template_id: _formData.template_id || null,
@@ -1061,6 +1095,7 @@
       timeout_seconds: _formData.timeout_seconds,
       execution_source: executionSource,
       tool_package_id: _formData.tool_package_id || null,
+      tool_artifact_id: _formData.tool_artifact_id || (selectedOption && selectedOption.tool_artifact_id) || null,
       capability_id: _formData.capability_id || null,
       source_snapshot: _formData.source_snapshot || {},
       tool_option: selectedOption || null,

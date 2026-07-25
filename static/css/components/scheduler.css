@@ -577,6 +577,25 @@ textarea.sc-field-input { min-height: 80px; resize: vertical; line-height: 1.6; 
     line-height: 1.5;
 }
 
+/* 工具选项加载骨架屏 */
+.sc-skeleton-list {
+    margin-top: 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+.sc-skeleton-row {
+    height: 34px;
+    border-radius: 6px;
+    background: linear-gradient(90deg, rgba(255,255,255,.04) 25%, rgba(255,255,255,.10) 37%, rgba(255,255,255,.04) 63%);
+    background-size: 400% 100%;
+    animation: sc-skeleton-shine 1.4s ease infinite;
+}
+@keyframes sc-skeleton-shine {
+    0% { background-position: 100% 0; }
+    100% { background-position: 0 0; }
+}
+
 /* Cron 快捷标签 */
 .sc-cron-quick {
     display: flex;

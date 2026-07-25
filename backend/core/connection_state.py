@@ -280,34 +280,34 @@ class ConnectionStateManager:
     def _run_ttl_cleanup(self):
         """Mark expired connections as disconnected.
 
-        Each connection can have a custom `ttl_hours` field:
-        - ttl_hours = 0: never expires (default, no auto-cleanup)
-        - ttl_hours > 0: auto-disconnect after this many hours since last_active_at
+        Eligible connections are those in a non-stable, non-ready state (e.g.
+        ``failed``); ``ready`` and ``disconnected`` connections are protected from
+        automatic TTL disconnection. Each connection may carry a custom ``ttl_hours``;
+        when it is 0 (the default) a 24h idle threshold is applied so that dead
+        (``failed``) connections are eventually reclaimed while active ones are not.
         """
         now = datetime.now(timezone.utc)
+        default_ttl_hours = 24
 
-        # Find connections that should be cleaned up:
-        # - status is 'ready' or other active states (not already 'disconnected'/'failed')
-        # - ttl_hours > 0 (has a custom expiration)
-        # - last_active_at is older than ttl_hours
         rows = self.db.fetch_all(
             "SELECT id, status, last_ping_at, last_active_at, ttl_hours FROM connections "
-            "WHERE status NOT IN (?, ?) AND ttl_hours > 0 "
-            "AND (last_active_at IS NOT NULL AND last_active_at < ?)",
+            "WHERE status NOT IN (?, ?) "
+            "AND (last_active_at IS NOT NULL OR last_ping_at IS NOT NULL)",
             (
                 ConnectionState.DISCONNECTED.value,
-                ConnectionState.FAILED.value,
-                (now - timedelta(hours=1)).isoformat(),  # quick pre-filter: skip if active in last hour
+                ConnectionState.READY.value,
             ),
         )
 
         for row in rows:
             conn_id = row["id"]
-            ttl_hours = row.get("ttl_hours", 0)
+            ttl_hours = row.get("ttl_hours") or 0
             last_active = row.get("last_active_at") or row.get("last_ping_at")
 
-            if ttl_hours <= 0 or not last_active:
+            if not last_active:
                 continue
+
+            effective_ttl = ttl_hours if ttl_hours and ttl_hours > 0 else default_ttl_hours
 
             # Parse last_active_at
             try:
@@ -321,13 +321,13 @@ class ConnectionStateManager:
                 log.warning("TTL cleanup: invalid last_active_at for %s: %s", conn_id, last_active)
                 continue
 
-            expired_at = last_active_dt + timedelta(hours=ttl_hours)
+            expired_at = last_active_dt + timedelta(hours=effective_ttl)
             if now < expired_at:
                 continue  # Not expired yet
 
             log.info(
                 "TTL cleanup: marking %s as disconnected (ttl_hours=%d, last_active=%s)",
-                conn_id, ttl_hours, last_active,
+                conn_id, effective_ttl, last_active,
             )
             self.db.update(
                 "connections",
@@ -347,5 +347,5 @@ class ConnectionStateManager:
                 action="connection_ttl_disconnected",
                 resource_type="connection",
                 resource_id=conn_id,
-                details=f"Connection {conn_id} auto-disconnected after {ttl_hours}h TTL",
+                details=f"TTL cleanup: Connection {conn_id} auto-disconnected after {effective_ttl}h idle",
             )

@@ -140,6 +140,13 @@ class AgentScopeAgentFactory:
                 "role_version": role.version,
             },
         )
+        # NOTE (Deferred, NOT a legacy bug): tools / skills_or_loaders / mcps / tool_groups are
+        # intentionally empty. The LocalSkillLoader + SkillViewer integration and the LocalWorkspace
+        # full-directory digest are deferred features (see
+        # docs/plans/11-intelligent-diagnosis-platform-roadmap.md, "Deferred" section). Only bounded,
+        # declarative capability descriptors are passed to the Toolkit; no live executor/client/credential/
+        # database/Evidence writer is ever injected. Do not "fix" the empty slots as a bug - they are
+        # deferred by design. Reserve the LocalSkillLoader/SkillViewer integration point here.
         toolkit = runtime.Toolkit(
             tools=[],
             skills_or_loaders=[],

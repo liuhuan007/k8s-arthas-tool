@@ -1110,7 +1110,7 @@ $env:PYTHONPATH='.venv\Lib\site-packages'
 
 **目标**：删除重复来源表和假执行路径，让工具箱、任务中心、诊断中心和 Agent 共享四种权威 `execution_source`。本阶段按新系统实施，不安排数据搬迁或兼容读取。
 
-详细执行计划：`docs/superpowers/plans/2026-07-17-task-center-toolbox-closed-loop-implementation-plan.md`。
+详细执行计划：`docs/archive/plans/2026-07-17-task-center-toolbox-closed-loop-implementation-plan.md`。
 
 权威映射：
 
@@ -1213,7 +1213,7 @@ python -m pytest tests/test_toolbox.py tests/test_task_center_toolchain.py tests
 
 **目标**：保证任务不会静默切换工具版本，同一次触发不会重复执行，且只有日志与必需产物完成收集后才允许把 run 标记为成功。
 
-详细执行步骤见 `docs/superpowers/plans/2026-07-17-task-center-toolbox-closed-loop-implementation-plan.md` 的 Task 10。
+详细执行步骤见 `docs/archive/plans/2026-07-17-task-center-toolbox-closed-loop-implementation-plan.md` 的 Task 10。
 
 权威约束：
 

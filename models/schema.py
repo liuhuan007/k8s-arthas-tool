@@ -1,4 +1,5 @@
 import os
+import re
 import secrets
 import sqlite3
 from typing import Any
@@ -12,6 +13,7 @@ SCHEMA_STATEMENTS = (
         password_hash TEXT NOT NULL,
         role TEXT NOT NULL DEFAULT 'user',
         status TEXT NOT NULL DEFAULT 'active',
+        auth_source TEXT NOT NULL DEFAULT 'local',
         created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
         updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
     )
@@ -80,6 +82,11 @@ SCHEMA_STATEMENTS = (
         template_id INTEGER,
         step_order INTEGER,
         command_type TEXT,
+        template_type TEXT,
+        risk_level TEXT NOT NULL DEFAULT 'low',
+        duration_ms INTEGER,
+        exit_status TEXT,
+        masked_output TEXT,
         timestamp TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
         FOREIGN KEY (connection_id) REFERENCES connections(id) ON DELETE CASCADE,
         FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE SET NULL
@@ -363,11 +370,17 @@ SCHEMA_STATEMENTS = (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         name TEXT NOT NULL,
         execution_mode TEXT NOT NULL DEFAULT 'node',
+        execution_source TEXT NOT NULL DEFAULT 'inline_script',
+        tool_package_id INTEGER,
+        tool_artifact_id INTEGER,
+        capability_id INTEGER,
         template_id INTEGER,
         runtime TEXT,
         script_body TEXT,
         timeout_seconds INTEGER NOT NULL DEFAULT 60,
         params_json TEXT NOT NULL DEFAULT '{}',
+        source_snapshot_json TEXT NOT NULL DEFAULT '{}',
+        target_type TEXT NOT NULL DEFAULT 'node',
         target_json TEXT NOT NULL DEFAULT '{}',
         status TEXT NOT NULL DEFAULT 'active',
         created_by INTEGER,
@@ -477,6 +490,7 @@ SCHEMA_STATEMENTS = (
     CREATE TABLE IF NOT EXISTS tool_package_distributions (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         package_id INTEGER NOT NULL,
+        artifact_id INTEGER,
         user_id INTEGER,
         target_cluster TEXT NOT NULL,
         target_namespace TEXT NOT NULL,
@@ -602,6 +616,7 @@ INDEX_STATEMENTS = (
     "CREATE INDEX IF NOT EXISTS idx_connections_status ON connections(status)",
     "CREATE INDEX IF NOT EXISTS idx_connections_target ON connections(cluster_name, namespace, pod_name)",
     "CREATE INDEX IF NOT EXISTS idx_arthas_command_logs_user_connection_created ON arthas_command_logs(user_id, connection_id, timestamp DESC)",
+    "CREATE INDEX IF NOT EXISTS idx_arthas_commands_user_cluster_created ON arthas_command_logs(user_id, timestamp DESC)",
     "CREATE INDEX IF NOT EXISTS idx_profiler_tasks_user_status_created ON profiler_tasks(user_id, status, created_at DESC)",
     "CREATE UNIQUE INDEX IF NOT EXISTS uq_profiler_tasks_run_id ON profiler_tasks(run_id) WHERE run_id IS NOT NULL",
     "CREATE UNIQUE INDEX IF NOT EXISTS uq_model_configs_user_default ON model_configs(user_id) WHERE is_default = 1",
@@ -626,6 +641,8 @@ INDEX_STATEMENTS = (
     "CREATE INDEX IF NOT EXISTS idx_script_templates_capability ON script_templates(capability_id)",
     "CREATE INDEX IF NOT EXISTS idx_script_templates_tool_package ON script_templates(tool_package_id)",
     "CREATE INDEX IF NOT EXISTS idx_task_definitions_owner_status ON task_definitions(created_by, status, updated_at DESC)",
+    "CREATE INDEX IF NOT EXISTS idx_task_definitions_source ON task_definitions(execution_source, tool_package_id, capability_id, template_id)",
+    "CREATE INDEX IF NOT EXISTS idx_task_definitions_target_type ON task_definitions(target_type)",
     "CREATE INDEX IF NOT EXISTS idx_task_logs_user_created ON task_logs(user_id, created_at DESC)",
     "CREATE INDEX IF NOT EXISTS idx_task_logs_task_created ON task_logs(task_id, created_at DESC)",
     "CREATE INDEX IF NOT EXISTS idx_task_logs_session_action ON task_logs(session_id, action_id, created_at DESC)",
@@ -740,6 +757,108 @@ DEFAULT_ALERT_RULES = (
 )
 
 
+def _parse_create_table(stmt: str):
+    """Parse a CREATE TABLE statement into (table_name, [(col_name, col_def), ...]).
+
+    Only column definitions are returned; table-level constraints (PRIMARY KEY,
+    FOREIGN KEY, UNIQUE, CHECK, CONSTRAINT) are skipped.
+    """
+    m = re.search(
+        r"CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?([A-Za-z0-9_]+)\s*\((.*)\)\s*;?\s*$",
+        stmt,
+        re.IGNORECASE | re.DOTALL,
+    )
+    if not m:
+        return None, []
+    table = m.group(1)
+    body = m.group(2)
+
+    # Split the body on top-level commas only (ignore commas inside parentheses).
+    depth = 0
+    current = ""
+    segments: list[str] = []
+    for ch in body:
+        if ch == "(":
+            depth += 1
+            current += ch
+        elif ch == ")":
+            depth -= 1
+            current += ch
+        elif ch == "," and depth == 0:
+            segments.append(current)
+            current = ""
+        else:
+            current += ch
+    if current.strip():
+        segments.append(current)
+
+    _TABLE_CONSTRAINT_PREFIXES = (
+        "PRIMARY", "FOREIGN", "UNIQUE", "CHECK", "CONSTRAINT", "INDEX",
+    )
+    parsed: list[tuple[str, str]] = []
+    for seg in segments:
+        seg = seg.strip()
+        if not seg:
+            continue
+        name = seg.split()[0]
+        # A segment may be a mangled constraint token (e.g. "UNIQUE(user_id,"); use
+        # startswith so such tokens are reliably skipped as table-level constraints.
+        if any(name.upper().startswith(p) for p in _TABLE_CONSTRAINT_PREFIXES):
+            continue
+        parsed.append((name, seg))
+    return table, parsed
+
+
+def _reconcile_columns(connection: sqlite3.Connection) -> None:
+    """Add any columns declared in SCHEMA_STATEMENTS but missing from existing tables.
+
+    Handles migration drift (e.g. old databases lacking the ``run_id`` column that
+    newer indexes depend on) so that ``install_schema`` is idempotent and never
+    fails when ``CREATE INDEX`` references a column that does not yet exist. This is
+    a non-destructive, in-place migration: existing data is preserved.
+    """
+    for stmt in SCHEMA_STATEMENTS:
+        if not isinstance(stmt, str) or not stmt.strip().upper().startswith("CREATE TABLE"):
+            continue
+        table, columns = _parse_create_table(stmt)
+        if not table:
+            continue
+        existing = {row[1] for row in connection.execute(f"PRAGMA table_info({table})").fetchall()}
+        for col_name, col_def in columns:
+            if col_name in existing:
+                continue
+            parts = col_def.split()
+            parts_u = [p.upper() for p in parts]
+            type_tok = parts[1] if len(parts) > 1 else "TEXT"
+            not_null = "NOT NULL" if ("NOT" in parts_u and "NULL" in parts_u) else ""
+            default = ""
+            for i, p in enumerate(parts):
+                if p.upper() == "DEFAULT":
+                    default = "DEFAULT " + " ".join(parts[i + 1:])
+                    break
+            # SQLite rejects non-constant defaults (CURRENT_TIMESTAMP / CURRENT_DATE /
+            # CURRENT_TIME) in ALTER TABLE ADD COLUMN, so drop them; the column simply
+            # defaults to NULL, which is acceptable for these nullable audit columns.
+            if default and any(
+                tok in default.upper()
+                for tok in ("CURRENT_TIMESTAMP", "CURRENT_DATE", "CURRENT_TIME")
+            ):
+                default = ""
+            # ALTER TABLE ADD COLUMN only supports type + NOT NULL + DEFAULT.
+            # UNIQUE / PRIMARY KEY / REFERENCES / CHECK cannot be added this way and
+            # are enforced separately (unique indexes in INDEX_STATEMENTS, FKs already
+            # declared in the table definition), so they are intentionally dropped here.
+            if not_null and not default:
+                # NOT NULL requires a default value when adding to a non-empty table.
+                default = "DEFAULT ''"
+            alter = (
+                f"ALTER TABLE {table} ADD COLUMN {col_name} {type_tok}"
+                + (f" {not_null}" if not_null else "")
+                + (f" {default}" if default else "")
+            )
+            connection.execute(alter)
+
+
 def install_schema(connection: sqlite3.Connection) -> None:
     if connection.in_transaction:
         raise RuntimeError("install_schema requires an idle connection")
@@ -748,6 +867,8 @@ def install_schema(connection: sqlite3.Connection) -> None:
     try:
         for statement in SCHEMA_STATEMENTS:
             connection.execute(statement)
+        # Reconcile column drift BEFORE creating indexes that reference new columns.
+        _reconcile_columns(connection)
         for statement in INDEX_STATEMENTS:
             connection.execute(statement)
         _seed_system_configs(connection)
@@ -815,29 +936,44 @@ def _seed_diagnosis_capabilities(connection: sqlite3.Connection) -> None:
 
 def _seed_script_templates(connection: sqlite3.Connection) -> None:
     for seed in SCRIPT_TEMPLATE_SEEDS:
-        connection.execute(
-            """INSERT INTO script_templates
-               (template_key, name, runtime, script_body, default_timeout,
-                description, parameters_schema, source_type, review_status)
-               VALUES (?, ?, ?, ?, ?, ?, ?, 'builtin', 'approved')
-               ON CONFLICT(template_key) DO UPDATE SET
-                   name = excluded.name,
-                   runtime = excluded.runtime,
-                   script_body = excluded.script_body,
-                   default_timeout = excluded.default_timeout,
-                   description = excluded.description,
-                   parameters_schema = excluded.parameters_schema,
-                   updated_at = CURRENT_TIMESTAMP""",
-            (
-                seed["template_key"],
-                seed["name"],
-                seed["runtime"],
-                seed["script_body"],
-                seed["default_timeout"],
-                seed["description"],
-                seed["parameters_schema"],
-            ),
-        )
+        key = seed["template_key"]
+        exists = connection.execute(
+            "SELECT 1 FROM script_templates WHERE template_key = ?", (key,)
+        ).fetchone()
+        if exists:
+            # Refresh builtin template content; does not depend on a UNIQUE constraint
+            # existing on template_key (old DBs created before that constraint was added).
+            connection.execute(
+                """UPDATE script_templates
+                   SET name = ?, runtime = ?, script_body = ?, default_timeout = ?,
+                       description = ?, parameters_schema = ?, updated_at = CURRENT_TIMESTAMP
+                   WHERE template_key = ?""",
+                (
+                    seed["name"],
+                    seed["runtime"],
+                    seed["script_body"],
+                    seed["default_timeout"],
+                    seed["description"],
+                    seed["parameters_schema"],
+                    key,
+                ),
+            )
+        else:
+            connection.execute(
+                """INSERT INTO script_templates
+                   (template_key, name, runtime, script_body, default_timeout,
+                    description, parameters_schema, source_type, review_status)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, 'builtin', 'approved')""",
+                (
+                    key,
+                    seed["name"],
+                    seed["runtime"],
+                    seed["script_body"],
+                    seed["default_timeout"],
+                    seed["description"],
+                    seed["parameters_schema"],
+                ),
+            )
 
 
 def seed_default_alert_rules(connection: sqlite3.Connection) -> None:
@@ -874,8 +1010,8 @@ def _seed_default_admin(connection: sqlite3.Connection) -> None:
         "utf-8"
     )
     connection.execute(
-        """INSERT INTO users (username, password_hash, role, status)
-           VALUES (?, ?, 'admin', 'active')""",
+        """INSERT INTO users (username, password_hash, role, status, auth_source)
+           VALUES (?, ?, 'admin', 'active', 'local')""",
         ("admin", password_hash),
     )
     print(f"✓ 已创建默认 admin 账户 (用户名: admin, 密码: {password})")

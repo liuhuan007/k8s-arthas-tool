@@ -84,6 +84,9 @@
     mounts: [],
     subscribers: [],
     polling: null,
+    evidenceTerminal: false,
+    evidenceStatus: '',
+    evidenceMessage: '',
     eventKeys: {},
     actionStates: {},
     actionPlanRevision: '',
@@ -405,6 +408,8 @@
     sessionId = sessionId || state.sessionId;
     stopPolling();
     if (!sessionId || !sessionOperationIsCurrent(operationToken, sessionId)) return;
+    // 切换到新会话/重新轮询时，先清除上一次遗留的终态标记，避免误停新会话的轮询。
+    state.evidenceTerminal = false;
     state.polling = window.setTimeout(function () {
       if (!sessionOperationIsCurrent(operationToken, sessionId)) return;
       Promise.all([streamEvents(operationToken, sessionId), loadEvidence(operationToken, sessionId)]).catch(function (reason) {
@@ -412,7 +417,8 @@
         state.error = reason.message;
         notify();
       }).finally(function () {
-        if (sessionOperationIsCurrent(operationToken, sessionId)) pollEvents(operationToken, sessionId);
+        // 会话处于不可恢复的终态（诊断计划失效/范围损坏等）时停止轮询，避免 409 无限重试。
+        if (sessionOperationIsCurrent(operationToken, sessionId) && !state.evidenceTerminal) pollEvents(operationToken, sessionId);
       });
     }, 3000);
   }
@@ -630,6 +636,7 @@
       var data = await request('/api/agent/sessions/' + encodeURIComponent(sessionId) + '/evidence');
       if (!sessionOperationIsCurrent(operationToken, sessionId)) return;
       var evidenceChanged = applyEvidence(data);
+      handleEvidenceStatus(data);
       var active = activeEvidence();
       var runId = active && active.run_id;
       if (safeText(runId).trim() && (evidenceChanged || runInspectorNeedsLoad(runId, operationToken, sessionId))) {
@@ -637,9 +644,44 @@
       }
       return active;
     } catch (reason) {
-      if (/current_plan_missing|session has no current plan/i.test(reason.message || '')) return;
+      if (/current_plan_missing|session has no current plan|plan_required|current_plan_invalid|current_plan_scope_mismatch|corrupt_plan_payload|corrupt_session_scope/i.test(reason.message || '')) return;
       throw reason;
     }
+  }
+
+  // 处理 evidence 接口返回的计划/Scope 状态：
+  // - plan_required 属正常等待态，继续轮询，不报错；
+  // - current_plan_invalid / current_plan_scope_mismatch / corrupt_plan_payload / corrupt_session_scope
+  //   为不可恢复的终态，置位 evidenceTerminal 以停止轮询，并给出可读提示；
+  // - 其余为健康态，清除终态标记与错误提示。
+  function handleEvidenceStatus(data) {
+    var status = data && data.status;
+    var terminalStatuses = {
+      current_plan_invalid: 1,
+      current_plan_scope_mismatch: 1,
+      corrupt_plan_payload: 1,
+      corrupt_session_scope: 1
+    };
+    if (terminalStatuses[status]) {
+      state.evidenceStatus = status;
+      state.evidenceTerminal = true;
+      state.evidenceMessage = (data && data.message) || '会话诊断状态异常，请重新发起诊断';
+      state.error = state.evidenceMessage;
+      notify();
+      return;
+    }
+    if (status === 'plan_required') {
+      state.evidenceStatus = status;
+      state.evidenceTerminal = false;
+      state.evidenceMessage = (data && data.message) || '诊断计划尚未生成';
+      state.error = '';
+      notify();
+      return;
+    }
+    state.evidenceStatus = '';
+    state.evidenceTerminal = false;
+    state.evidenceMessage = '';
+    state.error = '';
   }
 
   function activeEvidence() {
@@ -1135,7 +1177,7 @@
     var section = el('section', 'diagnosis-agent-sessions');
     section.setAttribute('aria-label', '诊断会话');
     var header = el('div', 'diagnosis-agent-sessions-head');
-    var toggle = button('诊断会话', function () {
+    var toggle = button('历史会话', function () {
       state.sessionsExpanded = !state.sessionsExpanded;
       notify();
     }, 'diagnosis-agent-sessions-toggle');
@@ -2166,8 +2208,19 @@
     var title = el('div', '');
     title.appendChild(el('h2', 'diagnosis-agent-title', '智能诊断工作台'));
     title.appendChild(el('p', 'diagnosis-agent-subtitle', '从问题描述到受控执行、诊断证据和版本化报告的统一闭环'));
+    title.appendChild(el('span', 'diagnosis-agent-status-pill ' + (state.loading ? 'diagnosis-agent-status-ai' : 'diagnosis-agent-status-good'), state.loading ? 'Agent 工作中' : 'Agent 就绪'));
     header.appendChild(title);
-    header.appendChild(el('span', 'diagnosis-agent-status-pill ' + (state.loading ? 'diagnosis-agent-status-ai' : 'diagnosis-agent-status-good'), state.loading ? 'Agent 工作中' : 'Agent 就绪'));
+    var headerActions = el('div', 'diagnosis-agent-header-actions');
+    var historyBtn = button('历史会话', function () {
+      state.sessionsExpanded = !state.sessionsExpanded;
+      notify();
+    }, 'diagnosis-agent-button diagnosis-agent-history-toggle');
+    historyBtn.setAttribute('aria-expanded', String(state.sessionsExpanded));
+    headerActions.appendChild(historyBtn);
+    var newBtn = button('新建诊断', function () { newDiagnosis(state.scope); }, 'diagnosis-agent-button diagnosis-agent-new-diagnosis');
+    newBtn.disabled = Boolean(state.loading);
+    headerActions.appendChild(newBtn);
+    header.appendChild(headerActions);
     app.appendChild(header);
     renderMobileNavigation(app);
     renderSessions(app);

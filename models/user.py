@@ -9,21 +9,23 @@ from models.db import db
 class User(UserMixin):
     """Flask-Login User 模型"""
     
-    def __init__(self, user_id: int, username: str, password_hash: str, role: str, status: str):
+    def __init__(self, user_id: int, username: str, password_hash: str, role: str, status: str,
+                 auth_source: str = 'local'):
         self.id = user_id
         self.username = username
         self.password_hash = password_hash
         self.role = role
         self.status = status
-    
+        self.auth_source = auth_source or 'local'
+
     @property
     def is_admin(self) -> bool:
         return self.role == 'admin'
-    
+
     @property
     def is_active(self) -> bool:
         return self.status == 'active'
-    
+
     def to_dict(self) -> Dict:
         """转换为字典"""
         return {
@@ -31,10 +33,11 @@ class User(UserMixin):
             "username": self.username,
             "role": self.role,
             "status": self.status,
+            "auth_source": self.auth_source,
             "is_admin": self.is_admin,
             "is_active": self.is_active
         }
-    
+
     @staticmethod
     def from_dict(data: Dict) -> 'User':
         """从字典创建"""
@@ -43,9 +46,10 @@ class User(UserMixin):
             username=data['username'],
             password_hash=data.get('password_hash', ''),
             role=data['role'],
-            status=data['status']
+            status=data['status'],
+            auth_source=data.get('auth_source', 'local')
         )
-    
+
     @staticmethod
     def get_by_id(user_id: int) -> Optional['User']:
         """根据 ID 获取用户"""
@@ -56,10 +60,11 @@ class User(UserMixin):
                 username=row['username'],
                 password_hash=row['password_hash'],
                 role=row['role'],
-                status=row['status']
+                status=row['status'],
+                auth_source=row.get('auth_source', 'local')
             )
         return None
-    
+
     @staticmethod
     def get_by_username(username: str) -> Optional['User']:
         """根据用户名获取用户"""
@@ -70,10 +75,11 @@ class User(UserMixin):
                 username=row['username'],
                 password_hash=row['password_hash'],
                 role=row['role'],
-                status=row['status']
+                status=row['status'],
+                auth_source=row.get('auth_source', 'local')
             )
         return None
-    
+
     @staticmethod
     def get_all() -> list:
         """获取所有用户"""
@@ -83,26 +89,30 @@ class User(UserMixin):
             username=row['username'],
             password_hash=row['password_hash'],
             role=row['role'],
-            status=row['status']
+            status=row['status'],
+            auth_source=row.get('auth_source', 'local')
         ) for row in rows]
-    
+
     def save(self) -> int:
         """保存用户（更新）"""
         return db.update('users', {
             'username': self.username,
             'role': self.role,
             'status': self.status,
+            'auth_source': self.auth_source,
             'updated_at': datetime.now().strftime('%Y-%m-%d %H:%M:%S')
         }, 'id = ?', (self.id,))
-    
+
     @staticmethod
-    def create(username: str, password_hash: str, role: str = 'user', status: str = 'active') -> int:
+    def create(username: str, password_hash: str, role: str = 'user', status: str = 'active',
+               auth_source: str = 'local') -> int:
         """创建用户"""
         return db.insert('users', {
             'username': username,
             'password_hash': password_hash,
             'role': role,
-            'status': status
+            'status': status,
+            'auth_source': auth_source
         })
     
     def delete(self) -> int:

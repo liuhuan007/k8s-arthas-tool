@@ -1,7 +1,7 @@
 # 数据模型评审报告
 
 > **评审日期**: 2026-05-24
-> **评审范围**: docs/superpowers/specs/06-data-model.md
+> **评审范围**: docs/archive/specs/06-data-model.md
 > **评审状态**: 完成
 
 ---

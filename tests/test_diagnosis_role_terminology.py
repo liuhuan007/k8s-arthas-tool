@@ -60,7 +60,7 @@ SCAN_ROOTS = (
     ROOT / "backend",
     ROOT / "services",
     ROOT / "api",
-    ROOT / "config",
+    ROOT / "data" / "config",
     ROOT / "models",
     ROOT / "docs/plans/11-intelligent-diagnosis-platform-roadmap.md",
     ROOT / "docs/superpowers/plans/2026-07-24-cpu-high-real-diagnosis-closed-loop-implementation-plan.md",

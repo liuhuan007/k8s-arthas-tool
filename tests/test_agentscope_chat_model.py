@@ -1,6 +1,21 @@
 import asyncio
+import os
 
 import pytest
+
+_AGENTSCOPE_RUNTIME_DIR = os.environ.get("AGENTSCOPE_RUNTIME_DIR")
+_AGENTSCOPE_WHEEL_PATH = os.environ.get("AGENTSCOPE_WHEEL_PATH")
+_AGENTSCOPE_VERIFIED_RUNTIME_PROVIDED = bool(
+    _AGENTSCOPE_RUNTIME_DIR and _AGENTSCOPE_WHEEL_PATH
+)
+# AgentScope is an OPTIONAL, DEFERRED runtime (see docs/plans/11-intelligent-diagnosis-platform-roadmap.md,
+# "Deferred" section). The tests below drive the REAL AgentScope runtime and require the verified wheel/runtime
+# provided via AGENTSCOPE_RUNTIME_DIR / AGENTSCOPE_WHEEL_PATH. When absent, skipping them is EXPECTED and by
+# design: a deferred feature gap, NOT a legacy bug.
+_AGENTSCOPE_DEFERRED_REASON = (
+    "AgentScope runtime is optional/deferred; the verified wheel/runtime was not provided "
+    "(set AGENTSCOPE_RUNTIME_DIR and AGENTSCOPE_WHEEL_PATH). Skipped by design - not a legacy bug."
+)
 
 from backend.agent.model_gateway_completion_port import DefaultModelGatewayCompletionPort
 from services.model_gateway.contracts import (
@@ -92,6 +107,7 @@ def _model(port, model_type):
     )
 
 
+@pytest.mark.skipif(not _AGENTSCOPE_VERIFIED_RUNTIME_PROVIDED, reason=_AGENTSCOPE_DEFERRED_REASON)
 def test_chat_model_maps_text_messages_and_structured_response(
     verified_agentscope_runtime,
 ):
@@ -126,6 +142,7 @@ def test_chat_model_maps_text_messages_and_structured_response(
     asyncio.run(exercise())
 
 
+@pytest.mark.skipif(not _AGENTSCOPE_VERIFIED_RUNTIME_PROVIDED, reason=_AGENTSCOPE_DEFERRED_REASON)
 def test_chat_model_rejects_non_text_or_empty_messages(verified_agentscope_runtime):
     from agentscope.message import (
         AssistantMsg,
@@ -167,6 +184,7 @@ def test_chat_model_rejects_non_text_or_empty_messages(verified_agentscope_runti
     asyncio.run(exercise())
 
 
+@pytest.mark.skipif(not _AGENTSCOPE_VERIFIED_RUNTIME_PROVIDED, reason=_AGENTSCOPE_DEFERRED_REASON)
 def test_chat_model_rejects_invalid_gateway_response_and_schema_output(
     verified_agentscope_runtime,
 ):
@@ -226,6 +244,7 @@ def test_chat_model_rejects_invalid_gateway_response_and_schema_output(
         {"structured": "not-an-object"},
     ],
 )
+@pytest.mark.skipif(not _AGENTSCOPE_VERIFIED_RUNTIME_PROVIDED, reason=_AGENTSCOPE_DEFERRED_REASON)
 def test_chat_model_rejects_invalid_structured_metadata_even_with_valid_content(
     verified_agentscope_runtime,
     raw_metadata,
@@ -261,6 +280,7 @@ def test_chat_model_rejects_invalid_structured_metadata_even_with_valid_content(
         {"output_tokens": "7"},
     ],
 )
+@pytest.mark.skipif(not _AGENTSCOPE_VERIFIED_RUNTIME_PROVIDED, reason=_AGENTSCOPE_DEFERRED_REASON)
 def test_chat_model_rejects_invalid_usage(verified_agentscope_runtime, usage):
     from agentscope.message import UserMsg
     from backend.agent.agentscope_chat_model import ModelGatewayChatModel

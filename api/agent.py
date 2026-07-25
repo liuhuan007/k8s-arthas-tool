@@ -658,6 +658,25 @@ def _task9_public_evidence_context(session_id: str, store, user_id: int, request
     return session, plan, evidence
 
 
+# 已知的 Plan/Scope 终态错误：这些是会话尚未就绪或已损坏的确定性状态，
+# 不应返回 409 让前端无限重试，应统一以 200 + status 返回，由前端优雅提示或停止轮询。
+# 注意：current_plan_missing 对外仍映射为 plan_required（保持既有接口契约）。
+_EVIDENCE_PLAN_STATUSES = {
+    "plan_required",
+    "current_plan_invalid",
+    "current_plan_scope_mismatch",
+    "corrupt_plan_payload",
+    "corrupt_session_scope",
+}
+_EVIDENCE_PLAN_STATUS_MESSAGES = {
+    "current_plan_missing": "诊断计划尚未生成",
+    "current_plan_invalid": "诊断计划无效，请重新发起诊断",
+    "current_plan_scope_mismatch": "诊断计划与当前范围不匹配，请重新发起诊断",
+    "corrupt_plan_payload": "诊断计划数据损坏，请重新发起诊断",
+    "corrupt_session_scope": "会话诊断范围损坏，请重新发起诊断",
+}
+
+
 @agent_bp.route('/api/agent/sessions/<session_id>/evidence', methods=['GET'])
 @login_required
 def list_agent_session_evidence(session_id: str):
@@ -672,10 +691,21 @@ def list_agent_session_evidence(session_id: str):
     except LookupError:
         return jsonify({"success": False, "error": "session not found"}), 404
     except ValueError as exc:
-        status = 409
-        if str(exc) == "session_closed":
-            status = 409
-        return jsonify({"success": False, "status": str(exc), "error": str(exc)}), status
+        # Plan 缺失/失效/范围损坏等是会话尚未就绪或已处于终态的正常情况，
+        # 不应返回 409 让前端无限重试；改为 200 + 明确 status 让前端优雅提示或停止轮询。
+        raw = str(exc)
+        status = "plan_required" if raw == "current_plan_missing" else raw
+        if status in _EVIDENCE_PLAN_STATUSES:
+            return jsonify({
+                "success": True,
+                "status": status,
+                "session_id": session_id,
+                "plan_id": None,
+                "evidence_items": [],
+                "evidence": None,
+                "message": _EVIDENCE_PLAN_STATUS_MESSAGES.get(raw, _EVIDENCE_PLAN_STATUS_MESSAGES.get(status, "诊断计划尚未就绪")),
+            }), 200
+        return jsonify({"success": False, "status": status, "error": status}), 409
     items = [item.to_dict() for item in evidence]
     return jsonify(
         {

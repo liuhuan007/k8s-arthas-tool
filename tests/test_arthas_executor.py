@@ -35,8 +35,9 @@ def test_command_timeout_config():
 def test_high_risk_commands():
     """测试高危命令列表"""
     # 这些命令应该是高危的
+    # 注意: redefine 已 intentionally 从高危列表移除(热修复场景需要直接执行),
+    # 见 arthas_executor.py 中 _HIGH_RISK_COMMANDS 的注释。
     expected_high_risk = {
-        'redefine',      # 类重新定义
         'retransform',   # 类热替换
         'heapdump',      # 堆Dump
         'profiler',      # 性能采样
@@ -109,7 +110,8 @@ def test_is_read_only():
 
 def test_is_high_risk():
     """测试高危命令判断"""
-    assert ArthasCommandExecutor.is_high_risk('redefine /tmp/Service.class') is True
+    # redefine 已 intentionally 从高危列表移除(热修复场景需要直接执行)
+    assert ArthasCommandExecutor.is_high_risk('redefine /tmp/Service.class') is False
     assert ArthasCommandExecutor.is_high_risk('heapdump /tmp/heap.hprof') is True
     assert ArthasCommandExecutor.is_high_risk('profiler start') is True
     assert ArthasCommandExecutor.is_high_risk('logger --name root --level DEBUG') is True
@@ -132,8 +134,9 @@ def test_get_command_info():
     assert info['name'] == 'redefine'
     assert info['timeout_ms'] == 60000
     assert info['is_read_only'] is False
-    assert info['is_high_risk'] is True
-    assert info['risk_level'] == 'high'
+    # redefine 已 intentionally 从高危列表移除(热修复场景需要直接执行)
+    assert info['is_high_risk'] is False
+    assert info['risk_level'] == 'low'
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -183,13 +186,17 @@ def test_execute_success():
 
 
 def test_execute_high_risk_require_confirm():
-    """测试高危命令需要确认"""
+    """测试高危命令需要确认
+
+    注: redefine 已 intentionally 从高危列表移除, 此处改用 heapdump 验证
+    高危命令的二次确认机制。
+    """
     connection = MockConnection()
     
     # 未确认的高危命令
     result = ArthasCommandExecutor.execute(
         connection,
-        'redefine /tmp/Service.class',
+        'heapdump /tmp/heap.hprof',
         skip_audit=True,
         skip_history=True,
         confirmed=False,  # 未确认
@@ -202,7 +209,7 @@ def test_execute_high_risk_require_confirm():
     # 已确认的高危命令
     result = ArthasCommandExecutor.execute(
         connection,
-        'redefine /tmp/Service.class',
+        'heapdump /tmp/heap.hprof',
         skip_audit=True,
         skip_history=True,
         confirmed=True,  # 已确认

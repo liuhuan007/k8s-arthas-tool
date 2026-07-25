@@ -67,11 +67,11 @@ Task 12 已完成以下 8 组物理处置；保留本标题是为了维持文档
 | Toolbox spec | `docs/specs/05-toolbox.md` | `docs/archive/specs/05-toolbox.md` |
 | Port-forward conflict spec | `docs/specs/16b-tunnel-portforward-conflict-resolution.md` | `docs/archive/specs/16b-tunnel-portforward-conflict-resolution.md` |
 | Maintainability plan | `docs/plans/13-maintainability-plan.md` | `docs/archive/plans/13-maintainability-plan.md` |
-| Architecture review | `docs/archive/review/architecture-review.md` | `docs/review/architecture-review.md` |
-| Review sync status | `docs/archive/review/review-sync-status.md` | `docs/review/review-sync-status.md` |
+| Architecture review | `docs/archive/review/architecture-review.md` | `docs/archive/review/architecture-review.md` |
+| Review sync status | `docs/archive/review/review-sync-status.md` | `docs/archive/review/review-sync-status.md` |
 | Phase 7 architecture | `docs/archive/references/phase7-architecture.md` | `docs/references/phase7-architecture.md` |
 | Historical system design | `docs/archive/references/system_design.md` | `docs/references/system_design.md` |
-| Connection-pool compose plan | `docs/archive/compose/plans/2026-06-19-connection-pool.md` | `docs/compose/plans/2026-06-19-connection-pool.md` |
+| Connection-pool compose plan | `docs/archive/plans/2026-06-19-connection-pool.md` | `docs/archive/plans/2026-06-19-connection-pool.md` |
 
 ### 4.2 建议归档但需先同步内容的文件
 
@@ -84,11 +84,11 @@ Task 12 已完成以下 8 组物理处置；保留本标题是为了维持文档
 | Agent 历史设计 | `docs/archive/specs/11-agent-integration-architecture.md` | 已归档；仍有效的 Provider 兼容边界已进入 roadmap 与 15，12 当前能力治理权威保持 active。 |
 | 旧专项方案 | `docs/specs/2026-06-19-connection-pool-redesign.md` | 若已实现或被当前连接设计吸收，移入 archive。 |
 | 旧计划 | `docs/plans/01-connection-center-plan.md` 到 `10-implementation-plan.md`、`docs/archive/plans/12-skill-registry-plan.md`、`docs/plans/13-maintainability-plan.md`、`docs/plans/14-performance-plan.md` | 保留 `00-implementation-master-plan.md`、当前 `11-intelligent-diagnosis-platform-roadmap.md` 和仍有效的 13/14 模块计划；退休 Skill plan 的归档目标明确为 `docs/archive/plans/12-skill-registry-plan.md`。 |
-| 历史评审 | `docs/review/**` | 评审记录只保留 archive，不进入 active。 |
+| 历史评审 | `docs/archive/review/**` | 评审记录只保留 archive，不进入 active。 |
 | 早期参考 | `docs/references/03-diagnosis-center-agent-sdk.md`、`15/16/17-phase*.md` | 移入 archive；当前 Agent 方向以 15 号文档为准。 |
-| compose 草案 | `docs/compose/**` | 全部归档；active 不保留临时 mockup / compose 草案。 |
+| compose 草案 | `docs/archive/plans/**`、`docs/archive/specs/**`、`docs/archive/demos/**` | 全部归档并已解散 compose 命名空间；active 不保留临时 mockup / compose 草案。 |
 | demo 草案 | `docs/demos/**` | 如不是当前 `static/demo/` 可运行入口，移入 archive。 |
-| superpowers 草案 | `docs/superpowers/**` | 如已沉淀到 specs/plans，移入 archive。 |
+| superpowers 草案 | `docs/archive/plans/**`、`docs/archive/specs/**` | 如已沉淀到 specs/plans，移入 archive，并已解散 superpowers 命名空间。 |
 
 ---
 
@@ -132,13 +132,13 @@ Task 12 已完成以下 8 组物理处置；保留本标题是为了维持文档
 | `docs/plans/11-agent-integration-plan.md` | 重命名并压缩为 `docs/plans/11-intelligent-diagnosis-platform-roadmap.md` | Scope、Session、SafetyGate、Task Center、Evidence、前端与阶段路线保留在新 roadmap；AgentScope 映射补入 roadmap/12/15 | 旧名称继续暗示 AI 助手独立产品，需改为平台路线图 |
 | `docs/specs/11-agent-integration-architecture.md` | 删除 active，保留 `docs/archive/specs/11-agent-integration-architecture.md` | archive 比 active 多 8 行状态头，其余正文逐行相同；Provider/配置/降级价值收敛到 roadmap 与 15，旧 Session/Tool 直连只保留历史 | 历史 Agent SDK 产品架构不再是 active 权威 |
 | `docs/plans/12-skill-registry-plan.md` | 删除 active，保留 `docs/archive/plans/12-skill-registry-plan.md` | archive 比 active 多 8 行状态头，其余正文逐行相同；当前发布/执行状态与 SKILL.md 正文 gap 合并到 12 spec 和 roadmap | 旧实施计划已被 active 12 spec 与平台 roadmap 覆盖 |
-| `docs/superpowers/plans/2026-07-09-agent-harness-phase0-contract-plan.md` | 原样移入 `docs/archive/superpowers/plans/` | Phase 0 的 Session/Event/Evidence 契约已实现在 Harness，并在 15 与 roadmap 总结 | Phase 0 已完成，不再作为当前主计划 |
-| `docs/compose/plans/2026-06-19-connection-pool.md` / archive | 删除 active，保留 archive | exact duplicate，无独有内容 | compose 草案属于历史材料 |
+| `docs/archive/plans/2026-07-09-agent-harness-phase0-contract-plan.md` | 原样移入 `docs/archive/plans/` | Phase 0 的 Session/Event/Evidence 契约已实现在 Harness，并在 15 与 roadmap 总结 | Phase 0 已完成，不再作为当前主计划 |
+| `docs/archive/plans/2026-06-19-connection-pool.md` / archive | 删除 active，保留 archive | exact duplicate，无独有内容 | compose 草案属于历史材料 |
 | `docs/plans/13-maintainability-plan.md` / archive | 保留 active，删除 archive | exact duplicate，无独有内容 | active 模块计划仍是当前维护入口，archive 副本冗余 |
 | `docs/references/phase7-architecture.md` / archive | 删除 active，保留 archive | exact duplicate，无独有内容 | 早期 phase 参考仅保留历史追溯 |
 | `docs/references/system_design.md` / archive | 删除 active，保留 archive | exact duplicate，无独有内容 | 旧系统设计已被 01/15 权威替代 |
-| `docs/review/architecture-review.md` / archive | 删除 active，保留 archive | exact duplicate，无独有内容 | review 记录不作为 active 决策入口 |
-| `docs/review/review-sync-status.md` / archive | 删除 active，保留 archive | exact duplicate，无独有内容 | review 同步状态只保留历史 |
+| `docs/archive/review/architecture-review.md` / archive | 删除 active，保留 archive | exact duplicate，无独有内容 | review 记录不作为 active 决策入口 |
+| `docs/archive/review/review-sync-status.md` / archive | 删除 active，保留 archive | exact duplicate，无独有内容 | review 同步状态只保留历史 |
 | `docs/specs/05-toolbox.md` / archive | 保留 active，删除 archive | exact duplicate，无独有内容 | 05 仍是工具箱 active 规格 |
 | `docs/specs/16b-tunnel-portforward-conflict-resolution.md` / archive | 保留 active，删除 archive | exact duplicate，无独有内容 | 16b 仍是当前冲突处理规格 |
 
@@ -153,7 +153,7 @@ Task 12 已完成以下 8 组物理处置；保留本标题是为了维持文档
 - Markdown documents: 104（active 55、archive 49）。
 - Exact active/archive duplicate groups: 0。
 - Broken relative Markdown links: 0。
-- Old filename observations: 1；`docs/review/data-model-review.md -> 06-data-model.md` 是历史 review 事实，不是 active authority 或加载引用。
+- Old filename observations: 1；`docs/archive/review/data-model-review.md -> 06-data-model.md` 是历史 review 事实，不是 active authority 或加载引用。
 - 当前 roadmap：`docs/plans/11-intelligent-diagnosis-platform-roadmap.md`。
 - 当前 Agent authority：`docs/specs/15-intelligent-diagnosis-agent-platform.md`。
 
@@ -161,7 +161,7 @@ Task 12 已完成以下 8 组物理处置；保留本标题是为了维持文档
 
 - Renamed: `docs/plans/11-agent-integration-plan.md` → `docs/plans/11-intelligent-diagnosis-platform-roadmap.md`。
 - Renamed: 旧 JVM 单域 15 号规格 → `docs/specs/15-intelligent-diagnosis-agent-platform.md`。
-- Archived and removed from active: `docs/specs/11-agent-integration-architecture.md`、`docs/plans/12-skill-registry-plan.md`、`docs/superpowers/plans/2026-07-09-agent-harness-phase0-contract-plan.md`。
+- Archived and removed from active: `docs/specs/11-agent-integration-architecture.md`、`docs/plans/12-skill-registry-plan.md`、`docs/archive/plans/2026-07-09-agent-harness-phase0-contract-plan.md`。
 - Exact duplicate disposal: 8 groups completed as listed in 4.1 and 7。
 
 ### Deferred Documentation Work

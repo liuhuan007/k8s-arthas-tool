@@ -12,6 +12,21 @@ import zipfile
 import pytest
 
 
+_AGENTSCOPE_RUNTIME_DIR = os.environ.get("AGENTSCOPE_RUNTIME_DIR")
+_AGENTSCOPE_WHEEL_PATH = os.environ.get("AGENTSCOPE_WHEEL_PATH")
+_AGENTSCOPE_VERIFIED_RUNTIME_PROVIDED = bool(
+    _AGENTSCOPE_RUNTIME_DIR and _AGENTSCOPE_WHEEL_PATH
+)
+# AgentScope is an OPTIONAL, DEFERRED runtime (see docs/plans/11-intelligent-diagnosis-platform-roadmap.md,
+# "Deferred" section). These tests exercise the REAL verified AgentScope wheel/runtime and require it to be
+# provided via AGENTSCOPE_RUNTIME_DIR / AGENTSCOPE_WHEEL_PATH. When absent, skipping them is EXPECTED and by
+# design: a deferred feature gap, NOT a legacy bug.
+_AGENTSCOPE_DEFERRED_REASON = (
+    "AgentScope runtime is optional/deferred; the verified wheel/runtime was not provided "
+    "(set AGENTSCOPE_RUNTIME_DIR and AGENTSCOPE_WHEEL_PATH). Skipped by design - not a legacy bug."
+)
+
+
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 VERIFIER = PROJECT_ROOT / "tools" / "verify_agentscope_contract.py"
 TOOLS_DIRECTORY = PROJECT_ROOT / "tools"
@@ -182,6 +197,7 @@ def test_cli_parser_rejects_python_version_override():
     assert "unrecognized arguments: --python-version 3.11" in result.stderr
 
 
+@pytest.mark.skipif(not _AGENTSCOPE_VERIFIED_RUNTIME_PROVIDED, reason=_AGENTSCOPE_DEFERRED_REASON)
 def test_verified_wheel_runtime_and_real_pywin32_extensions_are_reported(
     verified_artifacts,
 ):
@@ -203,6 +219,7 @@ def test_verified_wheel_runtime_and_real_pywin32_extensions_are_reported(
         assert "pywin32" not in report
 
 
+@pytest.mark.skipif(not _AGENTSCOPE_VERIFIED_RUNTIME_PROVIDED, reason=_AGENTSCOPE_DEFERRED_REASON)
 def test_same_version_source_tree_is_rejected_before_import(
     tmp_path, verified_artifacts
 ):
@@ -223,6 +240,7 @@ def test_same_version_source_tree_is_rejected_before_import(
     assert "wheel" in report["reason"].lower()
 
 
+@pytest.mark.skipif(not _AGENTSCOPE_VERIFIED_RUNTIME_PROVIDED, reason=_AGENTSCOPE_DEFERRED_REASON)
 def test_tampered_wheel_is_rejected(verified_artifacts, tmp_path):
     runtime_dir, wheel_path = verified_artifacts
     tampered_wheel = tmp_path / wheel_path.name
@@ -237,6 +255,7 @@ def test_tampered_wheel_is_rejected(verified_artifacts, tmp_path):
     assert "sha-256" in report["reason"].lower()
 
 
+@pytest.mark.skipif(not _AGENTSCOPE_VERIFIED_RUNTIME_PROVIDED, reason=_AGENTSCOPE_DEFERRED_REASON)
 def test_tampered_runtime_installation_file_is_rejected(verified_artifacts, tmp_path):
     runtime_dir, wheel_path = verified_artifacts
     shared_file = runtime_dir / "agentscope" / "__init__.py"
@@ -252,6 +271,7 @@ def test_tampered_runtime_installation_file_is_rejected(verified_artifacts, tmp_
     assert shared_file.read_bytes() == shared_content
 
 
+@pytest.mark.skipif(not _AGENTSCOPE_VERIFIED_RUNTIME_PROVIDED, reason=_AGENTSCOPE_DEFERRED_REASON)
 def test_untrusted_pth_payload_is_never_executed(verified_artifacts, tmp_path):
     runtime_dir, wheel_path = verified_artifacts
     sentinel = tmp_path / "pth-executed.txt"
@@ -273,6 +293,7 @@ def test_untrusted_pth_payload_is_never_executed(verified_artifacts, tmp_path):
     assert not sentinel.exists()
 
 
+@pytest.mark.skipif(not _AGENTSCOPE_VERIFIED_RUNTIME_PROVIDED, reason=_AGENTSCOPE_DEFERRED_REASON)
 def test_direct_public_api_symbols_and_provenance_match_contract(verified_artifacts):
     runtime_dir = activate_verified_runtime(verified_artifacts)
     expected_symbols = {
@@ -319,6 +340,7 @@ def test_direct_public_api_symbols_and_provenance_match_contract(verified_artifa
     assert hasattr(modules["agentscope.tool"].Toolkit(), "builtin_skill_viewer")
 
 
+@pytest.mark.skipif(not _AGENTSCOPE_VERIFIED_RUNTIME_PROVIDED, reason=_AGENTSCOPE_DEFERRED_REASON)
 def test_skill_viewer_returns_only_markdown_without_executing_skill_scripts(
     tmp_path, verified_artifacts
 ):

@@ -4,27 +4,45 @@ from flask import Blueprint, request, jsonify
 from flask_login import login_user, logout_user, current_user, login_required
 
 from services.auth_service import AuthService
+from services.ldap_service import LdapService
 
 auth_bp = Blueprint('auth', __name__, url_prefix='/api/auth')
 
 
 @auth_bp.route('/login', methods=['POST'])
 def login():
-    """用户登录"""
+    """用户登录（支持 local 与 ldap）"""
     data = request.json or {}
     username = data.get('username', '').strip()
     password = data.get('password', '')
-    
-    user, error = AuthService.login(username, password)
-    
+    auth_type = data.get('auth_type', 'local').strip().lower()
+
+    if auth_type not in ('local', 'ldap'):
+        return jsonify({'error': '不支持的认证类型'}), 400
+
+    # 未启用 LDAP 时拒绝 LDAP 登录
+    if auth_type == 'ldap' and not LdapService.is_enabled():
+        return jsonify({'error': 'LDAP 认证未启用'}), 400
+
+    user, error = AuthService.login(username, password, auth_type=auth_type)
+
     if error:
         return jsonify({'error': error}), 401
-    
+
     login_user(user)
-    
+
     return jsonify({
         'ok': True,
         'user': user.to_dict()
+    })
+
+
+@auth_bp.route('/config', methods=['GET'])
+def auth_config():
+    """返回前端需要的认证配置（不含敏感密码）"""
+    return jsonify({
+        'ldap_enabled': LdapService.is_enabled(),
+        'ldap': LdapService.get_settings(),
     })
 
 

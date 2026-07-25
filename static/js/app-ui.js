@@ -2108,7 +2108,8 @@ function renderConnList() {
     // 运行时信息行（补充：从当前连接状态获取，以防旧缓存中缺失）
     let runtimeLine = '';
     if (rt) {
-      runtimeLine = `<div class="conn-runtime">${_rtIcon(rt.type)} ${rt.type}${rt.version ? ' ' + rt.version : ''}${c.java_pid ? ' · PID ' + c.java_pid : ''}</div>`;
+      const rtLabel = rt.type === 'unknown' ? '未知' : rt.type;
+      runtimeLine = `<div class="conn-runtime" title="${esc(rt.type)}${rt.version ? ' ' + esc(rt.version) : ''}">${_rtIcon(rt.type)} ${rtLabel}${rt.version ? ' ' + rt.version : ''}${c.java_pid ? ' · PID ' + c.java_pid : ''}</div>`;
     } else if (isActive && window._runtimeInfo) {
       // 旧连接缓存中无运行时，但从当前连接状态补充
       const ri = window._runtimeInfo;
@@ -2116,7 +2117,8 @@ function renderConnList() {
         const rt2type = ri.type || ri.runtime_type;
         const rt2ver = ri.version || ri.runtime_version || '';
         const rt2pid = ri.java_pid || '';
-        runtimeLine = `<div class="conn-runtime">${_rtIcon(rt2type)} ${rt2type}${rt2ver ? ' ' + rt2ver : ''}${rt2pid ? ' · PID ' + rt2pid : ''}</div>`;
+        const rt2Label = rt2type === 'unknown' ? '未知' : rt2type;
+        runtimeLine = `<div class="conn-runtime" title="${esc(rt2type)}${rt2ver ? ' ' + esc(rt2ver) : ''}">${_rtIcon(rt2type)} ${rt2Label}${rt2ver ? ' ' + rt2ver : ''}${rt2pid ? ' · PID ' + rt2pid : ''}</div>`;
       }
     }
 

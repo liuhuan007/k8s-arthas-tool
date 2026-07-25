@@ -44,6 +44,7 @@ from services.authorization_service import AuthorizationService
 from backend.core.parameter_validator import ParameterValidator
 from backend.core.command_builder import build_command
 from services.audit_service import AuditService
+from services.tool_distribution_gateway import tool_distribution_gateway
 from services.run_log_store import DEFAULT_RUN_LOG_ROOT, RunLogStore, build_result_payload
 from services.task_execution_gateway import TaskExecutionGateway, task_execution_metadata
 
@@ -376,6 +377,7 @@ def _get_active_arthas_connection(connection_id: str, connection_row: Optional[D
 _ALLOWED_RUNTIMES = {'python', 'shell'}
 _ALLOWED_EXECUTION_MODES = {'node', 'pod'}
 _ALLOWED_EXECUTION_SOURCES = {'inline_script', 'script_template', 'tool_package', 'diagnosis_capability', 'mcp_tool'}
+_ALLOWED_TARGET_TYPES = {'node', 'pod', 'service', 'connection', 'namespace'}
 _TASK_CENTER_MCP_TOOLS = {
     'jvm_dashboard',
     'thread_top',
@@ -798,6 +800,13 @@ def _normalize_execution_source(value: Any) -> Optional[str]:
     }
     source = aliases.get(source, source)
     return source if source in _ALLOWED_EXECUTION_SOURCES else None
+
+
+def _normalize_target_type(value: Any) -> str:
+    target_type = (value or '').strip().lower()
+    if not target_type:
+        return 'node'
+    return target_type if target_type in _ALLOWED_TARGET_TYPES else 'node'
 
 
 class _TaskSourceError(ValueError):
@@ -4175,11 +4184,20 @@ def list_tool_packages():
 @login_required
 def list_tool_options():
     source_filter = (request.args.get('source') or 'all').strip().lower()
+    query = (request.args.get('q') or '').strip()
+    try:
+        limit = max(1, min(int(request.args.get('limit') or 50), 200))
+        offset = max(0, int(request.args.get('offset') or 0))
+    except (TypeError, ValueError):
+        limit, offset = 50, 0
     try:
         options = get_user_tool_options(
             user_id=current_user.id,
             user_role=current_user.role if hasattr(current_user, 'role') else 'user',
             source_filter=source_filter,
+            query=query,
+            limit=limit,
+            offset=offset,
         )
     except ValueError:
         return _error('unsupported tool option source')
@@ -4192,6 +4210,10 @@ def list_tool_options():
     return jsonify({
         'ok': True,
         'source': source_filter,
+        'q': query,
+        'limit': limit,
+        'offset': offset,
+        'returned': len(options),
         'sources': source_counts,
         'options': options,
     })
@@ -4202,8 +4224,16 @@ def get_user_tool_options(
     user_role: Optional[str] = None,
     source_filter: str = 'all',
     scope: Any = None,
+    query: str = '',
+    limit: int = 200,
+    offset: int = 0,
 ) -> list[Dict[str, Any]]:
-    """Return Task Center option metadata without loopback HTTP or Flask globals."""
+    """Return Task Center option metadata without loopback HTTP or Flask globals.
+
+    P0 改进：支持关键字搜索（name/description LIKE）与分页（limit/offset），
+    并移除原先对每一行调用 ``_resolve_authoritative_task_source`` 造成的 N+1 回库；
+    列表场景的 source_revision_digest 直接由各 option 构造器基于已取出的行计算。
+    """
     source_filter = (source_filter or 'all').strip().lower()
     if source_filter not in {'all', 'tool_package', 'diagnosis_capability', 'script_template'}:
         raise ValueError('unsupported tool option source')
@@ -4213,6 +4243,12 @@ def get_user_tool_options(
             return []
         user_role = user.get('role') or 'user'
 
+    like_clause = ''
+    like_params: list[Any] = []
+    if query:
+        like_clause = " AND (p.name LIKE ? OR p.description LIKE ? OR p.usage_markdown LIKE ?) "
+        like_params = [f'%{query}%', f'%{query}%', f'%{query}%']
+
     options = []
 
     if source_filter in {'all', 'tool_package'}:
@@ -4221,26 +4257,18 @@ def get_user_tool_options(
             FROM tool_packages p
             LEFT JOIN script_templates t ON t.tool_package_id = p.id
             WHERE COALESCE(p.status, 'active') = 'active'
+            ''' + like_clause + '''
             GROUP BY p.id
             ORDER BY p.is_builtin DESC, p.updated_at DESC, p.id DESC
-        ''')
+            LIMIT ? OFFSET ?
+        ''', tuple(like_params + [limit, offset]))
         allow_metadata_only = user_role == 'admin'
         selectable_packages = []
         package_options = []
         for package in (_row_to_tool_package(row) for row in rows):
             if not _tool_package_is_task_selectable(package, allow_metadata_only):
                 continue
-            try:
-                resolved = _resolve_authoritative_task_source(
-                    {'execution_source': 'tool_package', 'tool_package_id': package.get('id')},
-                    user_id=user_id,
-                    require_digest=False,
-                    require_execution_adapter=False,
-                )
-            except _TaskSourceError:
-                continue
             option = _tool_package_to_option(package)
-            option['source_revision_digest'] = resolved['source_revision_digest']
             selectable_packages.append(package)
             package_options.append(option)
         if scope is not None:
@@ -4268,54 +4296,45 @@ def get_user_tool_options(
         options.extend(package_options)
 
     if source_filter in {'all', 'script_template'}:
+        template_like = ''
+        template_params: list[Any] = []
+        if query:
+            template_like = " AND (t.name LIKE ? OR t.description LIKE ?) "
+            template_params = [f'%{query}%', f'%{query}%']
         rows = db.fetch_all('''
             SELECT t.*, p.name AS tool_package_name,
                    c.status AS capability_status
             FROM script_templates t
             LEFT JOIN tool_packages p ON p.id = t.tool_package_id
             LEFT JOIN diagnosis_capabilities c ON c.id = t.capability_id
+            WHERE 1=1
+            ''' + template_like + '''
             ORDER BY t.updated_at DESC, t.id DESC
-        ''')
+            LIMIT ? OFFSET ?
+        ''', tuple(template_params + [limit, offset]))
         template_options = []
         for row in rows:
-            try:
-                resolved = _resolve_authoritative_task_source(
-                    {'execution_source': 'script_template', 'template_id': row.get('id')},
-                    user_id=user_id,
-                    require_digest=False,
-                    require_execution_adapter=False,
-                )
-            except _TaskSourceError:
-                continue
             option = _template_to_option(row)
-            option['source_revision_digest'] = resolved['source_revision_digest']
             template_options.append(option)
         options.extend(template_options)
 
     if source_filter in {'all', 'diagnosis_capability'}:
         where_clauses = ["COALESCE(status, 'active') = 'active'"]
-        params = []
+        params: list[Any] = []
+        if query:
+            where_clauses.append("(name LIKE ? OR description LIKE ?)")
+            params.extend([f'%{query}%', f'%{query}%'])
         actor = SimpleNamespace(id=user_id, is_admin=user_role == 'admin')
         access_sql, access_params = AuthorizationService.capability_access_filter(actor)
         where_clauses.append(access_sql)
         params.extend(access_params)
         rows = db.fetch_all(
-            f"SELECT * FROM diagnosis_capabilities WHERE {' AND '.join(where_clauses)} ORDER BY level, category, id",
-            tuple(params)
+            f"SELECT * FROM diagnosis_capabilities WHERE {' AND '.join(where_clauses)} ORDER BY level, category, id LIMIT ? OFFSET ?",
+            tuple(params + [limit, offset])
         )
         capability_options = []
         for row in rows:
-            try:
-                resolved = _resolve_authoritative_task_source(
-                    {'execution_source': 'diagnosis_capability', 'capability_id': row.get('id')},
-                    user_id=user_id,
-                    require_digest=False,
-                    require_execution_adapter=False,
-                )
-            except _TaskSourceError:
-                continue
             option = _capability_to_option(row)
-            option['source_revision_digest'] = resolved['source_revision_digest']
             capability_options.append(option)
         options.extend(capability_options)
     return options
@@ -4658,6 +4677,7 @@ def distribute_tool_package(package_id: int):
 
     data = request.json or {}
     artifact_system = (data.get('artifact_system') or data.get('system') or '').strip().lower()
+    artifact_id = data.get('artifact_id')
     try:
         target = _validate_pod_target(data)
         install_path = _validate_tool_install_path(
@@ -4673,6 +4693,7 @@ def distribute_tool_package(package_id: int):
             f"工具文件不存在: {row.get('file_path') or ''}",
             row.get('file_path') or '',
             artifact_system,
+            artifact_id=artifact_id,
         )
         return _error('离线工具文件不存在，请先上传或检查服务器内置路径', 404)
     if row.get('tool_type') == 'arthas' and not install_path.endswith('.jar'):
@@ -4702,7 +4723,8 @@ def distribute_tool_package(package_id: int):
             package_id, target, install_path, local_sha256,
             'failed', f'创建 Pod 目录失败: {err_mkdir or out_mkdir}',
             err_mkdir or '',
-            package_name=row.get('name', '')
+            package_name=row.get('name', ''),
+            artifact_id=artifact_id,
         )
         return _error(f'创建 Pod 目录失败: {err_mkdir or out_mkdir}', 500)
 
@@ -4716,7 +4738,8 @@ def distribute_tool_package(package_id: int):
             package_id, target, install_path, local_sha256,
             'failed', f'分发文件失败: {err_cp or out_cp}',
             err_cp or '',
-            package_name=row.get('name', '')
+            package_name=row.get('name', ''),
+            artifact_id=artifact_id,
         )
         return _error(f'分发文件失败: {err_cp or out_cp}', 500)
 
@@ -4754,7 +4777,8 @@ def distribute_tool_package(package_id: int):
         package_id, target, install_path, local_sha256,
         distribution_status, error_msg, stderr,
         pod_sha256, pod_file_size, pod_check_status,
-        package_name=row.get('name', '')
+        package_name=row.get('name', ''),
+        artifact_id=artifact_id,
     )
 
     # 审计日志已在 _record_distribution 中记录
@@ -4788,11 +4812,18 @@ def _record_distribution(
     pod_file_size: str = '',
     pod_check_status: str = '',
     package_name: str = '',
+    artifact_id: Any = None,
 ) -> None:
     """记录工具包分发历史。"""
     try:
+        _artifact_id = None
+        try:
+            _artifact_id = int(artifact_id) if artifact_id is not None else None
+        except (TypeError, ValueError):
+            _artifact_id = None
         db.insert('tool_package_distributions', {
             'package_id': package_id,
+            'artifact_id': _artifact_id,
             'user_id': current_user.id,
             'target_cluster': target.get('cluster_name', ''),
             'target_namespace': target.get('namespace', ''),
@@ -4820,7 +4851,7 @@ def _record_distribution(
 
 def _record_tool_distribution(tool_row: Dict[str, Any], target: Dict[str, str], install_path: str,
                               status: str, error_message: str = '', stderr: str = '',
-                              artifact_system: str = '') -> None:
+                              artifact_system: str = '', artifact_id: Any = None) -> None:
     """把工具分发结果统一写入分发历史。"""
     local_sha256 = ''
     artifact = _select_tool_artifact(tool_row, artifact_system)
@@ -4836,6 +4867,7 @@ def _record_tool_distribution(tool_row: Dict[str, Any], target: Dict[str, str], 
         error_message,
         stderr,
         package_name=tool_row.get('name', ''),
+        artifact_id=artifact_id,
     )
 
 
@@ -5098,15 +5130,39 @@ def distribute_single_tool():
     }
 
     artifact_system = (data.get('artifact_system') or data.get('system') or '').strip().lower()
+    artifact_id = data.get('artifact_id')
     try:
-        start_time = time.time()
-        _do_distribute(tool_row, target['cluster_name'], target['namespace'],
-                       target['pod_name'], _target_container_name(target), install_path, artifact_system)
-        duration_ms = int((time.time() - start_time) * 1000)
-        _record_tool_distribution(tool_row, dist_target, install_path, 'success', artifact_system=artifact_system)
-        return jsonify({'ok': True, 'duration_ms': duration_ms, 'artifact_system': artifact_system})
+        result = tool_distribution_gateway.ensure_single(
+            tool_row=tool_row,
+            cluster=target['cluster_name'],
+            namespace=target['namespace'],
+            pod=target['pod_name'],
+            container=_target_container_name(target),
+            install_path=install_path,
+            artifact_id=artifact_id,
+            artifact_system=artifact_system,
+            strategy='manual',
+            actor=current_user,
+        )
+        if result.get('status') == 'failed':
+            return _error(result.get('error_message') or '分发失败', 500)
+        return jsonify({
+            'ok': True,
+            'package_id': result.get('package_id'),
+            'artifact_id': result.get('artifact_id'),
+            'target': result.get('target'),
+            'install_path': result.get('install_path'),
+            'local_sha256': result.get('local_sha256'),
+            'pod_sha256': result.get('pod_sha256'),
+            'pod_check_status': result.get('pod_check_status'),
+            'sha256_match': result.get('sha256_match'),
+            'status': result.get('status'),
+            'duration_ms': result.get('duration_ms'),
+            'distribution_id': result.get('distribution_id'),
+            'artifact_system': artifact_system,
+        })
     except Exception as e:
-        _record_tool_distribution(tool_row, dist_target, install_path, 'failed', str(e), str(e), artifact_system)
+        _record_tool_distribution(tool_row, dist_target, install_path, 'failed', str(e), str(e), artifact_system, artifact_id=artifact_id)
         return _error(f'分发失败: {e}', 500)
 
 
@@ -5117,89 +5173,112 @@ def distribute_single_tool():
 @task_bp.route('/batch-distribute', methods=['POST'])
 @login_required
 def batch_distribute():
-    """批量分发工具到多个 Pod"""
+    """批量分发工具到多个 Pod。
+
+    支持三种目标描述（``target_type``）：
+    - ``pods``（默认）：显式 Pod 列表 ``targets=[{cluster_name, namespace, pod_name, container_name}]``；
+    - ``namespace``：``cluster_name`` + ``namespace``（可选 ``label_selector``）自动展开为 Pod 列表；
+    - ``selector``：``cluster_name`` + ``label_selector`` 跨 Namespace 按标签筛选 Pod。
+
+    返回结构统一为 ``results`` 数组，每项包含目标 Pod、状态、错误信息、``duration_ms``、
+    ``distribution_id``、``artifact_id`` 与 ``sha256_match``。
+    """
     data = request.get_json(force=True)
     tool_ids = data.get('tool_ids', [])
-    tool_type = data.get('tool_type', 'binary')
-    targets = data.get('targets', [])
+    targets_raw = data.get('targets', [])
+    target_type = (data.get('target_type') or 'pods').strip().lower()
     requested_install_path = data.get('install_path')
     requested_artifact_system = (data.get('artifact_system') or data.get('system') or '').strip().lower()
+    requested_artifact_id = data.get('artifact_id')
+    strategy = (data.get('strategy') or 'auto_on_missing').strip().lower()
 
-    if not tool_ids or not targets:
-        return _error('请选择工具和目标 Pod')
+    if not tool_ids:
+        return _error('请选择至少一个工具')
+    if target_type == 'pods' and not targets_raw:
+        return _error('请选择目标 Pod')
 
-    batch_id = f"batch-{datetime.now().strftime('%Y%m%d-%H%M%S')}"
-    results = []
-
+    # 加载工具行
+    tool_rows: Dict[int, Dict[str, Any]] = {}
     for tool_id in tool_ids:
-        tool_row = db.fetch_one('SELECT * FROM tool_packages WHERE id = ?', (tool_id,))
-        if not tool_row:
-            continue
-        tool_name = tool_row.get('name', f'tool-{tool_id}')
         try:
-            install_path = _validate_tool_install_path(
-                requested_install_path or tool_row.get('install_path') or _DEFAULT_ARTHAS_INSTALL_PATH
-            )
-        except ValueError as exc:
-            results.append({
-                'tool': tool_name,
-                'pod': '',
-                'status': 'failed',
-                'error': str(exc),
-            })
+            tid = int(tool_id)
+        except (TypeError, ValueError):
             continue
+        tool_row = db.fetch_one('SELECT * FROM tool_packages WHERE id = ?', (tid,))
+        if tool_row and tool_row.get('status') in ('active', 'inactive'):
+            tool_rows[tid] = tool_row
+    if not tool_rows:
+        return _error('没有可分发工具（工具不存在或状态不可分发）', 404)
 
-        for target in targets:
-            cluster = target.get('cluster') or target.get('cluster_name') or ''
-            namespace = target.get('namespace', 'default')
-            pod = target.get('pod') or target.get('pod_name') or ''
-            container = target.get('container_name') or target.get('container') or ''
-            artifact_system = (target.get('artifact_system') or target.get('system') or requested_artifact_system).strip().lower()
-            dist_target = {
-                'cluster_name': cluster,
-                'namespace': namespace,
-                'pod_name': pod,
-                'container_name': container,
-            }
+    # 展开目标
+    try:
+        if target_type == 'pods':
+            expanded_targets = tool_distribution_gateway.expand_targets(
+                target_type='pods',
+                cluster='',
+                pods=targets_raw,
+                actor=current_user,
+            )
+        else:
+            expanded_targets = tool_distribution_gateway.expand_targets(
+                target_type=target_type,
+                cluster=(data.get('cluster_name') or ''),
+                namespace=(data.get('namespace') or ''),
+                label_selector=(data.get('label_selector') or ''),
+                actor=current_user,
+            )
+    except PermissionError as exc:
+        return _error(str(exc), 403)
+    except ValueError as exc:
+        return _error(str(exc))
 
-            # 执行分发
-            try:
-                auth_err, auth_code = AuthorizationService.require_namespace_access(
-                    current_user, cluster, namespace)
-                if auth_err:
-                    raise PermissionError(auth_err.get('error') or f'namespace access denied ({auth_code})')
-                start_time = time.time()
-                _do_distribute(tool_row, cluster, namespace, pod, container, install_path, artifact_system)
-                duration_ms = int((time.time() - start_time) * 1000)
-                _record_tool_distribution(tool_row, dist_target, install_path, 'success', artifact_system=artifact_system)
-                results.append({
-                    'tool': tool_name,
-                    'pod': pod,
-                    'status': 'success',
-                    'artifact_system': artifact_system,
-                    'duration_ms': duration_ms,
-                })
-            except Exception as e:
-                _record_tool_distribution(tool_row, dist_target, install_path, 'failed', str(e), str(e), artifact_system)
-                results.append({
-                    'tool': tool_name,
-                    'pod': pod,
-                    'status': 'failed',
-                    'artifact_system': artifact_system,
-                    'error': str(e),
-                })
+    if not expanded_targets:
+        return _error('未解析到任何目标 Pod，请检查 Namespace 或标签选择器')
+
+    # 通过网关统一分发（含幂等锁与 artifact_id 记录）
+    raw_results = tool_distribution_gateway.distribute(
+        tool_rows=tool_rows,
+        targets=expanded_targets,
+        artifact_id=requested_artifact_id,
+        install_path=requested_install_path,
+        artifact_system=requested_artifact_system,
+        strategy=strategy,
+        actor=current_user,
+    )
+
+    results = []
+    for r in raw_results:
+        t = r.get('target', {})
+        results.append({
+            'package_id': r.get('package_id'),
+            'tool': r.get('package_name') or f"tool-{r.get('package_id')}",
+            'artifact_id': r.get('artifact_id'),
+            'cluster_name': t.get('cluster_name'),
+            'namespace': t.get('namespace'),
+            'pod': t.get('pod_name'),
+            'container_name': t.get('container_name'),
+            'install_path': r.get('install_path'),
+            'status': r.get('status'),
+            'sha256_match': r.get('sha256_match'),
+            'distribution_id': r.get('distribution_id'),
+            'duration_ms': r.get('duration_ms'),
+            'error': r.get('error_message') or '',
+        })
 
     success_count = sum(1 for r in results if r['status'] == 'success')
     failed_count = sum(1 for r in results if r['status'] == 'failed')
+    skipped_count = sum(1 for r in results if r['status'] == 'skipped')
 
     return jsonify({
-        'batch_id': batch_id,
+        'batch_id': f"batch-{datetime.now().strftime('%Y%m%d-%H%M%S')}",
+        'target_type': target_type,
         'total': len(results),
+        'expanded_pods': len(expanded_targets),
         'results': results,
         'summary': {
             'success': success_count,
             'failed': failed_count,
-            'skipped': 0,
+            'skipped': skipped_count,
         }
     })
 
@@ -5362,6 +5441,7 @@ def _build_task_definition_payload(
     # Direct callers may still use _build_task_definition_payload(data).
     name = (data.get('name') or '').strip()
     execution_mode = _validate_execution_mode(data.get('execution_mode') or 'node')
+    target_type = _normalize_target_type(data.get('target_type') or ('pod' if execution_mode == 'pod' else 'node'))
     runtime = _validate_runtime(data.get('runtime') or '') if data.get('runtime') else None
     template_id = _safe_int(data.get('template_id'))
     script_body = (data.get('script_body') or '').strip()
@@ -5533,11 +5613,17 @@ def _build_task_definition_payload(
     task_payload = {
         'name': name,
         'execution_mode': execution_mode,
-        'template_id': template_id,
+        'execution_source': execution_source,
+        'tool_package_id': tool_package_id or None,
+        'tool_artifact_id': _safe_int(data.get('tool_artifact_id') or (source_snapshot or {}).get('artifact_id') or tool_option.get('tool_artifact_id')) or None,
+        'capability_id': capability_id or None,
+        'template_id': _safe_int(template_id) or None,
         'runtime': runtime,
         'script_body': script_body,
         'timeout_seconds': _normalize_timeout(data.get('timeout_seconds')),
         'params_json': _json_dumps(params_payload),
+        'source_snapshot_json': _json_dumps(source_snapshot or {}),
+        'target_type': target_type,
         'target_json': _json_dumps(target),
         'status': 'active',
     }

@@ -67,8 +67,8 @@
 
 - 当前文档集：104 个 Markdown 文件，其中 active 55 个、archive 49 个。
 - 当前权威入口使用 `docs/plans/11-intelligent-diagnosis-platform-roadmap.md` 与 `docs/specs/15-intelligent-diagnosis-agent-platform.md`；旧 `11-agent-integration-plan.md`、`12-skill-registry-plan.md`、`11-agent-integration-architecture.md` 和 Phase 0 plan 不再是 active 文件。
-- 文档完整性扫描：0 个 active/archive exact duplicate group、0 个 broken relative link；保留 1 条 `docs/review/data-model-review.md` 中的历史旧文件名事实记录。
-- 最终实施审计与验证证据见 `.superpowers/sdd/task-13-report.md` 和 `docs/superpowers/plans/2026-07-18-intelligent-diagnosis-platform-and-docs-consolidation-plan.md`。
+- 文档完整性扫描：0 个 active/archive exact duplicate group、0 个 broken relative link；保留 1 条 `docs/archive/review/data-model-review.md` 中的历史旧文件名事实记录。
+- 最终实施审计与验证证据见 `.superpowers/sdd/task-13-report.md` 和 `docs/archive/plans/2026-07-18-intelligent-diagnosis-platform-and-docs-consolidation-plan.md`。
 - `agentscope-ai/skills` 是编码助手知识包仓库，不是 AgentScope Python 运行时或本项目 Marketplace。当前权威文档锁定 `agentscope==2.0.4.post1` / Python 3.11+；完整 Skill 导入和真实 MCP 隔离执行仍是后续路线，不能写成已完成。
 - P0 只允许受控单角色 adapter 和纯数据 capability descriptors/proposals；不向 AgentScope 暴露 live MCP client、执行器、凭据、数据库或 Evidence writer。真实动作仍经过 `CapabilityRegistry -> SafetyGate -> ActionExecutor -> Task Center -> task_logs.id（对外 run_id） -> Evidence`。
 

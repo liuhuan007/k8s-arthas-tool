@@ -611,7 +611,8 @@ def test_scope_report_and_drawer_contracts_are_implemented_without_legacy_fallba
     assert "pending_review" in agent
     assert "onEvidenceSelect" in report
     assert "inert" in shell and "focusin" in shell
-    assert "diagnosis-agent-top-entry" in shell
+    assert "diagnosis-agent-fab" in shell
+    assert "diagnosis-agent-top-entry" not in shell
     assert "document.body.children" in shell and "backgroundNodes" in shell
 
 

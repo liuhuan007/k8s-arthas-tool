@@ -36,7 +36,7 @@ REQUIRED_PRODUCTION_ROLE_KEYS = frozenset(
     }
 )
 
-DEFAULT_AGENT_CONFIG_ROOT = Path(__file__).resolve().parents[2] / "config" / "agents"
+DEFAULT_AGENT_CONFIG_ROOT = Path(__file__).resolve().parents[2] / "data" / "config" / "agents"
 DEFAULT_DIAGNOSIS_ROLE_CONFIG_ROOT = DEFAULT_AGENT_CONFIG_ROOT / "diagnosis" / "roles"
 
 

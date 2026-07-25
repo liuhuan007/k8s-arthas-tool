@@ -3,10 +3,14 @@ class PageShell {
   constructor() { this.lastFocusedElement = null; this.backgroundNodes = []; this.focusHandler = this.trapFocus.bind(this); this.init(); }
   init() { this.renderHeader(); this.renderDiagnosisDrawer(); document.addEventListener('keydown', (event) => { if (event.key === 'Escape') this.closeDiagnosisDrawer(); }); }
   renderHeader() {
-    if (document.getElementById('diagnosis-agent-entry') || document.getElementById('diagnosis-agent-top-entry')) return;
+    if (document.getElementById('diagnosis-agent-entry')) return;
     const entry = document.createElement('button');
-    entry.id = 'diagnosis-agent-entry'; entry.type = 'button'; entry.className = 'diagnosis-agent-entry'; entry.textContent = '智能诊断'; entry.setAttribute('aria-label', '打开智能诊断'); entry.addEventListener('click', () => this.openDiagnosisDrawer());
-    (document.querySelector('.tb-right') || document.querySelector('.header-right') || document.querySelector('.topbar') || document.body).appendChild(entry);
+    entry.id = 'diagnosis-agent-entry'; entry.type = 'button'; entry.className = 'diagnosis-agent-fab';
+    entry.innerHTML = '🤖';
+    entry.setAttribute('aria-label', '打开智能诊断');
+    entry.title = '智能诊断';
+    entry.addEventListener('click', () => this.openDiagnosisDrawer());
+    document.body.appendChild(entry);
   }
   renderDiagnosisDrawer() {
     if (document.getElementById('diagnosis-agent-drawer')) return;

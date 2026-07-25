@@ -8,7 +8,7 @@
 
 **Tech Stack:** Python, Flask, SQLite, 原生 JavaScript, HTML, CSS
 
-> **方案 C 对齐说明（2026-07-17）**：本文件保留早期诊断中心任务拆分用于追溯，但 Phase 0 的旧表重命名、逐列迁移和拆表 SQL 已失效，不得执行。当前数据库与执行闭环以 `docs/specs/06-data-model.md`、`docs/plans/03-task-center-plan.md` 和 `docs/superpowers/plans/2026-07-17-task-center-toolbox-closed-loop-implementation-plan.md` 为准。
+> **方案 C 对齐说明（2026-07-17）**：本文件保留早期诊断中心任务拆分用于追溯，但 Phase 0 的旧表重命名、逐列迁移和拆表 SQL 已失效，不得执行。当前数据库与执行闭环以 `docs/specs/06-data-model.md`、`docs/plans/03-task-center-plan.md` 和 `docs/archive/plans/2026-07-17-task-center-toolbox-closed-loop-implementation-plan.md` 为准。
 
 ---
 

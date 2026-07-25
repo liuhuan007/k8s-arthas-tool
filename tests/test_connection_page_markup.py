@@ -1,4 +1,5 @@
 import pytest
+from pathlib import Path
 from unittest.mock import patch
 from server import app
 
@@ -81,17 +82,16 @@ def test_workspace_pages_exist(authenticated_client):
             assert response.status_code == 200
 
 
-def test_ai_drawer_exists(authenticated_client):
-    """Test that AI drawer exists in all pages"""
-    with patch('server.current_user') as mock_user:
-        mock_user.is_authenticated = True
-        pages = ['/', '/connection-detail', '/terminal', '/monitor', '/filebrowser', '/diagnose', '/arthas-console', '/profiler', '/history']
-        for page in pages:
-            response = authenticated_client.get(page)
-            assert response.status_code == 200
-            html = response.data.decode()
-            assert 'ai-drawer' in html
-            assert 'ai-drawer-btn' in html
+def test_ai_entry_is_floating_ball():
+    """智能诊断入口已重构为悬浮球(FAB)，由 page-shell.js 注入，旧右上角入口已移除"""
+    root = Path(__file__).resolve().parent.parent
+    shell = (root / "static/js/components/page-shell.js").read_text(encoding="utf-8")
+    styles = (root / "static/css/components/diagnosis.css").read_text(encoding="utf-8")
+    assert "diagnosis-agent-fab" in shell
+    assert "diagnosis-agent-drawer" in shell
+    assert "diagnosis-agent-top-entry" not in shell
+    assert "diagnosis-agent-fab" in styles
+    assert "diagnosis-agent-drawer" in styles
 
 
 def test_status_bar_is_lightweight(authenticated_client):

@@ -2700,8 +2700,162 @@
   letter-spacing: .025em;
 }
 
-.diagnosis-agent-entry {
-  margin-left: 8px;
+/* 悬浮球入口（替代原右上角按钮） */
+.diagnosis-agent-fab {
+  position: fixed;
+  right: 22px;
+  bottom: 22px;
+  z-index: 1200;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 56px;
+  height: 56px;
+  min-width: 56px;
+  min-height: 56px;
+  padding: 0;
+  border-radius: 50%;
+  border: 1px solid rgba(14, 165, 255, .5);
+  background: radial-gradient(circle at 30% 25%, #2bc2ff, #0a7fd1 72%);
+  color: #fff;
+  font-size: 24px;
+  line-height: 1;
+  box-shadow: 0 12px 30px rgba(10, 127, 209, .45), 0 0 0 6px rgba(14, 165, 255, .12);
+  cursor: pointer;
+  transition: transform .18s ease, box-shadow .18s ease;
+}
+.diagnosis-agent-fab:hover {
+  transform: translateY(-2px) scale(1.05);
+  box-shadow: 0 16px 40px rgba(10, 127, 209, .55), 0 0 0 8px rgba(14, 165, 255, .16);
+}
+.diagnosis-agent-fab:active { transform: scale(.96); }
+.diagnosis-agent-fab:focus-visible { outline: 3px solid var(--diagnosis-agent-accent-soft, #66c7ff); outline-offset: 3px; }
+
+/* 抽屉内工作台高度自适应可视区域，下方内容区域独立滚动 */
+.diagnosis-agent-drawer #diagnosisAgentDrawerMount {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.diagnosis-agent-drawer .diagnosis-agent-workbench {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  overflow-x: hidden;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--ln2, #2d6fa3) transparent;
+}
+.diagnosis-agent-drawer .diagnosis-agent-workbench-header,
+.diagnosis-agent-drawer .diagnosis-agent-mobile-nav,
+.diagnosis-agent-drawer .diagnosis-agent-sessions,
+.diagnosis-agent-drawer .diagnosis-agent-context-banner,
+.diagnosis-agent-drawer .diagnosis-agent-scope,
+.diagnosis-agent-drawer .diagnosis-agent-task-progress,
+.diagnosis-agent-drawer .diagnosis-agent-composer {
+  flex-shrink: 0;
+}
+.diagnosis-agent-drawer #diagnosisAgentDrawerMount {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+}
+.diagnosis-agent-drawer .diagnosis-agent-workbench {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+}
+.diagnosis-agent-drawer .diagnosis-agent-layout {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: hidden;
+  grid-template-rows: minmax(0, 1fr);
+}
+.diagnosis-agent-drawer .diagnosis-agent-main,
+.diagnosis-agent-drawer .diagnosis-agent-results {
+  overflow-y: auto;
+  min-height: 0;
+  scrollbar-width: thin;
+  scrollbar-color: var(--ln2, #2d6fa3) transparent;
+}
+/* 任务进度区域（多步骤诊断时）独立滚动，避免把 composer 推下屏 */
+.diagnosis-agent-drawer .diagnosis-agent-task-progress {
+  max-height: min(42vh, 360px);
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--ln2, #2d6fa3) transparent;
+}
+/* 历史会话列表（在抽屉内）也用统一的滚动条样式 */
+.diagnosis-agent-drawer .diagnosis-agent-sessions {
+  scrollbar-width: thin;
+  scrollbar-color: var(--ln2, #2d6fa3) transparent;
+}
+
+/* 强化所有滚动条可见性：更宽、轨道可见、thumb 高对比 */
+.diagnosis-agent-drawer .diagnosis-agent-main::-webkit-scrollbar,
+.diagnosis-agent-drawer .diagnosis-agent-results::-webkit-scrollbar,
+.diagnosis-agent-drawer .diagnosis-agent-task-progress::-webkit-scrollbar,
+.diagnosis-agent-drawer .diagnosis-agent-sessions::-webkit-scrollbar,
+.diagnosis-agent-drawer .diagnosis-agent-workbench::-webkit-scrollbar,
+.diagnosis-agent-drawer #diagnosisAgentDrawerMount::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+  background: rgba(11, 31, 56, .55);
+}
+.diagnosis-agent-drawer .diagnosis-agent-main::-webkit-scrollbar-thumb,
+.diagnosis-agent-drawer .diagnosis-agent-results::-webkit-scrollbar-thumb,
+.diagnosis-agent-drawer .diagnosis-agent-task-progress::-webkit-scrollbar-thumb,
+.diagnosis-agent-drawer .diagnosis-agent-sessions::-webkit-scrollbar-thumb,
+.diagnosis-agent-drawer .diagnosis-agent-workbench::-webkit-scrollbar-thumb,
+.diagnosis-agent-drawer #diagnosisAgentDrawerMount::-webkit-scrollbar-thumb {
+  background: linear-gradient(180deg, #3a8fd0, #1e5a8f);
+  border: 2px solid transparent;
+  background-clip: padding-box;
+  border-radius: 6px;
+  min-height: 32px;
+}
+.diagnosis-agent-drawer .diagnosis-agent-main::-webkit-scrollbar-thumb:hover,
+.diagnosis-agent-drawer .diagnosis-agent-results::-webkit-scrollbar-thumb:hover,
+.diagnosis-agent-drawer .diagnosis-agent-task-progress::-webkit-scrollbar-thumb:hover,
+.diagnosis-agent-drawer .diagnosis-agent-sessions::-webkit-scrollbar-thumb:hover,
+.diagnosis-agent-drawer .diagnosis-agent-workbench::-webkit-scrollbar-thumb:hover,
+.diagnosis-agent-drawer #diagnosisAgentDrawerMount::-webkit-scrollbar-thumb:hover {
+  background: linear-gradient(180deg, #5fb1eb, #2c7bbd);
+  background-clip: padding-box;
+}
+.diagnosis-agent-drawer .diagnosis-agent-main::-webkit-scrollbar-track,
+.diagnosis-agent-drawer .diagnosis-agent-results::-webkit-scrollbar-track,
+.diagnosis-agent-drawer .diagnosis-agent-task-progress::-webkit-scrollbar-track,
+.diagnosis-agent-drawer .diagnosis-agent-sessions::-webkit-scrollbar-track,
+.diagnosis-agent-drawer .diagnosis-agent-workbench::-webkit-scrollbar-track,
+.diagnosis-agent-drawer #diagnosisAgentDrawerMount::-webkit-scrollbar-track {
+  background: rgba(11, 31, 56, .55);
+  border-radius: 6px;
+}
+
+/* 滚动区域渐隐遮罩：暗示有更多内容可滚动 */
+.diagnosis-agent-drawer .diagnosis-agent-main,
+.diagnosis-agent-drawer .diagnosis-agent-results,
+.diagnosis-agent-drawer .diagnosis-agent-task-progress,
+.diagnosis-agent-drawer .diagnosis-agent-sessions {
+  -webkit-mask-image: linear-gradient(180deg, transparent 0, #000 18px, #000 calc(100% - 18px), transparent 100%);
+  mask-image: linear-gradient(180deg, transparent 0, #000 18px, #000 calc(100% - 18px), transparent 100%);
+}
+
+/* 工作台头部操作区（新建 / 历史会话） */
+.diagnosis-agent-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+.diagnosis-agent-header-actions .diagnosis-agent-button {
+  min-height: 36px;
 }
 
 .diagnosis-agent-status-good {

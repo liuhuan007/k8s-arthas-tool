@@ -29,7 +29,7 @@
 
 最终 Schema 直接删除 `script_tools`、`quick_actions`、`tool_distributions`，分发历史只使用 `tool_package_distributions`。本系统不考虑旧表数据迁移或兼容读取。
 
-任务中心选择工具箱来源并形成真实运行闭环的详细执行计划：`docs/superpowers/plans/2026-07-17-task-center-toolbox-closed-loop-implementation-plan.md`。
+任务中心选择工具箱来源并形成真实运行闭环的详细执行计划：`docs/archive/plans/2026-07-17-task-center-toolbox-closed-loop-implementation-plan.md`。
 
 ## 3. 工具包表设计
 
