@@ -2,6 +2,7 @@ import pathlib
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 INDEX = (ROOT / 'static' / 'index.html').read_text(encoding='utf-8')
+TASKS = (ROOT / 'static' / 'tasks.html').read_text(encoding='utf-8')
 APP_UI = (ROOT / 'static' / 'js' / 'app-ui.js').read_text(encoding='utf-8')
 APP_CSS = (ROOT / 'static' / 'css' / 'app.css').read_text(encoding='utf-8')
 TOOLBOX_JS = (ROOT / 'static' / 'js' / 'components' / 'toolbox.js').read_text(encoding='utf-8')
@@ -9,11 +10,11 @@ DIAGNOSIS_JS = (ROOT / 'static' / 'js' / 'components' / 'diagnosis.js').read_tex
 
 
 def test_toolchain_page_has_upload_and_package_list_ui():
-    assert 'toolchain-page' in INDEX
-    assert 'toolPackageFile' in INDEX
-    assert 'toolPackageList' in INDEX
-    assert 'uploadToolPackageFromForm()' in INDEX
-    assert 'distributeToolPackage' in INDEX
+    assert 'toolchain-page' in TASKS
+    assert 'toolPackageFile' in TASKS
+    assert 'toolPackageList' in TASKS
+    assert 'uploadToolPackageFromForm()' in TASKS
+    assert 'distributeToolPackage' in TASKS
 
 
 def test_toolchain_frontend_exports_inline_handlers():
@@ -33,14 +34,14 @@ def test_task_template_options_show_tool_package_name():
 
 
 def test_toolchain_upload_button_targets_real_file_input_and_uses_safe_multipart_helper():
-    assert 'document.getElementById(\'toolPackageFile\')?.click()' in INDEX
+    assert 'document.getElementById(\'toolPackageFile\')?.click()' in TASKS
     assert 'safeUploadToolPackage' in APP_UI
     assert 'credentials: \'include\'' in APP_UI
     assert 'if (r.status === 401)' in APP_UI
 
 
 def test_toolchain_inputs_use_dark_upload_styles():
-    assert 'class="inp toolchain-file-input" type="file"' in INDEX
+    assert 'class="inp toolchain-file-input" type="file"' in TASKS
     assert '.inp,' in (ROOT / 'static' / 'css' / 'app.css').read_text(encoding='utf-8')
     assert '.toolchain-file-input' in (ROOT / 'static' / 'css' / 'app.css').read_text(encoding='utf-8')
     assert 'color:var(--tx)' in (ROOT / 'static' / 'css' / 'app.css').read_text(encoding='utf-8')
@@ -49,12 +50,12 @@ def test_toolchain_inputs_use_dark_upload_styles():
 def test_toolchain_exposes_source_upload_handlers():
     for name in ('uploadArthasSourceFromForm', 'renderToolQuickPlans'):
         assert f'window.{name} = {name};' in APP_UI
-    assert 'arthasSourceFile' in INDEX
-    assert 'toolQuickPlanList' in INDEX
+    assert 'arthasSourceFile' in TASKS
+    assert 'toolQuickPlanList' in TASKS
 
 
 def test_user_case_capability_frontend_panel_exists():
-    assert 'arthasUserCaseList' in INDEX
+    assert 'arthasUserCaseList' in TASKS
     assert 'renderArthasUserCaseCapabilities' in APP_UI
     assert 'CPU 高负载一键诊断' in APP_UI
     assert 'Spectre 热替换工作台' in APP_UI

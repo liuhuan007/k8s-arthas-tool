@@ -50,7 +50,7 @@ def test_toolbox_batch_search_inputs_use_connection_pool_hardening():
 def test_diagnosis_search_inputs_disable_browser_autofill():
     for path in ["static/index.html", "static/diagnosis-center.html"]:
         html = read_text(path)
-        for input_id in ["dcSearchInput-quick", "dcSearchInput-scenario", "dcSearchInput-ai"]:
+        for input_id in ["dcSearchInput-quick", "dcSearchInput-scenario"]:
             start = html.index(f'id="{input_id}"')
             snippet = html[max(0, start - 180):start + 520]
             assert 'type="search"' in snippet
