@@ -121,12 +121,12 @@ CapabilityRegistry → SafetyGate → ActionExecutor → Task Center → task_lo
 - **已解析为结构化事实**（`services/evidence_parsers/`）：
   - collapsed 栈：top-N self/total 热点方法、最热调用路径、按线程归因、未解析符号占比
   - 线程 dump：基于等待图的真实死锁环、按锁对象的阻塞排名、跨多次 dump 的热点栈聚合
-  - GC 日志：JDK 8 旧格式（`-Xloggc` + `PrintGCDetails`）与 JDK 9+ 统一日志（`-Xlog:gc*`）均可；暂停分布 p50/p95/max、cause 排名、吞吐率（有 timestamps 时）、晋升估计（仅旧格式）
+  - GC 日志：JDK 8 旧格式（`-Xloggc` + `PrintGCDetails`）与 JDK 9+ 统一日志（`-Xlog:gc*`）均可；暂停分布 p50/p95/max、cause 排名、吞吐率（有 timestamps 时）、晋升估计（仅旧格式）。**取数入口**：`[HTTP] POST /api/gc/analyze`（登录态）从 Pod 取日志、解析、返回事实后即删临时文件；`[HTTP] POST /api/gc/download` 仍提供原始下载；`[HTTP] POST /api/gc/info` 探测 JVM 的 GC 日志配置
   - heap dump（HPROF 二进制）：按类的浅层大小排名、对象/根计数，以及基于支配树的 retained size top-N；不可达对象不计入 retained；对象数超过上限时 retained 显式报不可用而非用浅层冒充
 - **不解析**：火焰图 HTML、JFR。要热点结论请请求 `collapsed` 格式而非 `html`。
 - **解析失败会显式声明**：无法解析的输入产出 `status=corrupt` 的 sidecar 并计入 `unresolved`，不会返回全零冒充"采样后无热点"。
 
-**已知缺口**：GC 日志解析器已就绪，但平台**没有 GC 日志采集端点**（AGENTS.md 中 `/api/gc/*` 的描述已过期，代码中不存在）。在补上采集或提供日志文本入口之前，GC 事实无法自动产生。
+**已知缺口**：GC 采集缝（`/api/gc/analyze`）返回事实但不写入 Evidence，也不产生 run_id——它不在受治理动作链内。要把 GC 事实纳入可追溯证据，需要为其补一条经 Task Center 的执行路径。另：`/api/gc/*` 路由定义在 `server.py` 而非独立蓝图，早期文档与索引曾因此漏记。
 
 因此 Agent 可以自主完成：低风险快照采集与编排、collapsed 热点归因、线程状态与死锁/锁竞争分析、GC 暂停与吞吐分析（在有日志文本时）、heap dump 的按类浅层排名与 retained top-N、阈值型异常检测、跨 Pod 横向对比、证据归集与报告骨架生成。
 Agent **不应**声称能自主完成：JFR 分析、泄漏的**业务归因**（retained 排名只是线索，"这个 HashMap 为什么涨"需要业务语义）、锁竞争的**业务因果**判断。给出这类结论时必须注明证据缺口。

@@ -2216,39 +2216,80 @@ def gc_info():
     })
 
 
-@app.route('/api/gc/download', methods=['POST'])
-@login_required
-def gc_download():
-    """下载 GC 日志文件"""
-    d = request.json or {}
+def _fetch_gc_log_to_temp(d: dict):
+    """Copy a GC log out of a Pod into a temp dir.
+
+    Returns (local_path, tmp_dir, error_response); exactly one of the first two
+    pairs or the error is set.
+    """
     runner, err = _make_runner(d.get('cluster_name', ''))
     if err:
-        return jsonify({"error": err}), 400
-    
+        return None, None, (jsonify({"error": err}), 400)
+
     log_path = d.get('log_path', '')
     if not log_path:
-        return jsonify({"error": "log_path 必填"}), 400
-    
+        return None, None, (jsonify({"error": "log_path 必填"}), 400)
+
     namespace = d.get('namespace', 'default')
     pod_name = d.get('pod_name', '')
     container = d.get('container', '')
-    
+
     filename = os.path.basename(log_path)
     ts = datetime.now().strftime("%Y%m%d%H%M%S")
     pod_name_safe = pod_name[:40] if pod_name else "pod"
     local_name = f"gc-{pod_name_safe}-{ts}{Path(filename).suffix or '.log'}"
     tmp_dir = Path(tempfile.mkdtemp(prefix="gc_dl_"))
     local_path = str(tmp_dir / local_name)
-    
+
     rc, out, err2 = runner.cp_from_pod(namespace, pod_name, container, log_path, local_path)
     if rc != 0 or not os.path.exists(local_path):
         shutil.rmtree(str(tmp_dir), ignore_errors=True)
-        return jsonify({"error": f"下载失败: {err2 or out}"}), 500
-    
+        return None, None, (jsonify({"error": f"下载失败: {err2 or out}"}), 500)
+    return local_path, tmp_dir, None
+
+
+@app.route('/api/gc/download', methods=['POST'])
+@login_required
+def gc_download():
+    """下载 GC 日志文件"""
+    d = request.json or {}
+    local_path, tmp_dir, error = _fetch_gc_log_to_temp(d)
+    if error:
+        return error
+
+    local_name = os.path.basename(local_path)
     resp = send_file(local_path, as_attachment=True, download_name=local_name,
                     mimetype="text/plain; charset=utf-8")
     resp.call_on_close(lambda: shutil.rmtree(str(tmp_dir), ignore_errors=True))
     return resp
+
+
+@app.route('/api/gc/analyze', methods=['POST'])
+@login_required
+def gc_analyze():
+    """把 Pod 内 GC 日志解析为结构化事实（B2 的采集缝）。
+
+    与 /api/gc/download 取同一份文件，但不落盘留存：解析完即删。解析失败返回
+    status=corrupt 与原因，而不是空事实——空会被误读为「GC 正常」。
+    """
+    d = request.json or {}
+    local_path, tmp_dir, error = _fetch_gc_log_to_temp(d)
+    if error:
+        return error
+    try:
+        from services.evidence_parsers import GcLogParseError, parse_gc_log
+        text = Path(local_path).read_text(encoding="utf-8", errors="replace")
+        try:
+            facts = parse_gc_log(text)
+        except GcLogParseError as exc:
+            return jsonify({
+                "status": "corrupt",
+                "reason": getattr(exc, "reason", "malformed"),
+                "error": str(exc)[:200],
+            }), 200
+        return jsonify({"status": "success", "facts": facts.to_dict()}), 200
+    finally:
+        shutil.rmtree(str(tmp_dir), ignore_errors=True)
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
