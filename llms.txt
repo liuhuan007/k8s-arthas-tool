@@ -140,7 +140,7 @@ Agent **不应**声称能自主完成：heap dump 支配树/泄漏定位、JFR �
 
 - **JVM 概览与线程**：`jvm_dashboard`、`jvm_info`、`memory_info`、`thread_top`、`thread_stack`、`thread_dump`、`deadlock_detect`、`stack_trace`
 - **方法级观测**：`trace_method`（调用链耗时）、`watch_method`（入参/返回/异常）、`monitor_method`（方法统计）、`jad_class`（反编译）、`search_class`
-- **采样**：`profiler_cpu`（async-profiler CPU 采样，生成火焰图；**需确认**）
+- **采样**：`profiler_cpu`（async-profiler CPU 采样；默认 `output_format=collapsed` 并返回结构化热点事实，`html` 可显式选择以取火焰图；**需确认**）、`thread_dump`（返回死锁环、锁竞争排名、状态分布等结构化事实）
 - **Kubernetes**：`pod_metrics`、`pod_status`
 - **兜底**：`execute_arthas`
 

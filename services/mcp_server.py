@@ -185,20 +185,22 @@ TOOLS = [
     # ── Level 3: 采样分析 ──
     {
         "name": "profiler_cpu",
-        "description": "async-profiler CPU 采样，生成火焰图。低开销，所有 JDK 版本可用。",
+        "description": "async-profiler CPU 采样。默认输出 collapsed 格式并返回结构化热点事实（top-N self/total 方法、调用路径、未解析符号占比）；需要可视化火焰图时传 output_format=html。低开销，所有 JDK 版本可用。",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "connection_id": {"type": "string", "description": "连接 ID"},
                 "duration": {"type": "integer", "default": 30, "description": "采样时长(秒)"},
-                "event": {"type": "string", "default": "cpu", "enum": ["cpu", "alloc", "lock", "wall"], "description": "采样事件类型"}
+                "event": {"type": "string", "default": "cpu", "enum": ["cpu", "alloc", "lock", "wall"], "description": "采样事件类型"},
+                "output_format": {"type": "string", "default": "collapsed", "enum": ["collapsed", "html"], "description": "collapsed 返回可解析的结构化事实；html 返回火焰图但不含事实"},
+                "confirmed": {"type": "boolean", "default": False, "description": "中风险采样确认位。缺省或 false 时不执行，返回 needs_confirmation"}
             },
             "required": ["connection_id"]
         }
     },
     {
         "name": "thread_dump",
-        "description": "导出线程 Dump，分析死锁/卡顿。等价于 jstack。",
+        "description": "导出线程 Dump 并返回结构化事实：基于等待图的死锁环、按锁对象的阻塞排名、状态分布、未解析等待边数。等价于 jstack，但结论可直接被程序消费。",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -418,17 +420,46 @@ async def execute_tool(tool_name: str, arguments: Dict[str, Any]) -> str:
         elif tool_name == "profiler_cpu":
             from backend.core.profiler import ProfilerWorkflow
             from backend.config import Config
+            from services.evidence_parsers import CpuProfileParseError, parse_collapsed_file
             workflow = ProfilerWorkflow(conn)
             duration = arguments.get("duration", 30)
             event = arguments.get("event", "cpu")
+            # Agent 面默认 collapsed：机器可读的热点事实优先于可视化产物；
+            # 需要火焰图时显式传 output_format="html"。
+            output_format = arguments.get("output_format", "collapsed")
+            # 中风险采样必须经显式确认，与 UI 确认卡同一模型：由已认证调用方
+            # 在看过事件/时长后明确提交。MCP 入口此前直接执行，绕过了
+            # SafetyGate 对 profiler_cpu 的确认要求。
+            if not bool(arguments.get("confirmed", False)):
+                return json.dumps({
+                    "status": "needs_confirmation",
+                    "risk_level": "medium",
+                    "reason": "profiler_cpu 为中风险采样，须显式传 confirmed=true 后方可执行",
+                    "requested": {"event": event, "duration_s": duration,
+                                  "output_format": output_format},
+                }, ensure_ascii=False)
             result = workflow.run(
-                duration=duration, fmt="html",
+                duration=duration, fmt=output_format,
                 output_dir=Config.OUTPUT_DIR,
                 mode="profiler", event=event
             )
             local_file = result.get("local_file", "")
-            msg = result.get("message", "")
-            return f"采样完成。\n事件: {event}\n时长: {duration}s\n结果: {msg}\n文件: {local_file}"
+            payload = {
+                "status": result.get("status", ""),
+                "event": event,
+                "duration_s": duration,
+                "output_format": output_format,
+                "artifact": local_file,
+                "message": result.get("message", ""),
+            }
+            if output_format == "collapsed" and local_file:
+                try:
+                    payload["facts"] = parse_collapsed_file(local_file, event=event).to_dict()
+                    payload["facts_status"] = "success"
+                except (CpuProfileParseError, OSError) as error:
+                    payload["facts_status"] = "corrupt"
+                    payload["facts_error"] = str(error)[:200]
+            return json.dumps(payload, ensure_ascii=False)
 
         elif tool_name == "thread_dump":
             from backend.core.profiler import ProfilerWorkflow
@@ -439,9 +470,14 @@ async def execute_tool(tool_name: str, arguments: Dict[str, Any]) -> str:
                 output_dir=Config.OUTPUT_DIR,
                 mode="threaddump"
             )
-            local_file = result.get("local_file", "")
-            body = result.get("message", "")
-            return f"线程 Dump 完成。\n文件: {local_file}\n{body}"
+            payload = {
+                "status": result.get("status", ""),
+                "artifact": result.get("local_file", ""),
+                "threads_json": result.get("threads_json_file", ""),
+                "facts": result.get("thread_facts"),
+                "message": result.get("message", ""),
+            }
+            return json.dumps(payload, ensure_ascii=False)
 
         # ── 只读工具 ──
         elif tool_name == "pod_status":
