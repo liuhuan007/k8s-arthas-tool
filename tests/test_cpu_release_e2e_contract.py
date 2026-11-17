@@ -98,8 +98,8 @@ class FakeApi:
                                 {
                                     "artifact_id": "artifact-1",
                                     "type": "profiler_artifact",
-                                    "format": "html",
-                                    "path": "data/profiler/run-profiler/cpu-flamegraph.html",
+                                    "format": "collapsed",
+                                    "path": "data/profiler/run-profiler/cpu-profile.collapsed",
                                 }
                             ]
                         },
@@ -178,7 +178,7 @@ class FakeApi:
         assert path == "/api/profile/profiler-task-1/download"
         destination.parent.mkdir(parents=True, exist_ok=True)
         destination.write_text(
-            "<html><body>com.example.phase65.HotCpuApplication.spinCpu</body></html>",
+            "java/lang/Thread.run;com/example/phase65/HotCpuApplication.spinCpu;100\n",
             encoding="utf-8",
         )
 
@@ -279,18 +279,18 @@ def test_complete_fake_flow_validates_state_machine_without_claiming_real_g5(tmp
     manifest_path = Path(result.manifest_path)
     assert verify_manifest(manifest_path)
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-    artifact_entry = next(item for item in manifest["files"] if item["path"].endswith("cpu-flamegraph.html"))
+    artifact_entry = next(item for item in manifest["files"] if item["path"].endswith("cpu-profile.collapsed"))
     assert artifact_entry["size"] > 0
     assert len(artifact_entry["sha256"]) == 64
 
 
 def test_evidence_writer_can_record_file_already_in_bundle(tmp_path: Path) -> None:
     writer = EvidenceBundleWriter(tmp_path / "bundle")
-    artifact = writer.root / "artifacts" / "cpu-flamegraph.html"
+    artifact = writer.root / "artifacts" / "cpu-profile.collapsed"
     artifact.parent.mkdir(parents=True, exist_ok=True)
-    artifact.write_text("<html><body>safe</body></html>", encoding="utf-8")
+    artifact.write_text("java/lang/Thread.run;com/example/Hot.spinCpu;100\n", encoding="utf-8")
 
-    destination = writer.add_file("artifacts/cpu-flamegraph.html", artifact, "public-api-artifact")
+    destination = writer.add_file("artifacts/cpu-profile.collapsed", artifact, "public-api-artifact")
     manifest = writer.write_manifest({"status": PASS})
 
     assert destination == artifact

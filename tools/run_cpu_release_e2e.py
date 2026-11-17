@@ -15,7 +15,7 @@ import shutil
 import subprocess
 import sys
 import time
-from typing import Any, Mapping, Protocol, Sequence
+from typing import Any, Mapping, Optional, Protocol, Sequence
 from urllib.error import HTTPError, URLError
 from urllib.request import HTTPCookieProcessor, Request, build_opener
 
@@ -344,11 +344,17 @@ class CpuReleaseHarness:
                     break
                 time.sleep(2)
             else:
-                return self._finish(FAIL, "profiler_artifact_missing", failed=["html_artifact"])
-            artifact = self.bundle.root / "artifacts" / "cpu-flamegraph.html"
+                return self._finish(FAIL, "profiler_artifact_missing", failed=["collapsed_artifact"])
+            artifact = self.bundle.root / "artifacts" / "cpu-profile.collapsed"
             self.api.download(profiler_download_ref, artifact)
-            if artifact.stat().st_size == 0 or "<html" not in artifact.read_text("utf-8", errors="ignore").lower():
-                return self._finish(FAIL, "profiler_artifact_invalid", failed=["html_artifact"])
+            facts = _parse_collapsed_artifact(artifact)
+            if facts is None or artifact.stat().st_size == 0:
+                return self._finish(FAIL, "profiler_artifact_invalid", failed=["collapsed_artifact"])
+            if not _hot_method_in_facts(facts, self.config.expected_hot_method_regex):
+                return self._finish(FAIL, "expected_hot_method_not_found", failed=["hot_method"])
+            self.bundle.add_json(
+                "artifacts/cpu-profile-facts.json", facts, "public-api-artifact"
+            )
             evidence_run_ids = _all_evidence_run_ids(evidence)
             expected_run_ids = {*completed_low_risk_run_ids, first_run_id}
             missing_evidence_run_ids = sorted(expected_run_ids - evidence_run_ids)
@@ -455,7 +461,7 @@ class CpuReleaseHarness:
                 "public-api",
             )
             self.bundle.add_file(
-                "artifacts/cpu-flamegraph.html",
+                "artifacts/cpu-profile.collapsed",
                 artifact,
                 "public-api-artifact",
             )
@@ -631,7 +637,7 @@ def _profiler_task_id(response: Any) -> str:
 
 
 def _profiler_artifact_is_bound(evidence: dict[str, Any]) -> bool:
-    """Verify that same-run Evidence records one HTML profiler artifact."""
+    """Verify that same-run Evidence records the collapsed profile or its facts sidecar."""
     if not evidence:
         return False
     artifacts = evidence.get("artifacts")
@@ -660,10 +666,40 @@ def _profiler_artifact_is_bound(evidence: dict[str, Any]) -> bool:
             or artifact.get("ref")
             or ""
         ).lower()
-        if (
-            "profiler" in artifact_type
-            and (artifact_format == "html" or artifact_path.endswith(".html"))
-        ):
+        collapsed_profile = "profiler" in artifact_type and (
+            artifact_format == "collapsed" or artifact_path.endswith(".collapsed")
+        )
+        facts_sidecar = artifact_type == "cpu_profile_facts" and (
+            artifact_format == "json" or artifact_path.endswith(".facts.json")
+        )
+        if collapsed_profile or facts_sidecar:
+            return True
+    return False
+
+
+def _parse_collapsed_artifact(path: Any) -> Optional[dict[str, Any]]:
+    """Parse a downloaded collapsed profile; None when unusable."""
+    from services.evidence_parsers import CpuProfileParseError, parse_collapsed_file
+
+    try:
+        return parse_collapsed_file(path, event="cpu").to_dict()
+    except (CpuProfileParseError, OSError):
+        return None
+
+
+def _hot_method_in_facts(facts: dict[str, Any], regex: str) -> bool:
+    """Match the expected hot method against parsed self-time rankings.
+
+    Collapsed frames use JVM internal form (com/example/Foo.bar) while the
+    configured regex is usually dot form, so both spellings are tried. This is
+    a presentation normalisation of an already-parsed frame, not invented data.
+    """
+    for item in facts.get("top_self_methods") or []:
+        if not isinstance(item, dict):
+            continue
+        method = str(item.get("method") or "")
+        candidates = {method, method.replace("/", ".")}
+        if any(re.search(regex, candidate) for candidate in candidates):
             return True
     return False
 

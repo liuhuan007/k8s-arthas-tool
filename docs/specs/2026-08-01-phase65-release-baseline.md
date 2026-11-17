@@ -96,7 +96,7 @@ Phase 6.5 不重做页面，沿用 Session-backed Agent Workbench，重点补齐
 
 1. **Scope Context Bar**：展示稳定 scope、当前实际 Pod/容器快照、能力就绪状态；不得公开内部 connection id。
 2. **Diagnosis Timeline**：按“问题分析 → 角色分析 → 计划 → 自动执行 → 待确认 → Evidence → 报告”排序。
-3. **Profiler 确认卡**：必须显示 `action_id` 对应的能力名称、目标 Pod/容器、`duration=30`、`event=cpu`、风险说明和预期 HTML 产物；客户端只提交确认，不得改写参数或目标。
+3. **Profiler 确认卡**：必须显示 `action_id` 对应的能力名称、目标 Pod/容器、`duration=30`、`event=cpu`、风险说明和预期产物（`collapsed` 采样文件及其结构化事实 sidecar；可视化火焰图改由 MCP `profiler_cpu` 以 `output_format=html` 显式请求）；客户端只提交确认，不得改写参数或目标。
 4. **失败恢复卡**：显示失败步骤、已完成 Evidence、未执行步骤、原因码和允许的恢复动作；禁止用普通“重试”按钮无条件重复真实动作。
 5. **报告区域**：展示报告版本、事实、推理、未决项、缺失证据、run 引用和产物下载入口。
 

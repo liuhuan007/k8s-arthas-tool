@@ -162,7 +162,7 @@ Agent **不应**声称能自主完成：JFR 分析、泄漏的**业务归因**�
 jvm_dashboard → thread_top → thread_stack → jvm_info → profiler_cpu
 ```
 
-前四步低风险自动执行，`profiler_cpu` 中风险需确认。若 Profiler 被拒绝或不可用，仍会产出**降级报告**，但必须标记 `cpu_profile` 缺失、降低置信度并列出下一步。
+前四步低风险自动执行，`profiler_cpu` 中风险需确认。受治理链的采样产物为 **collapsed**（解析为结构化事实后进入 Evidence 与报告）；需要可视化火焰图时经 MCP `profiler_cpu` 以 `output_format=html` 显式请求。若 Profiler 被拒绝或不可用，仍会产出**降级报告**，但必须标记 `cpu_profile` 缺失、降低置信度并列出下一步。
 
 ### 诊断角色（13 个，`published`）
 

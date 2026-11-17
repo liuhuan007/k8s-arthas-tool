@@ -27,7 +27,8 @@ phase65-evidence/
       evidence.json
       report.json
     artifacts/
-      cpu-flamegraph.html
+      cpu-profile.collapsed
+      cpu-profile-facts.json
     manifest.json
 ```
 

@@ -3265,7 +3265,10 @@ def _validate_profiler_cpu_params(metadata: Dict[str, Any]) -> Dict[str, Any]:
             'profiler_parameters_invalid',
             'profiler_cpu requires persisted duration=30 and event=cpu',
         )
-    return {'duration': 30, 'event': 'cpu', 'format': 'html'}
+    # collapsed 而非 html：受治理链的采样产物要能被解析为结构化事实进入
+    # Evidence 与报告（Phase B / C3 验收）。火焰图可视化改由 MCP 工具以
+    # output_format=html 显式请求。
+    return {'duration': 30, 'event': 'cpu', 'format': 'collapsed'}
 
 
 def _execute_profiler_task(
@@ -3420,6 +3423,15 @@ def _mark_run_running_record(run_id: str, result: Dict[str, Any]) -> Dict[str, A
     return row
 
 
+_PROFILER_ARTIFACT_FORMATS = {"collapsed", "html", "jfr", "txt", "bin"}
+_PROFILER_FACTS_TYPES = {
+    "cpu_profile_facts": {"json"},
+    "thread_dump_facts": {"json"},
+    "gc_log_facts": {"json"},
+    "heap_facts": {"json"},
+}
+
+
 def _validated_profiler_artifact_refs(run_id: str, artifacts: Any) -> list[Dict[str, str]]:
     refs = []
     expected_prefix = f'data/profiler/{run_id}/'
@@ -3428,9 +3440,16 @@ def _validated_profiler_artifact_refs(run_id: str, artifacts: Any) -> list[Dict[
             raise ValueError('profiler artifact must be an object')
         path = str(artifact.get('path') or '').replace('\\', '/')
         posix_path = PurePosixPath(path)
+        artifact_type = str(artifact.get('artifact_type') or '')
+        artifact_format = str(artifact.get('format') or '').lower()
+        allowed_formats = (
+            _PROFILER_ARTIFACT_FORMATS
+            if artifact_type == 'profiler_artifact'
+            else _PROFILER_FACTS_TYPES.get(artifact_type)
+        )
         if (
-            artifact.get('artifact_type') != 'profiler_artifact'
-            or artifact.get('format') != 'html'
+            allowed_formats is None
+            or artifact_format not in allowed_formats
             or not path.startswith(expected_prefix)
             or posix_path.is_absolute()
             or any(part in {'.', '..'} for part in posix_path.parts)
@@ -3438,9 +3457,9 @@ def _validated_profiler_artifact_refs(run_id: str, artifacts: Any) -> list[Dict[
         ):
             raise ValueError('invalid profiler artifact reference')
         refs.append({
-            'artifact_type': 'profiler_artifact',
+            'artifact_type': artifact_type,
             'path': path,
-            'format': 'html',
+            'format': artifact_format,
         })
     return refs
 

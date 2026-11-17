@@ -328,7 +328,9 @@ class ProfilerService:
             try:
                 completion_callback(run_id, task_id, dict(task), completion_result)
             except Exception:
-                log.error(
+                # exc_info matters: without it a failed completion leaves the run
+                # stuck in "running" with no diagnosable cause.
+                log.exception(
                     "Profiler completion callback failed: task_id=%s run_id=%s",
                     task_id,
                     run_id,

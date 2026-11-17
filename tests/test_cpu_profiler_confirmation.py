@@ -124,7 +124,7 @@ class _ControlledWorkflow:
 
     def run(self, *, duration, fmt, output_dir, mode, event):
         assert duration == 30
-        assert fmt == "html"
+        assert fmt == "collapsed"
         assert mode == "profiler"
         assert event == "cpu"
         self.started.set()
@@ -133,8 +133,13 @@ class _ControlledWorkflow:
             raise RuntimeError(RAW_SECRET)
         generated_dir = Path(output_dir) / "workflow-generated"
         generated_dir.mkdir(parents=True, exist_ok=True)
-        generated = generated_dir / "profiler-output-from-workflow.html"
-        generated.write_text("<html>cpu profile</html>", encoding="utf-8")
+        generated = generated_dir / f"profiler-output-from-workflow.{fmt}"
+        content = (
+            "java/lang/Thread.run;com/example/Hot.spinCpu;100\n"
+            if fmt == "collapsed"
+            else "<html>cpu profile</html>"
+        )
+        generated.write_text(content, encoding="utf-8")
         return {
             "status": "completed",
             "local_file": str(generated),
@@ -437,7 +442,7 @@ def test_confirmed_profiler_starts_one_bound_running_run_and_completes_once(
     assert profiler_tasks[0]["connection_id"] == "conn-orders-new"
     assert profiler_tasks[0]["duration"] == 30
     assert profiler_tasks[0]["event"] == "cpu"
-    assert profiler_tasks[0]["format"] == "html"
+    assert profiler_tasks[0]["format"] == "collapsed"
     running_result = json.loads(runs[0]["result_json"])
     assert running_result == {
         "status": "running",
@@ -473,14 +478,17 @@ def test_confirmed_profiler_starts_one_bound_running_run_and_completes_once(
     assert completed_run["status"] == "success"
     assert completed_task["status"] == "completed"
     assert completed_task["run_id"] == run_id
-    assert len(result["artifact_refs"]) == 1
+    assert len(result["artifact_refs"]) == 2
     artifact = result["artifact_refs"][0]
     assert artifact["artifact_type"] == "profiler_artifact"
-    assert artifact["format"] == "html"
+    assert artifact["format"] == "collapsed"
     assert re.fullmatch(
-        rf"data/profiler/{run_id}/arthas-profiler-orders-new-\d{{14}}\.html",
+        rf"data/profiler/{run_id}/arthas-profiler-orders-new-\d{{14}}\.collapsed",
         artifact["path"],
     )
+    facts_artifact = result["artifact_refs"][1]
+    assert facts_artifact["artifact_type"] == "cpu_profile_facts"
+    assert facts_artifact["format"] == "json"
     assert completed_task["output_path"] == artifact["path"]
     audits = database.fetch_all(
         "SELECT * FROM audit_logs WHERE user_id = ? AND action = 'task_executed' ORDER BY id",
