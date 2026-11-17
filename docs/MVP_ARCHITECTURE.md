@@ -1,0 +1,212 @@
+# K8s Arthas 智能诊断平台 — MVP 架构方案
+
+> **本文是当前建设阶段（Phase 6.5 基线）的总入口与决策权威。**  
+> 目标：用最小可行产品快速验证智能诊断核心闭环，降低文档审核成本，使内容与当前阶段一致。  
+> 当前真实建设阶段以 `specs/2026-08-01-phase65-release-baseline.md` 为唯一权威基线。
+
+**文档版本**: v1.0  
+**创建日期**: 2026-07-25  
+**状态**: 当前权威（MVP 阶段）
+
+---
+
+## 0. 阅读指引
+
+| 你想了解                 | 读哪里                                                  |
+| -------------------- | ---------------------------------------------------- |
+| 当前阶段能交付什么、不能交付什么     | 本文 §3 最小范围 / §6 暂不实施                                 |
+| 五步核心闭环怎么跑            | 本文 §2 核心架构方案                                         |
+| 为什么不用多智能体            | 本文 §2.3 单 vs 多智能体                                    |
+| 技能怎么来、怎么管            | `specs/12-skill-registry-workflow-engine-gateway.md` |
+| 外部 MCP（Grafana 等）怎么接 | `references/external-mcp-integration.md`             |
+| 完整模块边界与约束            | `specs/01-system-overview.md` 及各专项 spec              |
+| 交付门禁与真实验收            | `specs/2026-08-01-phase65-release-baseline.md`       |
+
+---
+
+## 1. 文档精简结论（与本次重构同步执行）
+
+为对齐 MVP，本次对 `docs/` 与 `.workbuddy/output/` 做了如下处理（详见 §5 清单）：
+
+- **合并**：`08b-frontend-design-detail.md` → `08-frontend-design.md`，删除 08b，消除“08/08b”分裂。
+- **归档（移出活跃评审集，保留追溯）**：`.workbuddy/output/*`（G0–G5 设计流 10 篇）→ `docs/archive/output/`；`docs/plans/*`（历史实施计划 10 篇）→ `docs/archive/plans/`。
+- **聚焦**：`01-system-overview`、`15-intelligent-diagnosis-agent-platform` 增加 MVP 范围约束横幅，标记非目标章节。
+- **保留并强化**：`12-skill-registry-workflow-engine-gateway` 增加“GitHub 开源 + 团队自研”来源说明。
+- **新增**：本文（MVP 总入口）+ `references/external-mcp-integration.md`（外部 MCP 接入设计）。
+
+`docs/archive/` 原仅作追溯、不再作为实现依据（与既有 `archive/specs`、`archive/plans`、`archive/references`、`archive/review` 一致）。**该归档目录已于 2026-08-02 经确认整体清空**：61 篇历史文档的主题均已有 active 权威承载，仅 3 处独有证据已抢救并入 `09-security-audit.md` §8 与 `deployment-guide.md` §11；完整内容备份见仓库根 `_docs_archive_backup_20260802.tar.gz`。`docs/` 现仅 29 篇 active。
+
+---
+
+## 2. 核心架构方案
+
+### 2.1 MVP 核心闭环
+
+MVP 只验证一条主链路，不追求完整平台化：
+
+```text
+问题识别 ──▶ 意图识别 ──▶ 任务分发 ──▶ 诊断执行 ──▶ 结果汇总
+ (监控/异常/    (自然语言      (SafetyGate   (真实动作     (Evidence →
+  人工入口)       → 诊断计划)     + Task Center)  落到 task_logs)  版本化报告)
+```
+
+| 阶段       | 负责模块                     | 输入                  | 输出                                                        | 当前阶段落点                                                                     |
+| -------- | ------------------------ | ------------------- | --------------------------------------------------------- | -------------------------------------------------------------------------- |
+| **问题识别** | 监控/异常信号 + 诊断中心快速诊断       | Pod/服务指标、日志、用户描述    | `Symptom` + 候选 `DiagnosisScope`                           | `03-diagnosis-center`（快速诊断）、`pod_monitor` 实时采集                             |
+| **意图识别** | 智能诊断 Agent Harness（单编排器） | 用户自然语言 / 上下文        | `DiagnosisIntent` + `DiagnosisPlan` + `DiagnosisAction[]` | `15-intelligent-diagnosis-agent-platform` §3.4 决策循环；模型只产出 inference        |
+| **任务分发** | 能力网关 + 任务中心              | Plan/Action + 用户/权限 | `run_id` + 预检结果                                           | `12`（Capability Gateway / SafetyGate）→ `04-task-center` 创建 `task_logs`     |
+| **诊断执行** | 任务执行网关 + 工具箱 + 连接中心      | 已确认 Action + 目标     | 运行事实 + 产物 + Evidence                                      | `04`（TaskExecutionGateway）→ `05-toolbox` / `02-connection-center` / Arthas |
+| **结果汇总** | 报告与证据归集                  | Evidence + 事实       | 版本化 `DiagnosisReport` + 记忆候选                              | `15` ReportWriter；`task_logs.id` 对外 `run_id`                               |
+
+**唯一真实动作链路（治理链）**：
+
+```text
+CapabilityRegistry → SafetyGate → ActionExecutor → Task Center → task_logs.id（对外 run_id）→ Evidence
+```
+
+任何入口（诊断中心页面、Agent 计划、MCP 受控调用）的真实执行都必须收敛到这条链路，不得另造不可追溯运行。
+
+### 2.2 技能管理（保留并完善）
+
+技能既可来源于 **GitHub 开源项目**，也可由 **团队自行开发**，二者走同一套受治理生命周期：
+
+| 来源        | 示例                                            | 入库方式                                                       |
+| --------- | --------------------------------------------- | ---------------------------------------------------------- |
+| GitHub 开源 | async-profiler、社区 Arthas 诊断脚本/Playbook、开源巡检工具 | 作为 `tool_package` 或 `diagnosis_capability` 导入，固定版本与 sha256 |
+| 团队自研      | 内部诊断经验沉淀的 Skill / Workflow DSL / 脚本模板         | 在 `12` 号文档的 Skill Registry 登记、校验、发布                        |
+
+技能治理（权威见 `specs/12-skill-registry-workflow-engine-gateway.md`）：
+
+- **Skill Registry**：导入 / 校验 / 发布 / 版本（不可变版本，禁止静默升级）。
+- **Workflow Engine**：以 DSL 描述诊断步骤，诊断中心只渲染参数与进度。
+- **Capability Gateway**：注册 / 授权过滤 / `SafetyGate` / 向 Task Center 交接。
+- 每个 Skill 至少含：`capability_id` / `version` / `risk_level` / `parameters_schema` / `evidence_expectations` / 白名单工具。
+- **MVP 不交付**：完整 Skill 包市场、自动发布流水线、社区评分/检索。
+
+### 2.3 单智能体 vs 多智能体（决策）
+
+**MVP 决策：采用单编排器（确定性单 Agent / builtin runtime），不引入多智能体。**
+
+依据：
+
+1. **基线已锁定单角色**：Phase 6.5 明确“单角色 adapter、空 Toolkit、`max_iters=1`、模型 `max_retries=0`、fail closed”；`15` §3.5 写明“P0 按确定性规则顺序路由，P1 再引入并行角色委派”。
+2. **治理链是单实例单控制面**：真实动作唯一链路是单控制进程，多 Agent 并行会与 `task_logs`/`SafetyGate` 耦合产生竞态，破坏 fail-closed 可审计性。
+3. **审核成本**：用户明确要求降低审核成本；多角色编排需要额外的协调/消息/状态管理与跨 Agent 一致性证明。
+
+**简化方案（替代多智能体）**：把“识别 / 分发 / 分析 / 汇总”作为**同一编排器的顺序阶段**（对应 `15` 的 Harness 决策循环：ProblemUnderstanding → ContextAssembler → Role Routing → Planner → SafetyGate → Execution → Evidence → Report），用**确定性规则路由 + 领域能力白名单**替代多角色进程。
+
+```text
+✅ MVP：单编排器（顺序阶段 + 规则路由）
+   用户问题 → 问题理解 → 上下文组装 → 规则路由选能力 → 计划 → SafetyGate → 执行 → 证据 → 报告
+
+❌ 当前阶段不做：多个独立 Agent 分别承担识别/分发/分析/汇总
+```
+
+**后续评估（P1+）**：当并行 diagnosis 域分析、incident 跨 scope 协作成为真实瓶颈时，再按 `15` 的 DiagnosisRole Framework 引入“角色委派任务”，且任何角色动作仍必须形成 `DiagnosisPlan`/`DiagnosisAction` 并经 `SafetyGate`。
+
+### 2.4 外部 MCP 接入（设计补充）
+
+外部 MCP 作为**诊断依据的数据源**，而非能力中心。详见 `references/external-mcp-integration.md`。
+
+- **定位**：MCP 是工具协议层；Agent 只消费 `12` 号文档治理后的 MCP capability view；注册/白名单/授权/审计由 `12` 定义。
+- **Grafana MCP 示例**：拉取监控指标（CPU/内存/请求延迟/错误率/Pod 状态/面板快照）作为问题识别与上下文组装的实时依据，结果形成 Evidence 引用 `run_id`。
+- **约束**：Phase 6.5 不默认启用 live MCP（属非目标），但设计预留接入点与统一契约；MCP 调用表达为 `DiagnosisAction`，经 `SafetyGate`，不得绕过权限/审计。
+
+---
+
+## 3. 最小范围（MVP / Phase 6.5）
+
+以 `specs/2026-08-01-phase65-release-baseline.md` 为权威，MVP 交付：
+
+| 项           | 范围                                                                                         |
+| ----------- | ------------------------------------------------------------------------------------------ |
+| 部署形态        | **单实例**、单控制进程；**空库重建**（不原位升级旧库）                                                            |
+| 运行时         | **builtin 默认**；AgentScope 同进程可选（精确 `agentscope==2.0.4.post1`）                              |
+| 核心闭环        | 问题识别 → 意图识别 → 任务分发 → 诊断执行 → 结果汇总（§2.1）                                                     |
+| 真实动作链路      | `CapabilityRegistry → SafetyGate → ActionExecutor → Task Center → task_logs.id → Evidence` |
+| 确定性诊断计划（示例） | CPU 高：`jvm_dashboard → thread_top → thread_stack → jvm_info → profiler_cpu`                |
+| 技能          | GitHub 开源 + 团队自研，经 `12` 号文档治理（导入/校验/发布/版本）                                                 |
+| 安全治理        | `SafetyGate` fail closed；用户 RBAC（admin/user）；全链路审计                                         |
+| 外部 MCP      | 设计预留（Grafana 等），不默认启用 live                                                                 |
+
+---
+
+## 4. 精简后的文档结构
+
+```text
+docs/
+├── README.md                              # 索引 + 阅读顺序 + 当前阶段(Phase 6.5 MVP)
+├── MVP_ARCHITECTURE.md                    # 【本文件】MVP 总入口与决策权威
+├── DOCS_COMPRESSION.md                    # 压缩与归档记录
+├── tool-management.md                      # 工具箱分发与版本管理
+├── specs/
+│   ├── 01-system-overview.md              # 平台总览（已加 MVP 范围约束）
+│   ├── 02-connection-center.md            # K8s 连接 / Arthas 连接
+│   ├── 03-diagnosis-center.md             # 诊断中心（人工工作台 + Agent 回退）
+│   ├── 04-task-center.md                  # 任务中心（治理链终点）
+│   ├── 05-toolbox.md                      # 工具箱
+│   ├── 06-data-model.md                   # 数据模型
+│   ├── 07-api-design.md                   # API 设计
+│   ├── 08-frontend-design.md              # 前端设计（已合并 08b 详细设计）
+│   ├── 09-security-audit.md               # 安全审计
+│   ├── 12-skill-registry-workflow-engine-gateway.md  # 技能管理（已强化开源+自研来源）
+│   ├── 13-maintainability-design.md
+│   ├── 14-performance-design.md
+│   ├── 15-intelligent-diagnosis-agent-platform.md    # 智能诊断 Agent 平台（已加 MVP 范围约束）
+│   ├── 16b-tunnel-portforward-conflict-resolution.md
+│   └── 2026-08-01-phase65-release-baseline.md        # 【当前权威基线】Phase 6.5 交付基线
+├── references/
+│   ├── agentscope-2.0.4.post1-runtime-contract.md   # AgentScope 契约
+│   ├── 03-diagnosis-center-agent-sdk.md
+│   ├── arthas-commands.md
+│   ├── database-schema.md
+│   ├── database-migration-guide.md
+│   ├── deployment-guide.md
+│   └── external-mcp-integration.md       # 【新】外部 MCP 接入（Grafana 等）
+├── release/
+│   ├── phase65-release-runbook.md
+│   ├── phase65-cpu-e2e-runbook.md
+│   └── phase65-evidence-bundle-schema.md
+└── archive/                               # 2026-08-02 已清空；历史完整备份位于仓库根压缩包
+```
+
+**重构后活跃文档为 29 篇**（specs 15 / references 7 / release 3 / root 4），plans 已清空；`docs/archive/` 已于 2026-08-02 清空，历史完整备份位于仓库根 `_docs_archive_backup_20260802.tar.gz`。
+
+---
+
+## 5. 删除 / 合并清单（本次已执行）
+
+| 动作             | 文件                                                                                                                                                       | 说明                                |
+| -------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------- |
+| **合并+删除**      | `08b-frontend-design-detail.md` → `08-frontend-design.md`                                                                                                | 08b 为 08 的补充详细设计，合并为单一前端权威后删除 08b |
+| **归档**         | `.workbuddy/output/*.md`（10 篇：material_digest / research_report / 高层架构设计 / UserStory / 系统设计 / G4审核概览 / 部署设计 / 安全设计 / k8s-arthas-next-roadmap / overview） | G0–G5 设计流，已被 specs 权威覆盖，移出活跃评审集   |
+| **归档**         | `docs/plans/*.md`（10 篇：00/02/03/04/05/08/11/13/14/2026-08-01 实施计划）                                                                                       | 历史实施计划，被 Phase 6.5 基线 spec 覆盖     |
+| **已清空（2026-08-02）** | `docs/archive/*`（原 61 篇：output 10 / plans 31 / specs 10 / references 5 / review 5）                                                                | 经确认整体清空；主题已被 active 权威覆盖，3 处独有证据已并入 09 §8 与部署指南 §11；完整备份见仓库根 `_docs_archive_backup_20260802.tar.gz` |
+
+> 说明：归档为“移动至 `docs/archive/`”，可逆、不破坏历史；该归档目录已于 2026-08-02 经显式确认后整体清空（非目标删除已执行）。
+
+---
+
+## 6. 后续暂不实施的能力（非目标）
+
+以下能力**不属于 MVP / Phase 6.5**，待真实需求出现后再评估：
+
+| 领域  | 暂不实施                               | 原因                                                 |
+| --- | ---------------------------------- | -------------------------------------------------- |
+| 智能体 | 多智能体 / DiagnosisRole 并行委派 / 协作组    | 增加编排与一致性复杂度，破坏 fail-closed 单链路                     |
+| 知识  | RAG / 向量检索知识库 / 完整知识图谱             | MVP 用 `data/memory/` 文件记忆即可                        |
+| 技能  | 完整 Skill 包市场、自动发布流水线、社区评分检索        | 当前只需受治理的导入/校验/发布                                   |
+| 部署  | 旧库原地升级 / 多实例 / 多 worker 控制面 / 分布式锁 | Phase 6.5 锁定单实例空库重建                                |
+| MCP | live MCP 默认启用                      | 仅设计预留接入点，不默认开启                                     |
+| 报告  | 版本化报告升级为复杂知识图谱                     | MVP 只需 facts/inferences/unresolved/recommendations |
+| 诊断域 | 全副本巡检 / incident 跨 scope 协作        | P1+ 再立批量能力与协作                                      |
+| 模型  | Model Gateway 多模型路由 / 复杂自动降级       | 模型只产出 inference，单模型即可                              |
+| 记忆  | 记忆自动晋升稳定记忆后台任务                     | Agent 只写候选，人工确认后合并                                 |
+
+
+
+---
+
+## 7. 一句话总结
+
+**MVP = 单编排器 + 五步核心闭环 + 受治理技能（开源/自研）+ 外部 MCP 设计预留；单实例、空库、fail closed；多智能体与平台化能力全部推迟到 P1+。**
