@@ -335,7 +335,13 @@ def disable_capability(cap_id: int):
     return jsonify({'ok': True, 'id': cap_id, 'status': 'disabled'})
 
 
-def _get_active_arthas_connection(connection_id: str, connection_row: Optional[Dict[str, Any]] = None):
+def _get_active_arthas_connection(
+    connection_id: str,
+    connection_row: Optional[Dict[str, Any]] = None,
+    *,
+    user_id: Optional[int] = None,
+    is_admin: Optional[bool] = None,
+):
     """Return active ArthasConnection from server runtime state.
 
     Diagnosis execution must use ArthasConnection because ArthasCommandExecutor
@@ -355,7 +361,7 @@ def _get_active_arthas_connection(connection_id: str, connection_row: Optional[D
         base_id = f"{connection_row.get('cluster_name')}/{connection_row.get('namespace')}/{connection_row.get('pod_name')}"
         if base_id not in candidates:
             candidates.append(base_id)
-        owner_user_id = connection_row.get('owner_user_id') or getattr(current_user, 'id', None)
+        owner_user_id = connection_row.get('owner_user_id') or user_id or getattr(current_user, 'id', None)
         if owner_user_id:
             user_scoped = f"{base_id}@u{owner_user_id}"
             if user_scoped not in candidates:
@@ -365,7 +371,9 @@ def _get_active_arthas_connection(connection_id: str, connection_row: Optional[D
         entry = runtime_connections.get(cid)
         if not entry:
             continue
-        if not getattr(current_user, 'is_admin', False) and entry.get('owner_user_id') != current_user.id:
+        actor_id = user_id if user_id is not None else getattr(current_user, 'id', None)
+        actor_is_admin = bool(is_admin) if is_admin is not None else bool(getattr(current_user, 'is_admin', False))
+        if not actor_is_admin and entry.get('owner_user_id') != actor_id:
             continue
         conn = entry.get('conn')
         if conn and getattr(conn, 'http_client', None):
@@ -1277,10 +1285,19 @@ def _source_revision_semantics(source: str, definition: Dict[str, Any]) -> Dict[
             'level': row.get('level'),
             'status': row.get('status') or '',
             'risk_level': row.get('risk_level') or '',
+            'arthas_command': row.get('arthas_command') or '',
+            'steps': _revision_json_value(row.get('steps_json'), []),
+            'handler': row.get('handler') or '',
             'handler_key': row.get('handler_key') or '',
+            'confirm_required': bool(row.get('confirm_required')),
+            'estimated_duration': row.get('estimated_duration'),
             'params_schema': _revision_json_value(
                 row.get('params_schema') or row.get('parameters_schema') or row.get('param_schema'),
                 {},
+            ),
+            'evidence_expectations': _revision_json_value(
+                row.get('evidence_expectations_json'),
+                ['arthas_output'],
             ),
             'handler_files': handler_files,
             'authority': authority,
@@ -1556,6 +1573,10 @@ def _capability_to_option(capability: Dict[str, Any]) -> Dict[str, Any]:
         'install_path': '',
         'params_schema': params_schema,
         'parameters_schema': params_schema,
+        'evidence_expectation': _json_loads(
+            capability.get('evidence_expectations_json'),
+            ['arthas_output'],
+        ),
         'requires_distribution': False,
         'source_snapshot': _public_source_snapshot(snapshot),
         'source_revision_digest': revision_digest,
@@ -2682,11 +2703,12 @@ def _pods_by_selector(runner: Any, namespace: str, selector: str) -> list[Dict[s
 
 def _resolve_service_pod_target(target: Dict[str, str], runner: Any) -> Dict[str, str]:
     target = dict(target)
-    if target.get('pod_name'):
+    if target.get('pod_name') and not target.get('service_name'):
         return target
     service_name = (target.get('service_name') or '').strip()
     if not service_name:
         raise ValueError('Pod 执行目标缺少 Pod 名称或 service_name')
+    target['pod_name'] = ''
 
     selectors = []
     if target.get('label_selector'):
@@ -2730,7 +2752,7 @@ def _resolve_pod_target_for_user(target_payload: Any, user_id: int) -> Dict[str,
     if auth_err:
         raise PermissionError(auth_err.get('error') or '无权访问目标 namespace')
 
-    if target.get('pod_name'):
+    if target.get('pod_name') and not target.get('service_name') and target.get('scope_type') != 'service':
         return target
 
     from backend import KubectlExecutor
@@ -2860,11 +2882,6 @@ def _resolve_authoritative_task_source(
         definition['__authority__'] = {'status': package_status}
     else:
         definition['__authority__'] = _capability_authority(definition, actor)
-        if require_execution_adapter:
-            raise _TaskSourceError(
-                'execution_adapter_missing',
-                'execution_adapter_missing: diagnosis capability executor is not connected',
-            )
 
     current_digest = _source_revision_digest(source, definition)
     _compare_source_revision_digest(
@@ -2880,15 +2897,6 @@ def _resolve_authoritative_task_source(
         'source_revision_digest': current_digest,
         'definition': definition,
     }
-
-
-def _build_diagnosis_capability_script(capability: Dict[str, Any]) -> str:
-    capability_name = str(capability.get('name') or capability.get('id') or '').replace("'", "'\\''")
-    return (
-        'set -e\n'
-        f"echo 'diagnosis capability reference: {capability_name}'\n"
-        "echo 'execution gateway is not bound yet; source_snapshot is saved in params_json.'\n"
-    )
 
 
 def _bind_task_source_revision(task: Dict[str, Any], user_id: Optional[int] = None) -> Dict[str, Any]:
@@ -2936,6 +2944,12 @@ def _bind_task_source_revision(task: Dict[str, Any], user_id: Optional[int] = No
             package,
             metadata.get('tool_params') or {},
         )
+    elif source == 'diagnosis_capability':
+        params['capability_id'] = resolved['capability_id']
+        params['source_snapshot'] = _capability_source_snapshot(definition)
+        params['tool_params'] = metadata.get('tool_params') or {}
+        bound['runtime'] = 'shell'
+        bound['script_body'] = ''
     elif source == 'mcp_tool':
         params['source_id'] = resolved['source_id']
         params['registration_id'] = resolved['registration_id']
@@ -2944,7 +2958,7 @@ def _bind_task_source_revision(task: Dict[str, Any], user_id: Optional[int] = No
         params['tool_params'] = resolved['tool_params']
         bound['runtime'] = 'shell'
         bound['script_body'] = ''
-    if source != 'mcp_tool' and not (bound.get('script_body') or '').strip():
+    if source not in {'mcp_tool', 'diagnosis_capability'} and not (bound.get('script_body') or '').strip():
         raise ValueError('source revision resolved to empty executable content')
     bound['params_json'] = _json_dumps(params)
     return bound
@@ -3659,6 +3673,148 @@ def _ensure_mcp_tool_ready(task: Dict[str, Any], user_id: int) -> None:
     )
 
 
+def _diagnosis_capability_task_context(
+    task: Dict[str, Any],
+    user_id: int,
+    *,
+    require_runtime: bool,
+) -> Dict[str, Any]:
+    metadata = task_execution_metadata(task)
+    capability_id = _safe_int(metadata.get('capability_id'))
+    if not capability_id:
+        raise _TaskSourceError('source_invalid', 'diagnosis capability task is missing capability_id')
+    capability = db.fetch_one('SELECT * FROM diagnosis_capabilities WHERE id = ?', (capability_id,))
+    if not capability:
+        raise _TaskSourceError('source_unavailable', 'diagnosis capability is unavailable')
+    capability = dict(capability)
+    actor = _source_actor(user_id)
+    _capability_authority(capability, actor)
+
+    target = _resolve_pod_target_for_user(
+        _json_loads(task.get('target_json'), {}),
+        user_id,
+    )
+    params = metadata.get('tool_params') or {}
+    error = ParameterValidator.validate(capability.get('parameters_schema', '{}'), params)
+    if error:
+        raise _TaskSourceError('parameters_invalid', error)
+
+    connections = db.fetch_all(
+        '''SELECT * FROM connections
+           WHERE cluster_name = ? AND namespace = ? AND pod_name = ?
+           ORDER BY last_active_at DESC, updated_at DESC, created_at DESC''',
+        (target['cluster_name'], target['namespace'], target['pod_name']),
+    )
+    connection = _select_diagnosis_connection(
+        connections,
+        target,
+        user_id=user_id,
+        is_admin=actor.is_admin,
+    )
+    _ensure_connection_ready_for_capability(connection, capability)
+
+    active_connection = None
+    if require_runtime:
+        active_connection = _get_active_arthas_connection(
+            str(connection.get('id') or ''),
+            connection,
+            user_id=user_id,
+            is_admin=actor.is_admin,
+        )
+    return {
+        'capability': capability,
+        'extension': load_extension(capability['category'], capability_id),
+        'params': params,
+        'target': target,
+        'connection': connection,
+        'active_connection': active_connection,
+    }
+
+
+def _select_diagnosis_connection(
+    connections: list[Dict[str, Any]],
+    target: Dict[str, Any],
+    *,
+    user_id: int,
+    is_admin: bool,
+) -> Dict[str, Any]:
+    eligible = [
+        dict(row)
+        for row in connections
+        if str(row.get('status') or '').strip().lower() in {'ready', 'active', 'connected', 'pod_ready'}
+        and (is_admin or row.get('owner_user_id') == user_id)
+    ]
+    container_name = _target_container_name(target)
+    if container_name:
+        eligible = [
+            row for row in eligible
+            if str(row.get('container_name') or '').strip() == container_name
+        ]
+    else:
+        containers = {
+            str(row.get('container_name') or '').strip()
+            for row in eligible
+            if str(row.get('container_name') or '').strip()
+        }
+        if len(containers) > 1:
+            raise _TaskSourceError(
+                'connection_ambiguous',
+                '当前 Pod 存在多个容器连接，请明确 container_name',
+            )
+    if not eligible:
+        raise _TaskSourceError(
+            'connection_unavailable',
+            '当前服务 Pod 没有可用连接，请先在连接池建立或恢复连接',
+        )
+    eligible.sort(
+        key=lambda row: (
+            str(row.get('last_active_at') or ''),
+            str(row.get('updated_at') or ''),
+            str(row.get('created_at') or ''),
+            str(row.get('id') or ''),
+        ),
+        reverse=True,
+    )
+    return eligible[0]
+
+
+def _preflight_diagnosis_capability_task(task: Dict[str, Any], user_id: int) -> Dict[str, Any]:
+    try:
+        context = _diagnosis_capability_task_context(task, user_id, require_runtime=True)
+    except PermissionError as exc:
+        return {
+            'can_run': False,
+            'status': 'unauthorized',
+            'reason_code': 'unauthorized_scope',
+            'message': str(exc),
+        }
+    except (_TaskSourceError, ValueError) as exc:
+        reason_code = getattr(exc, 'reason_code', 'connection_unavailable')
+        return {
+            'can_run': False,
+            'status': 'need_action' if reason_code in {'connection_unavailable', 'target_unresolved'} else 'invalid',
+            'reason_code': reason_code,
+            'message': str(exc),
+        }
+    return {
+        'can_run': True,
+        'status': 'ready',
+        'message': '诊断能力与当前服务连接已就绪',
+        'connection_id': context['connection'].get('id'),
+        'target': context['target'],
+    }
+
+
+def _ensure_diagnosis_capability_ready(task: Dict[str, Any], user_id: int) -> None:
+    preflight = _preflight_diagnosis_capability_task(task, user_id)
+    if preflight.get('can_run'):
+        return
+    raise _TaskSourceError(
+        preflight.get('reason_code') or 'connection_unavailable',
+        preflight.get('message') or 'diagnosis capability preflight did not pass',
+    )
+
+
 def _preflight_task_definition(task: Dict[str, Any], user_id: int) -> Dict[str, Any]:
     raw_metadata = task_execution_metadata(task)
     raw_execution_source = raw_metadata.get('execution_source')
@@ -3735,6 +3891,8 @@ def _preflight_task_definition(task: Dict[str, Any], user_id: int) -> Dict[str, 
             'tool_name': resolved['tool_name'],
             'target': resolved.get('runtime_target') or {},
         }
+    if execution_source == 'diagnosis_capability':
+        return {**base, **_preflight_diagnosis_capability_task(task, user_id)}
     if execution_source != 'tool_package' or execution_mode != 'pod':
         base['message'] = '非 Pod 工具包任务，无需分发预检'
         return base
@@ -3814,7 +3972,7 @@ def _finish_run_record(run_id: str, result: Dict[str, Any]) -> Dict[str, Any]:
     payload = _task_result_payload(
         run_id,
         result,
-        include_output_preview=metadata.get('execution_source') != 'mcp_tool',
+        include_output_preview=metadata.get('execution_source') not in {'mcp_tool', 'diagnosis_capability'},
     )
     db.update('task_logs', {
         'status': result['status'],
@@ -3835,10 +3993,12 @@ def _execute_task_definition(task: Dict[str, Any], user_id: int, execution_mode:
     gateway = TaskExecutionGateway(
         create_run_record=_create_run_record,
         execute_task=_execute_task,
+        execute_diagnosis_capability=_execute_diagnosis_capability_task,
         execute_mcp_tool=_execute_mcp_task,
         finish_run_record=_finish_run_record,
         audit_callback=_audit_task_run,
         ensure_tool_package_ready=_ensure_tool_package_distribution_ready,
+        ensure_diagnosis_capability_ready=_ensure_diagnosis_capability_ready,
         ensure_mcp_tool_ready=_ensure_mcp_tool_ready,
         mark_run_running=_mark_run_running_record,
     )
@@ -5563,9 +5723,7 @@ def _build_task_definition_payload(
             capability = resolved_source['definition']
             capability_id = resolved_source['capability_id']
             source_snapshot = _capability_source_snapshot(capability)
-            if not script_body and not template_id:
-                script_body = _build_diagnosis_capability_script(capability)
-                runtime = 'shell'
+            runtime = runtime or 'shell'
         elif execution_source == 'mcp_tool':
             definition = resolved_source['definition']
             source_id = resolved_source['source_id']
@@ -5591,7 +5749,7 @@ def _build_task_definition_payload(
         if not capability_id:
             capability_id = _safe_int(template.get('capability_id'))
 
-    if execution_source != 'mcp_tool' and not template_id and not script_body:
+    if execution_source not in {'mcp_tool', 'diagnosis_capability'} and not template_id and not script_body:
         return None, _error('script_body or template_id is required')
     if not runtime:
         return None, _error('运行时仅支持 python / shell')
@@ -6411,6 +6569,126 @@ def _ensure_arthas_connection_ready(connection: Dict[str, Any]) -> None:
     _ensure_connection_ready_for_capability(connection, {'category': 'tool', 'level': 2})
 
 
+def _execute_diagnosis_capability_core(
+    run_id: str,
+    connection_id: str,
+    capability: Dict[str, Any],
+    extension: Dict[str, Any],
+    params: Dict[str, Any],
+    active_conn: Any,
+    connection: Dict[str, Any],
+    user_id: int,
+    *,
+    cancel_event=None,
+) -> Dict[str, Any]:
+    from backend.core.connection_aware_executor import get_connection_aware_executor
+
+    def execute():
+        if capability['category'] in ('quick', 'tool'):
+            return _execute_arthas_command(capability, extension, params, active_conn)
+        if capability['category'] == 'scenario':
+            return _execute_scenario(
+                capability,
+                extension,
+                params,
+                active_conn,
+                run_id=run_id,
+                cancel_event=cancel_event,
+            )
+        if capability['category'] == 'ai':
+            return _execute_ai_diagnosis(capability, extension, params, connection)
+        if capability['category'] == 'mcp':
+            return _execute_mcp_skill(capability, params, active_conn)
+        raise ValueError(f'不支持的能力类型: {capability["category"]}')
+
+    return get_connection_aware_executor().execute_with_connection_guard(
+        connection_id=connection_id,
+        capability_id=capability['id'],
+        params=params,
+        user_id=user_id,
+        execution_func=execute,
+        execution_id=run_id,
+    )
+
+
+def _execute_diagnosis_capability_task(
+    run_id: str,
+    task: Dict[str, Any],
+    user_id: int,
+) -> Dict[str, Any]:
+    context = _diagnosis_capability_task_context(task, user_id, require_runtime=True)
+    capability = context['capability']
+    extension = context['extension']
+    params = context['params']
+    connection = context['connection']
+    active_connection = context['active_connection']
+    connection_id = str(connection.get('id') or '')
+
+    from backend.core.diagnosis_executor_pool import get_diagnosis_executor_pool, ConcurrencyError
+
+    try:
+        submission = get_diagnosis_executor_pool().submit_diagnosis(
+            connection_id=connection_id,
+            capability_id=capability['id'],
+            params=params,
+            user_id=user_id,
+            execution_id=run_id,
+        )
+    except ConcurrencyError as exc:
+        raise ValueError(str(exc)) from exc
+    if not submission.get('ok'):
+        raise ValueError(submission.get('error') or '诊断能力提交失败')
+
+    rendered_command = _resolve_rendered_command(capability, extension, params)
+    db.update('task_logs', {
+        'target_json': _json_dumps({
+            'connection_id': connection_id,
+            'cluster_name': connection.get('cluster_name'),
+            'namespace': connection.get('namespace'),
+            'pod_name': connection.get('pod_name'),
+            'container_name': connection.get('container_name'),
+        }),
+        'connection_snapshot_json': _json_dumps(_build_connection_snapshot(connection)),
+        'capability_snapshot_json': _json_dumps(_build_capability_snapshot(capability, extension)),
+    }, 'id = ?', (run_id,))
+
+    cleanup = submission['cleanup']
+    try:
+        raw_result = _execute_diagnosis_capability_core(
+            run_id,
+            connection_id,
+            capability,
+            extension,
+            params,
+            active_connection,
+            connection,
+            user_id,
+            cancel_event=submission.get('cancel_event'),
+        )
+        cleanup(status='completed')
+    except Exception as exc:
+        cleanup(status='failed', error=str(exc))
+        raise
+
+    result = dict(raw_result or {})
+    status = str(result.get('status') or 'success').strip().lower()
+    if status == 'completed':
+        status = 'success'
+    stdout = result.get('stdout')
+    if stdout in (None, ''):
+        stdout = result.get('output') or result.get('message') or ''
+    return {
+        **result,
+        'status': status,
+        'stdout': str(stdout or ''),
+        'stderr': str(result.get('stderr') or ''),
+        'exit_code': int(result.get('exit_code') or (0 if status == 'success' else 1)),
+        'duration_ms': int(result.get('duration_ms') or result.get('total_duration_ms') or 0),
+        'error_message': str(result.get('error_message') or result.get('error') or ''),
+        'rendered_command': rendered_command,
+    }
+
+
 def _run_diagnosis_execution(
     run_id: str,
     connection_id: str,
@@ -6423,29 +6701,17 @@ def _run_diagnosis_execution(
     cleanup,
     cancel_event=None,
 ) -> Dict[str, Any]:
-    from backend.core.connection_aware_executor import get_connection_aware_executor
-
-    connection_executor = get_connection_aware_executor()
-
-    def _execute_diagnosis():
-        if capability['category'] in ('quick', 'tool'):
-            return _execute_arthas_command(capability, extension, params, active_conn)
-        if capability['category'] == 'scenario':
-            return _execute_scenario(capability, extension, params, active_conn, run_id=run_id, cancel_event=cancel_event)
-        if capability['category'] == 'ai':
-            return _execute_ai_diagnosis(capability, extension, params, connection)
-        if capability['category'] == 'mcp':
-            return _execute_mcp_skill(capability, params, active_conn)
-        raise ValueError(f'不支持的能力类型: {capability["category"]}')
-
     try:
-        result = connection_executor.execute_with_connection_guard(
-            connection_id=connection_id,
-            capability_id=capability['id'],
-            params=params,
-            user_id=user_id,
-            execution_func=_execute_diagnosis,
-            execution_id=run_id,
+        result = _execute_diagnosis_capability_core(
+            run_id,
+            connection_id,
+            capability,
+            extension,
+            params,
+            active_conn,
+            connection,
+            user_id,
+            cancel_event=cancel_event,
         )
         cleanup(status='completed')
         _update_task_log_success(run_id, result)

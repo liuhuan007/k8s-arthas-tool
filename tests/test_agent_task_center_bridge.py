@@ -169,7 +169,7 @@ def test_agent_action_preserves_standard_plan_step_contract_fields():
             "role_key": "bridge-role",
             "risk_level": "medium",
             "timeout_seconds": 300,
-            "evidence_expectation": ["summary_json", "html_report"],
+            "evidence_expectation": ["task_run", "file_artifact"],
             "params": {"namespace": "prod"},
         },
         option,
@@ -179,7 +179,7 @@ def test_agent_action_preserves_standard_plan_step_contract_fields():
     assert action["step_id"] == "step-cpu-snapshot"
     assert action["action_id"] == "action-k8s-scan"
     assert action["timeout_seconds"] == 300
-    assert action["evidence_expectation"] == ["summary_json", "html_report"]
+    assert action["evidence_expectation"] == ["task_run", "file_artifact"]
 
     event = bridge.execute_task_action(action, user_id=7)
     assert event.event_type == "evidence"

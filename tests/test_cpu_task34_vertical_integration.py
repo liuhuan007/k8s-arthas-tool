@@ -109,6 +109,7 @@ def test_authoritative_cpu_mcp_vertical_chain_is_container_bound_revision_safe_a
     authoritative_cpu_database,
     monkeypatch,
 ):
+    """Exercise the in-process governance chain; this is not external G5 evidence."""
     database, log_root = authoritative_cpu_database
     runtime_state = {"pod_name": "orders-old"}
     resolver_calls = []
@@ -258,5 +259,9 @@ def test_authoritative_cpu_mcp_vertical_chain_is_container_bound_revision_safe_a
         assert "conn-orders-old" not in serialized
         assert "conn-orders-new" not in serialized
     assert api_run.get("log_preview") is None
+    assert api_run["id"] == run["id"] == jvm_event.run_id
     assert jvm_event.payload["evidence_items"][0]["status"] == "success"
     assert jvm_event.payload["evidence_items"][0]["run_id"] == jvm_event.run_id
+    assert jvm_event.payload["evidence_items"][0]["source_ref"] == (
+        f"task-run:{jvm_event.run_id}"
+    )

@@ -90,6 +90,72 @@ def test_task_evidence_maps_artifacts_log_pointer_and_deduplicates():
     assert len(EvidenceCollector.dedupe(items + [items[1]])) == len(items)
 
 
+def test_mcp_task_run_produces_mcp_result_evidence():
+    items = EvidenceCollector(owner_id=7).from_task_run(
+        _run(result_json={"summary": "MCP JVM dashboard completed", "artifacts": []}),
+        _action(
+            execution_source="mcp_tool",
+            source_name="jvm_dashboard",
+            evidence_expectation=["mcp_result"],
+        ),
+        _scope(),
+    )
+
+    assert [item.evidence_type for item in items] == ["mcp_result"]
+    assert items[0].source == "jvm_dashboard"
+    assert items[0].run_id == "run-1"
+
+
+def test_diagnosis_capability_run_produces_declared_arthas_output():
+    items = EvidenceCollector(owner_id=7).from_task_run(
+        _run(result_json={"summary": "Thread snapshot completed", "artifacts": []}),
+        _action(
+            execution_source="diagnosis_capability",
+            source_name="thread-analysis",
+            evidence_expectation=["arthas_output"],
+        ),
+        _scope(),
+    )
+
+    assert [item.evidence_type for item in items] == ["arthas_output"]
+
+
+def test_failed_arthas_run_uses_safe_factual_summary():
+    items = EvidenceCollector(owner_id=7).from_task_run(
+        _run(
+            status="failed",
+            exit_code=1,
+            result_json={
+                "status": "failed",
+                "message": "Arthas connection is unavailable",
+                "artifacts": [],
+            },
+        ),
+        _action(
+            execution_source="diagnosis_capability",
+            source_name="thread-analysis",
+            evidence_expectation=["arthas_output"],
+        ),
+        _scope(),
+    )
+
+    assert items[0].status == "failed"
+    assert "Arthas" not in items[0].summary
+    assert "status failed" in items[0].summary
+
+
+def test_source_specific_evidence_expectation_mismatch_fails_closed():
+    with pytest.raises(ValueError, match="evidence expectation"):
+        EvidenceCollector(owner_id=7).from_task_run(
+            _run(result_json={"summary": "MCP completed", "artifacts": []}),
+            _action(
+                execution_source="mcp_tool",
+                evidence_expectation=["arthas_output"],
+            ),
+            _scope(),
+        )
+
+
 @pytest.mark.parametrize(
     "payload",
     [

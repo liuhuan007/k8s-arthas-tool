@@ -27,3 +27,43 @@ def test_unknown_report_starts_with_low_risk_snapshot():
     assert "低风险快照" in content
     assert "dashboard" in content
     assert "pod.metrics" in content
+
+
+def test_evidence_report_turns_supported_cpu_hypothesis_into_optimization_advice():
+    sections = DeterministicDiagnosisReporter().build_evidence_sections(
+        {
+            "facts": [{"text": "CPU snapshot", "evidence_ids": ["ev-1"]}],
+            "inferences": [
+                {
+                    "text": "Business hotspot is supported",
+                    "hypothesis_id": "business_thread_hotspot",
+                    "confidence": 90,
+                    "evidence_ids": ["ev-1"],
+                }
+            ],
+            "unresolved_items": [],
+        },
+        {"scope_key": "service:prod/order/order-service"},
+    )
+
+    assert any("热点业务方法" in item for item in sections["recommendations"])
+
+
+def test_evidence_report_does_not_recommend_optimization_for_contradicted_hypothesis():
+    sections = DeterministicDiagnosisReporter().build_evidence_sections(
+        {
+            "facts": [],
+            "inferences": [
+                {
+                    "text": "Business hotspot is contradicted",
+                    "hypothesis_id": "business_thread_hotspot",
+                    "confidence": 0,
+                    "evidence_ids": ["ev-2"],
+                    "contradicting_evidence_ids": ["ev-2"],
+                }
+            ],
+            "unresolved_items": [],
+        }
+    )
+
+    assert not any("热点业务方法" in item for item in sections["recommendations"])

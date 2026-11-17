@@ -23,6 +23,7 @@ FORBIDDEN_ACTIVE_TOKENS = (
     "expert_key",
     "agent_expert_tasks",
     "AGENT_EXPERT_RUNTIME",
+    "participating_experts",
 )
 ALLOWED_TEXT_SUFFIXES = {
     ".py",

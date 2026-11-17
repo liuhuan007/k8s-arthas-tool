@@ -18,6 +18,13 @@ CPU_HIGH_REQUIRED_EVIDENCE = [
     "gc_summary",
     "cpu_profile",
 ]
+CPU_HIGH_FIXED_PLAN = (
+    ("jvm_dashboard", "low", False),
+    ("thread_top", "low", False),
+    ("thread_stack", "low", False),
+    ("jvm_info", "low", False),
+    ("profiler_cpu", "medium", True),
+)
 
 
 @pytest.mark.parametrize(
@@ -54,13 +61,8 @@ def test_cpu_performance_role_requires_evidence_first_and_profiler_confirmation(
     prompt = dict(create_default_diagnosis_role_registry().read_prompt_files(role))["diagnosis/roles/cpu-performance.md"]
 
     assert role.domain == "cpu_performance"
-    assert role.tool_refs == (
-        "jvm_dashboard",
-        "thread_top",
-        "thread_stack",
-        "jvm_info",
-        "profiler_cpu",
-    )
+    assert role.mcp_tool_refs == tuple(item[0] for item in CPU_HIGH_FIXED_PLAN)
+    assert CPU_HIGH_FIXED_PLAN[-1] == ("profiler_cpu", "medium", True)
     assert role.status == "published"
     assert role.risk_policy["direct_execution"] == "forbidden"
     assert role.risk_policy["requires_safety_gate"] is True

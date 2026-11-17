@@ -1,5 +1,6 @@
 import json
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import pytest
@@ -233,6 +234,34 @@ def test_generating_is_observable_before_success_and_failed_versions_remain_trac
     assert rows[-1]["error_message"] == "report generation failed"
 
 
+def test_stale_generating_report_is_failed_before_recovery_version(report_env, monkeypatch):
+    database, store, session = report_env
+    monkeypatch.setattr(report_writer_module, "load_default_model_config", lambda user_id, database=None: None)
+    stale_created_at = (datetime.now(timezone.utc) - timedelta(minutes=10)).isoformat()
+    database.execute(
+        """INSERT INTO diagnosis_reports
+           (id, session_id, version, status, evidence_refs_json, prompt_revision, created_at)
+           VALUES (?, ?, ?, 'generating', '[]', ?, ?)""",
+        ("stale-report", session["id"], 1, "test", stale_created_at),
+    )
+
+    recovered = _writer(database, store).recover_stale_generation(
+        session["id"],
+        1001,
+        stale_after_seconds=1,
+    )
+
+    rows = database.fetch_all(
+        "SELECT version, status, error_message FROM diagnosis_reports ORDER BY version"
+    )
+    assert recovered["version"] == 2
+    assert [(row["version"], row["status"]) for row in rows] == [
+        (1, "failed"),
+        (2, "generated"),
+    ]
+    assert rows[0]["error_message"] == "stale report generation recovered"
+
+
 def test_concurrent_regeneration_allocates_unique_sequential_versions(report_env, monkeypatch):
     database, store, session = report_env
     monkeypatch.setattr(report_writer_module, "load_default_model_config", lambda user_id, database=None: None)
@@ -256,6 +285,10 @@ def test_model_output_cannot_replace_server_facts_or_evidence_refs(report_env, m
 
     facts = report["report_json"]["facts"]
     refs = report["report_json"]["evidence_refs"]
+    assert report["report_json"]["participating_roles"] == [
+        {"role_key": "jvm-role", "status": "completed"}
+    ]
+    assert "participating_experts" not in report["report_json"]
     assert facts
     assert all("ev-1" in item["evidence_ids"] for item in facts)
     assert refs == [{

@@ -228,8 +228,9 @@ def test_registry_normalizes_every_source_and_strips_executable_or_secret_metada
     options = registry.list_available(_service_scope(), expert, user_id=7)
     candidates = registry.list_candidates(_service_scope(), expert, user_id=7)
 
-    assert len(options) == 3
+    assert len(options) == 4
     assert {option.source for option in options} == {
+        "diagnosis_capability",
         "tool_package",
         "script_template",
         "mcp_tool",
@@ -240,7 +241,6 @@ def test_registry_normalizes_every_source_and_strips_executable_or_secret_metada
         if not option.available
     }
     assert unavailable == {
-        ("tool", "cap.thread"): "execution_adapter_missing",
         ("skill", "thread-analysis"): "execution_adapter_missing",
         ("tool", "platform.read"): "execution_adapter_missing",
     }
@@ -313,7 +313,11 @@ def test_registry_exposes_only_authoritative_revision_digest_for_executable_sour
         REVISION_A,
         REVISION_A,
     ]
-    assert [option.source for option in options] == ["tool_package", "script_template"]
+    assert [option.source for option in options] == [
+        "diagnosis_capability",
+        "tool_package",
+        "script_template",
+    ]
     public_payload = json.dumps(
         [option.to_dict() for option in candidates],
         ensure_ascii=False,
@@ -323,6 +327,73 @@ def test_registry_exposes_only_authoritative_revision_digest_for_executable_sour
     assert "hidden-template-body" not in public_payload
     assert "./k8s_scan" not in public_payload
     assert "live-handler" not in public_payload
+
+
+def test_registry_exposes_published_mapped_skill_as_executable_capability():
+    registry = _registry(
+        skill_provider=lambda user_id: [{
+            "id": 41,
+            "name": "thread-analysis",
+            "status": "published",
+            "capability_id": 10,
+            "category": "quick",
+            "risk_level": "low",
+            "parameters_schema": {"type": "object"},
+            "evidence_expectation": ["arthas_output"],
+            "source_revision_digest": REVISION_A,
+        }],
+    )
+    role = _role(skill_refs=("thread-analysis",))
+
+    options = registry.list_available(_service_scope(), role, user_id=7)
+
+    assert len(options) == 1
+    assert options[0].source == "diagnosis_capability"
+    assert options[0].source_id == "10"
+    assert options[0].reference_type == "skill"
+    assert options[0].evidence_expectation == ("arthas_output",)
+
+
+def test_registry_exposes_authoritative_diagnosis_capability_when_adapter_is_connected():
+    registry = _registry(
+        task_center_provider=lambda user_id: [{
+            "source": "diagnosis_capability",
+            "id": 10,
+            "name": "thread-snapshot",
+            "reference_id": "cap.thread",
+            "status": "active",
+            "risk_level": "low",
+            "evidence_expectation": ["arthas_output"],
+            "source_revision_digest": REVISION_A,
+        }],
+    )
+    role = _role(tool_refs=("diagnosis_capability:10",))
+
+    options = registry.list_available(_service_scope(), role, user_id=7)
+
+    assert len(options) == 1
+    assert options[0].source_id == "10"
+    assert options[0].evidence_expectation == ("arthas_output",)
+
+
+def test_registry_fails_closed_when_capability_evidence_adapter_does_not_match():
+    registry = _registry(
+        task_center_provider=lambda user_id: [{
+            "source": "diagnosis_capability",
+            "id": 10,
+            "name": "thread-snapshot",
+            "status": "active",
+            "risk_level": "low",
+            "evidence_expectation": ["mcp_result"],
+            "source_revision_digest": REVISION_A,
+        }],
+    )
+    role = _role(tool_refs=("diagnosis_capability:10",))
+
+    candidates = registry.list_candidates(_service_scope(), role, user_id=7)
+
+    assert candidates[0].available is False
+    assert candidates[0].unavailable_reason["code"] == "evidence_adapter_missing"
 
 
 def test_registry_filters_unpublished_inactive_undeclared_and_unresolved_candidates():
@@ -598,7 +669,7 @@ def test_registry_hides_connection_id_from_mcp_tool_parameter_schema():
     }
 
 
-def test_registry_keeps_only_missing_execution_adapters_as_need_action_candidates():
+def test_registry_keeps_only_unmapped_or_unsupported_execution_adapters_as_need_action_candidates():
     service_scope = _service_scope()
     mcp_rows = [
         {
@@ -677,8 +748,7 @@ def test_registry_keeps_only_missing_execution_adapters_as_need_action_candidate
         if not option.available
     }
 
-    assert [option.source_id for option in available] == ["50:jvm_dashboard"]
-    assert reasons[("tool", "10")] == "execution_adapter_missing"
+    assert [option.source_id for option in available] == ["10", "11", "50:jvm_dashboard"]
     assert reasons[("tool", "not-an-integer")] == "execution_adapter_missing"
     assert reasons[("skill", "unmapped-skill")] == "execution_adapter_missing"
     assert reasons[("tool", "platform.read")] == "execution_adapter_missing"
@@ -844,13 +914,9 @@ def test_registry_requires_source_qualified_immutable_ids_and_template_authority
         user_id=7,
     )
 
-    assert diagnosis_only == []
-    diagnosis_candidate = registry.list_candidates(
-        _service_scope(),
-        _role(tool_refs=("diagnosis_capability:7",)),
-        user_id=7,
-    )[0]
-    assert diagnosis_candidate.unavailable_reason["code"] == "execution_adapter_missing"
+    assert [(option.source, option.source_id) for option in diagnosis_only] == [
+        ("diagnosis_capability", "7")
+    ]
     assert [(option.source, option.source_id, option.risk_level) for option in template_only] == [
         ("script_template", "7", "medium")
     ]

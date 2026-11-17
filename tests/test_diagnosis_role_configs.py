@@ -38,6 +38,33 @@ def test_production_configuration_has_exact_explicit_role_keys():
     assert registry.prompt_root == DEFAULT_AGENT_CONFIG_ROOT.resolve()
 
 
+def test_production_roles_declare_real_mcp_tools_in_mcp_tool_refs():
+    registry = create_default_diagnosis_role_registry()
+    expected = {
+        "cpu-performance-role": (
+            "jvm_dashboard",
+            "thread_top",
+            "thread_stack",
+            "jvm_info",
+            "profiler_cpu",
+        ),
+        "application-performance-role": (
+            "trace_method",
+            "watch_method",
+            "profiler_cpu",
+        ),
+        "jvm-diagnosis-role": ("jvm_info", "jvm_dashboard", "memory_info"),
+        "memory-oom-role": ("memory_info", "jvm_info", "jvm_dashboard"),
+        "thread-concurrency-role": ("deadlock_detect", "thread_stack", "thread_dump"),
+        "k8s-workload-role": ("pod_status", "pod_metrics"),
+    }
+
+    for role_key, mcp_tool_refs in expected.items():
+        role = registry.get_published(role_key)
+        assert role.mcp_tool_refs == mcp_tool_refs
+        assert not set(role.mcp_tool_refs) & set(role.tool_refs)
+
+
 def test_direct_registry_uses_loaded_directory_as_its_prompt_root(tmp_path):
     (tmp_path / "cpu.md").write_text("prompt", encoding="utf-8")
     _write(tmp_path, "role.yaml", _role())

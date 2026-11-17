@@ -20,6 +20,7 @@ import secrets
 from datetime import datetime, timezone
 from flask import Blueprint, request, jsonify, Response, stream_with_context
 from flask_login import login_required, current_user
+from werkzeug.exceptions import BadRequest
 
 from models.db import _DbProxy
 from backend.agent.diagnosis_role_registry import get_default_diagnosis_role_registry
@@ -60,6 +61,8 @@ from services.agent_harness.report_writer import (
 )
 from services.agent_harness.case_promoter import CasePromotionError, CasePromoter
 from services.agent_harness.memory_candidate_extractor import MemoryCandidateError, MemoryCandidateExtractor
+from services.agent_harness.diagnosis_planning_service import DiagnosisPlanningService
+from services.agent_harness.diagnosis_run_orchestrator import DiagnosisRunOrchestrator, RUN_TRIGGERS
 
 log = logging.getLogger(__name__)
 
@@ -194,7 +197,7 @@ def send_message():
 
     reason = (
         "兼容入口仅返回 Diagnosis Agent Harness 的确定性分析；"
-        "请使用 /api/agent/sessions/* 完成专家、计划、执行和报告闭环。"
+        "请使用 /api/agent/sessions/* 完成诊断角色、计划、执行和报告闭环。"
     )
     if anomaly_context:
         analysis = dict(analysis)
@@ -463,12 +466,8 @@ def plan_agent_session(session_id: str):
     data = request.get_json(silent=True) or {}
     if not isinstance(data, dict):
         return jsonify({"success": False, "error": "JSON object body is required"}), 400
-    legacy_role_fields = {
-        "expert" + "_key",
-        "selected_" + "expert" + "_key",
-    } & set(data)
-    if legacy_role_fields:
-        return jsonify({"success": False, "error": "legacy role fields are not supported"}), 400
+    if set(data) - {"problem", "scope", "selected_role_key"}:
+        return jsonify({"success": False, "error": "plan accepts only problem, scope and selected role"}), 400
     store = get_agent_session_store(database=db)
     session = store.get_session(session_id, user_id=current_user.id)
     if not session:
@@ -494,69 +493,29 @@ def plan_agent_session(session_id: str):
                     "error": "stable scope cannot be replaced",
                 }), 409
         problem = str(data.get("problem") or session.get("problem") or "").strip()
-        context = ContextAssembler(session_store=store, scope_resolver=_agent_scope_resolver()).assemble(
-            persisted_scope,
-            problem,
-            current_user.id,
-            session_id=session_id,
-        )
-        role_registry = get_default_diagnosis_role_registry()
-        coordinator = build_agent_coordinator(
-            role_registry=role_registry,
-            session_store=store,
-        )
+        if problem and problem != str(session.get("problem") or ""):
+            try:
+                load_current_plan(store, session_id, current_user.id)
+            except ValueError as exc:
+                if str(exc) != "current_plan_missing":
+                    raise
+            else:
+                return jsonify({
+                    "success": False,
+                    "status": "current_plan_problem_mismatch",
+                    "error": "an existing plan cannot be reused for a different problem",
+                }), 409
+            store.update_session(session_id, current_user.id, problem=problem)
         selected_role_key = data.get("selected_role_key") or data.get("role_key")
-        tasks = coordinator.coordinate(context, selected_role_key=selected_role_key)
-        for task in tasks:
-            store.append_event(
-                session_id,
-                AgentEvent(
-                    "role_start",
-                    {
-                        "task_id": task.id,
-                        "role_key": task.role_key,
-                        "status": "running",
-                    },
-                    status="running",
-                    role_key=task.role_key,
-                    round_index=0,
-                ),
-                user_id=current_user.id,
-            )
-        results = coordinator.run(context, tasks)
-        for result in results:
-            result_payload = sanitize_model_analysis(result.to_dict())
-            result_payload.pop("model_metadata", None)
-            if result.status == "failed":
-                result_payload["error"] = "Diagnosis role analysis failed"
-            store.append_event(
-                session_id,
-                AgentEvent(
-                    "role_result",
-                    result_payload,
-                    status=result.status,
-                    role_key=result.role_key,
-                    round_index=0,
-                ),
-                user_id=current_user.id,
-            )
-
-        registry = get_default_capability_registry(role_registry=role_registry)
-        runtime_scope = DiagnosisScope.from_dict(persisted_scope.to_dict())
-        runtime_scope.runtime_target = dict(context.runtime_target)
-        capabilities = []
-        for task in tasks:
-            role = registry.get_role(task.role_key)
-            if role is None:
-                continue
-            capabilities.extend(registry.list_available(runtime_scope, role, current_user.id))
-        plan = DiagnosisPlanner().build_plan(context, results, capabilities)
-        plan = DiagnosisPlan.from_dict(_without_connection_id(plan.to_dict()))
-        store.append_event(
+        if selected_role_key is not None and not isinstance(selected_role_key, str):
+            return jsonify({"success": False, "error": "selected role must be text"}), 400
+        planning = _agent_planning_service(store).ensure_plan(
             session_id,
-            AgentEvent("plan", {"plan": plan.to_dict()}, status="completed", round_index=0),
-            user_id=current_user.id,
+            current_user.id,
+            selected_role_key=selected_role_key,
         )
+        runtime_scope = planning.runtime_scope
+        plan = DiagnosisPlan.from_dict(_without_connection_id(planning.plan.to_dict()))
         execution_events = _task8_action_executor(store).advance_current_cpu_plan(
             session_id,
             current_user.id,
@@ -594,6 +553,103 @@ def plan_agent_session(session_id: str):
     except Exception as exc:
         log.exception("Agent plan creation failed: %s", exc)
         return jsonify({"success": False, "error": "unable to create diagnosis plan"}), 500
+
+
+@agent_bp.route('/api/agent/sessions/<session_id>/run', methods=['POST'])
+@login_required
+def advance_agent_diagnosis_run(session_id: str):
+    try:
+        data = request.get_json(silent=False) if request.get_data(cache=True) else {}
+    except BadRequest:
+        return jsonify({"success": False, "error": "malformed JSON body"}), 400
+    if not isinstance(data, dict):
+        return jsonify({"success": False, "error": "JSON object body is required"}), 400
+    if set(data) - {"trigger", "selected_role_key", "reconciliation"}:
+        return jsonify({"success": False, "error": "run accepts only trigger, selected role and reconciliation"}), 400
+    trigger = data["trigger"] if "trigger" in data else "start"
+    if not isinstance(trigger, str) or trigger.strip().lower() not in RUN_TRIGGERS:
+        return jsonify({"success": False, "error": "unsupported diagnosis run trigger"}), 400
+    trigger_name = trigger.strip().lower()
+    reconciliation = data.get("reconciliation")
+    if reconciliation is not None:
+        if (
+            trigger_name != "retry_failed"
+            or not isinstance(reconciliation, dict)
+            or set(reconciliation) != {"action_id", "outcome"}
+            or not isinstance(reconciliation.get("action_id"), str)
+            or not reconciliation["action_id"].strip()
+            or reconciliation.get("outcome") != "not_started"
+        ):
+            return jsonify({"success": False, "error": "invalid action reconciliation acknowledgement"}), 400
+    selected_role_key = data.get("selected_role_key")
+    if selected_role_key is not None and not isinstance(selected_role_key, str):
+        return jsonify({"success": False, "error": "selected role must be text"}), 400
+    store = get_agent_session_store(database=db)
+    session = store.get_session(session_id, user_id=current_user.id)
+    if not session:
+        return jsonify({"success": False, "error": "session not found"}), 404
+    if reconciliation is not None:
+        try:
+            _, _, _, current_plan = load_current_plan(
+                store,
+                session_id,
+                current_user.id,
+            )
+            acknowledgement = store.acknowledge_action_reconciliation(
+                session_id,
+                current_user.id,
+                current_plan.plan_id,
+                reconciliation["action_id"].strip(),
+            )
+        except ReportContextError as exc:
+            return jsonify({"success": False, "error": str(exc)}), 409
+        if acknowledgement.get("status") not in {"confirmed", "existing"}:
+            return jsonify({"success": False, "error": "action reconciliation is not pending"}), 409
+    writer = ReportWriter(database=db, session_store=store)
+    orchestrator = DiagnosisRunOrchestrator(
+        session_store=store,
+        planning_service=_agent_planning_service(store),
+        action_executor=_task8_action_executor(store),
+        report_writer=writer,
+        memory_extractor=MemoryCandidateExtractor(report_writer=writer),
+    )
+    try:
+        state = orchestrator.advance(
+            session_id,
+            current_user.id,
+            trigger=trigger_name,
+            selected_role_key=selected_role_key,
+        )
+    except PermissionError as exc:
+        return jsonify({"success": False, "error": str(exc)}), 403
+    except ValueError as exc:
+        return jsonify({"success": False, "error": str(exc)}), 409
+    except Exception:
+        log.exception("Diagnosis run advancement failed")
+        try:
+            store.append_event(
+                session_id,
+                AgentEvent(
+                    "run_failed",
+                    {"reason_code": "orchestration_failed"},
+                    status="failed",
+                ),
+                user_id=current_user.id,
+            )
+        except Exception:
+            log.exception("Unable to persist diagnosis run failure")
+        return jsonify({
+            "success": False,
+            "run": {
+                "session_id": session_id,
+                "state": "failed",
+                "reason_code": "orchestration_failed",
+            },
+            "error": "diagnosis run failed",
+        }), 500
+    payload = state.to_dict()
+    success = state.state not in {"failed", "invalidated"}
+    return jsonify({"success": success, "run": payload}), 200 if success else 409
 
 
 def _task9_current_plan(store, session_id: str, user_id: int):
@@ -920,6 +976,18 @@ def append_agent_memory_candidates(session_id: str):
         return _task10_error_response(exc)
 
 
+def _agent_planning_service(store):
+    return DiagnosisPlanningService(
+        session_store=store,
+        scope_resolver=_agent_scope_resolver(),
+        role_registry=get_default_diagnosis_role_registry(),
+        context_assembler_factory=ContextAssembler,
+        coordinator_factory=build_agent_coordinator,
+        capability_registry_factory=get_default_capability_registry,
+        planner_factory=DiagnosisPlanner,
+    )
+
+
 def _task8_action_executor(store):
     registry = get_default_capability_registry()
     bridge = AgentTaskCenterBridge(
@@ -1079,6 +1147,8 @@ def _task_center_payload_from_agent_draft(draft: dict) -> dict:
     tool_params = draft.get("tool_params")
     if not isinstance(tool_params, dict):
         tool_params = params.get("tool_params") if isinstance(params.get("tool_params"), dict) else {}
+    if not tool_params and isinstance(draft.get("params"), dict):
+        tool_params = dict(draft["params"])
 
     execution_mode = draft.get("execution_mode") or (
         "pod" if any(target.get(key) for key in ("cluster_name", "namespace", "pod_name", "service_name")) else "node"
@@ -1094,6 +1164,7 @@ def _task_center_payload_from_agent_draft(draft: dict) -> dict:
         "tool_package_id": draft.get("tool_package_id") or params.get("tool_package_id"),
         "capability_id": draft.get("capability_id") or params.get("capability_id"),
         "source_snapshot": source_snapshot,
+        "source_revision_digest": draft.get("source_revision_digest") or params.get("source_revision_digest"),
         "tool_params": tool_params,
         "params": params,
         "target": target,

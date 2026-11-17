@@ -102,6 +102,8 @@ class TaskExecutionGateway:
         finish_run_record: Callable[[str, Dict[str, Any]], Dict[str, Any]],
         audit_callback: Optional[Callable[[Dict[str, Any], Dict[str, Any], int, str], None]] = None,
         ensure_tool_package_ready: Optional[Callable[[Dict[str, Any], int], None]] = None,
+        execute_diagnosis_capability: Optional[Callable[[str, Dict[str, Any], int], Dict[str, Any]]] = None,
+        ensure_diagnosis_capability_ready: Optional[Callable[[Dict[str, Any], int], None]] = None,
         execute_mcp_tool: Optional[Callable[[str, Dict[str, Any], int], Dict[str, Any]]] = None,
         ensure_mcp_tool_ready: Optional[Callable[[Dict[str, Any], int], None]] = None,
         mark_run_running: Optional[Callable[[str, Dict[str, Any]], Dict[str, Any]]] = None,
@@ -111,6 +113,8 @@ class TaskExecutionGateway:
         self._finish_run_record = finish_run_record
         self._audit_callback = audit_callback
         self._ensure_tool_package_ready = ensure_tool_package_ready
+        self._execute_diagnosis_capability = execute_diagnosis_capability
+        self._ensure_diagnosis_capability_ready = ensure_diagnosis_capability_ready
         self._execute_mcp_tool = execute_mcp_tool
         self._ensure_mcp_tool_ready = ensure_mcp_tool_ready
         self._mark_run_running = mark_run_running
@@ -123,9 +127,12 @@ class TaskExecutionGateway:
     ) -> Dict[str, Any]:
         metadata = task_execution_metadata(task)
         if metadata["execution_source"] == "diagnosis_capability":
-            raise ValueError(
-                "execution_adapter_missing: diagnosis capability executor is not connected"
-            )
+            if not self._execute_diagnosis_capability:
+                raise ValueError(
+                    "execution_adapter_missing: diagnosis capability executor is not connected"
+                )
+            if self._ensure_diagnosis_capability_ready:
+                self._ensure_diagnosis_capability_ready(task, user_id)
         if metadata["execution_source"] == "tool_package" and self._ensure_tool_package_ready:
             self._ensure_tool_package_ready(task, user_id)
         if metadata["execution_source"] == "mcp_tool":
@@ -184,7 +191,11 @@ class TaskExecutionGateway:
         return self._execute_task(run_id, task, user_id)
 
     def execute_diagnosis_capability(self, run_id: str, task: Dict[str, Any], user_id: int) -> Dict[str, Any]:
-        return self._execute_task(run_id, task, user_id)
+        if not self._execute_diagnosis_capability:
+            raise ValueError(
+                "execution_adapter_missing: diagnosis capability executor is not connected"
+            )
+        return self._execute_diagnosis_capability(run_id, task, user_id)
 
     def execute_mcp_tool(self, run_id: str, task: Dict[str, Any], user_id: int) -> Dict[str, Any]:
         if not self._execute_mcp_tool:

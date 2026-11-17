@@ -82,7 +82,7 @@ def _persist_action(store, session, action_id="action-1"):
                 params={"namespace": "order"},
                 risk_level="low",
                 requires_confirmation=False,
-                evidence_expectation=("snapshot",),
+                evidence_expectation=("task_run",),
                 timeout_seconds=60,
                 display={"name": "k8s scan"},
             )

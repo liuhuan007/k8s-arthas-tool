@@ -98,7 +98,7 @@ def _raw_option(**overrides):
         "created_by": 7,
         "risk_level": "low",
         "parameters_schema": {"type": "object"},
-        "evidence_expectation": ["text"],
+        "evidence_expectation": ["task_run"],
         "source_revision_digest": REVISION_A,
     }
     option.update(overrides)
@@ -494,7 +494,6 @@ def test_task_center_bridge_does_not_run_until_safety_gate_allows_and_requires_r
 @pytest.mark.parametrize(
     ("source", "source_id", "reference_type", "reference_id"),
     [
-        ("diagnosis_capability", "1", "tool", "1"),
         ("diagnosis_capability", "skill:40", "skill", "unmapped-skill"),
         ("platform_tool", "platform.read", "tool", "platform.read"),
     ],
