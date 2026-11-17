@@ -137,7 +137,10 @@ def _type_matches(evidence_type: str, expected: str) -> bool:
     if expected in {"snapshot", "metrics", "metric"}:
         return evidence_type in _SNAPSHOT_TYPES
     if expected in {"artifact", "file"}:
-        return evidence_type in {"file_artifact", "profiler_artifact", "jfr", "heapdump", "thread_dump"}
+        return evidence_type in {
+            "file_artifact", "profiler_artifact", "cpu_profile_facts",
+            "jfr", "heapdump", "thread_dump",
+        }
     if expected in {"log", "logs"}:
         return evidence_type in {"application_log", "container_log"}
     return evidence_type == expected or expected in evidence_type

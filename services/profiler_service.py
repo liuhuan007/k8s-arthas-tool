@@ -243,6 +243,7 @@ class ProfilerService:
             artifacts = []
             if task.get("run_id"):
                 output_path, artifacts = self._normalize_bound_artifact(task, result)
+                artifacts = artifacts + self._profile_facts_artifact(task, artifacts, event)
             self.db.update(
                 "profiler_tasks",
                 {
@@ -389,7 +390,11 @@ class ProfilerService:
 
         pod_name = self._safe_pod_name(task.get("pod_name"))
         timestamp = datetime.now().strftime("%Y%m%d%H%M%S")
-        final_name = f"arthas-profiler-{pod_name}-{timestamp}.html"
+        # Derive the format from the artifact itself. It was hardcoded to html,
+        # which silently renamed and mislabelled any non-html output (collapsed,
+        # jfr, txt) produced on the bound run path.
+        source_format = source.suffix.lstrip(".").lower() or "html"
+        final_name = f"arthas-profiler-{pod_name}-{timestamp}.{source_format}"
         destination = (run_dir / final_name).resolve(strict=False)
         try:
             destination.relative_to(run_dir)
@@ -402,9 +407,88 @@ class ProfilerService:
         artifact = {
             "artifact_type": "profiler_artifact",
             "path": relative_path,
-            "format": "html",
+            "format": source_format,
         }
         return relative_path, [artifact]
+
+    def _profile_facts_artifact(
+        self,
+        task: Dict[str, Any],
+        artifacts: list[Dict[str, str]],
+        event: str,
+    ) -> list[Dict[str, str]]:
+        """Attach a sidecar of structured facts for a collapsed-stack artifact.
+
+        The facts are written beside the profile rather than into result_json,
+        which is capped at 16KB and built from a fixed field set. The sidecar is
+        addressable through the existing artifact_refs plumbing instead.
+
+        Non-collapsed artifacts yield no sidecar: html flame graphs and jfr
+        recordings are not parsed yet, and reporting nothing is honest where
+        reporting zeros would read as "profiled and found no hotspot". A parse
+        failure still writes a sidecar recording the failure, so the gap is
+        explicit and machine-readable rather than silently absent.
+        """
+        profile = next(
+            (item for item in artifacts if item.get("format") == "collapsed"), None
+        )
+        if profile is None:
+            return []
+
+        from services.evidence_parsers import CpuProfileParseError, parse_collapsed_file
+
+        run_id = RunLogStore.validate_run_id(task.get("run_id"))
+        run_dir = self._task_output_dir(task)
+        source = (run_dir / Path(profile["path"]).name).resolve(strict=False)
+        try:
+            source.relative_to(run_dir)
+        except ValueError as exc:
+            raise ValueError("profile facts source path escape rejected") from exc
+
+        try:
+            facts = parse_collapsed_file(source, event=str(event or ""))
+            payload: Dict[str, Any] = {
+                "schema": "cpu-profile-facts-v1",
+                "status": "success",
+                "facts": facts.to_dict(),
+            }
+        except (CpuProfileParseError, OSError) as error:
+            payload = {
+                "schema": "cpu-profile-facts-v1",
+                "status": "corrupt",
+                "error": str(error)[:200],
+            }
+            facts = None
+
+        headline: Dict[str, Any] = {}
+        if facts is not None:
+            # Headline numbers ride on the artifact so they become Evidence
+            # attributes and are correlatable without reading the sidecar.
+            top_self = facts.top_self_methods[0] if facts.top_self_methods else None
+            headline = {
+                "headline_total_samples": facts.total_samples,
+                "headline_stack_count": facts.stack_count,
+                "headline_top_self_method": top_self.method if top_self else "",
+                "headline_top_self_percent": top_self.percent if top_self else 0.0,
+                "headline_unresolved_percent": facts.unresolved_percent,
+            }
+
+        facts_name = f"{source.stem}.facts.json"
+        destination = (run_dir / facts_name).resolve(strict=False)
+        try:
+            destination.relative_to(run_dir)
+        except ValueError as exc:
+            raise ValueError("profile facts destination escape rejected") from exc
+        destination.write_text(
+            json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")),
+            encoding="utf-8",
+        )
+        return [{
+            "artifact_type": "cpu_profile_facts",
+            "path": (self.output_relative_root / run_id / facts_name).as_posix(),
+            "format": "json",
+            **headline,
+        }]
 
     @staticmethod
     def _safe_pod_name(value: Any) -> str:

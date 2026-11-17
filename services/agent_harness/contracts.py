@@ -135,6 +135,7 @@ EVIDENCE_TYPES = frozenset(
         "arthas_output",
         "mcp_result",
         "profiler_artifact",
+        "cpu_profile_facts",
         "jfr",
         "heapdump",
         "thread_dump",
@@ -188,6 +189,20 @@ _EVIDENCE_ATTRIBUTE_FIELDS = {
     "mcp_result": _CPU_RUN_ATTRIBUTE_FIELDS,
     "profiler_artifact": frozenset(
         {"name", "path", "type", "format", "mime_type", "size", "sha256", "available", "status", "external_ref"}
+    ),
+    # Sidecar holding parsed collapsed-stack facts. Artifact fields describe the
+    # file; the headline_* fields are the parsed numbers, deliberately kept as
+    # attributes so the deterministic correlation analyzer can treat them as
+    # facts without reading the file. None of their underscore parts collide
+    # with _NON_FACT_ATTRIBUTE_KEYS, so they are not misjudged as prose.
+    "cpu_profile_facts": frozenset(
+        {
+            "name", "path", "type", "format", "mime_type", "size", "sha256",
+            "available", "status", "external_ref",
+            "headline_total_samples", "headline_stack_count",
+            "headline_top_self_method", "headline_top_self_percent",
+            "headline_unresolved_percent",
+        }
     ),
     "jfr": frozenset(
         {"name", "path", "type", "format", "mime_type", "size", "sha256", "available", "status", "external_ref"}
@@ -1340,7 +1355,7 @@ def _validate_evidence_type_anchors(
     source_ref: str,
     target_snapshot: Mapping[str, Any],
 ) -> None:
-    artifact_types = {"profiler_artifact", "jfr", "heapdump", "thread_dump", "file_artifact"}
+    artifact_types = {"profiler_artifact", "cpu_profile_facts", "jfr", "heapdump", "thread_dump", "file_artifact"}
     snapshot_types = {"metric_snapshot", "pod_snapshot", "node_snapshot"}
     if evidence_type == "task_run" and not run_id:
         raise ValueError("task_run evidence requires run_id anchor")
