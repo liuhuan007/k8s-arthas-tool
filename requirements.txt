@@ -1,4 +1,4 @@
-# K8s Arthas 诊断台 — Python 依赖
+# K8s Arthas 诊断台 — Python 3.11+ 生产依赖
 # 安装: pip install -r requirements.txt
 
 flask>=3.0.0        # Web 框架，提供 REST API
@@ -11,7 +11,7 @@ ldap3>=2.9           # LDAP 企业认证支持
 
 # --- AI / Agent ---
 mcp>=1.0.0              # MCP Server SDK (Claude Desktop / Cursor / Cherry Studio)
-PyYAML>=6                # Expert Framework configuration loading
+PyYAML>=6                # Diagnosis Role and service profile configuration loading
 
 # --- Optional: load testing ---
 # locust>=2.0          # 压力测试 (pip install locust)

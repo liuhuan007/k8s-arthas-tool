@@ -6,10 +6,41 @@ from services.skill_registry import get_skill_registry
 from services.workflow_engine import get_workflow_engine
 from services.agent_tool_gateway import get_agent_tool_gateway
 import logging
+import os
+import tempfile
+from pathlib import Path
 
 log = logging.getLogger(__name__)
+MAX_SKILL_UPLOAD_BYTES = 20 * 1024 * 1024
 
 skills_bp = Blueprint('skills', __name__, url_prefix='/api/skills')
+
+
+def _is_admin_user():
+    return bool(
+        getattr(current_user, 'is_admin', False)
+        or getattr(current_user, 'role', '') == 'admin'
+    )
+
+
+def _save_limited_upload(file_storage, suffix):
+    with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as temporary:
+        path = Path(temporary.name)
+        total = 0
+        try:
+            while True:
+                chunk = file_storage.stream.read(64 * 1024)
+                if not chunk:
+                    break
+                total += len(chunk)
+                if total > MAX_SKILL_UPLOAD_BYTES:
+                    raise ValueError("Skill upload is too large")
+                temporary.write(chunk)
+        except Exception:
+            temporary.close()
+            path.unlink(missing_ok=True)
+            raise
+    return path
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -65,6 +96,27 @@ def get_skill(skill_id):
         return jsonify({'ok': False, 'error': str(e)}), 500
 
 
+@skills_bp.route('/registry/<int:skill_id>/viewer', methods=['GET'])
+@login_required
+def view_skill_markdown(skill_id):
+    """只读查看标准 Skill 的 Markdown 正文。"""
+    try:
+        registry = get_skill_registry()
+        skill = registry.view_skill(
+            skill_id,
+            user_id=current_user.id,
+            is_admin=bool(getattr(current_user, 'is_admin', False)),
+        )
+        return jsonify({'ok': True, 'skill': skill})
+    except PermissionError as exc:
+        return jsonify({'ok': False, 'error': str(exc)}), 403
+    except ValueError as exc:
+        return jsonify({'ok': False, 'error': str(exc)}), 404
+    except Exception as exc:
+        log.error(f"View skill failed: {exc}")
+        return jsonify({'ok': False, 'error': 'Skill viewer failed'}), 500
+
+
 @skills_bp.route('/registry/import', methods=['POST'])
 @login_required
 def import_skill():
@@ -77,12 +129,15 @@ def import_skill():
             file = request.files['file']
             if file.filename:
                 # 保存到临时目录
-                import tempfile
-                import os
-                with tempfile.NamedTemporaryFile(delete=False, suffix=os.path.splitext(file.filename)[1]) as tmp:
-                    file.save(tmp.name)
-                    skill_id = registry.import_from_file(tmp.name, current_user.id)
-                    os.unlink(tmp.name)
+                suffix = os.path.splitext(file.filename)[1].lower()
+                temporary_path = _save_limited_upload(file, suffix)
+                try:
+                    if suffix == '.zip':
+                        skill_id = registry.import_package_zip(temporary_path, current_user.id)
+                    else:
+                        skill_id = registry.import_from_file(str(temporary_path), current_user.id)
+                finally:
+                    temporary_path.unlink(missing_ok=True)
                 return jsonify({
                     'ok': True,
                     'skill_id': skill_id,
@@ -115,7 +170,11 @@ def validate_skill(skill_id):
     """校验 Skill"""
     try:
         registry = get_skill_registry()
-        is_valid, errors = registry.validate_skill(skill_id)
+        is_valid, errors = registry.validate_skill(
+            skill_id,
+            user_id=current_user.id,
+            is_admin=_is_admin_user(),
+        )
 
         if is_valid:
             return jsonify({
@@ -128,6 +187,8 @@ def validate_skill(skill_id):
                 'errors': errors
             }), 400
 
+    except PermissionError as e:
+        return jsonify({'ok': False, 'error': str(e)}), 403
     except ValueError as e:
         return jsonify({'ok': False, 'error': str(e)}), 404
     except Exception as e:
@@ -141,7 +202,11 @@ def publish_skill(skill_id):
     """发布 Skill"""
     try:
         registry = get_skill_registry()
-        capability_id = registry.publish_skill(skill_id, current_user.id)
+        capability_id = registry.publish_skill(
+            skill_id,
+            current_user.id,
+            is_admin=_is_admin_user(),
+        )
 
         return jsonify({
             'ok': True,
@@ -149,6 +214,8 @@ def publish_skill(skill_id):
             'message': 'Skill published successfully'
         })
 
+    except PermissionError as e:
+        return jsonify({'ok': False, 'error': str(e)}), 403
     except ValueError as e:
         return jsonify({'ok': False, 'error': str(e)}), 400
     except Exception as e:
@@ -167,7 +234,12 @@ def update_skill(skill_id):
         if not updates:
             return jsonify({'ok': False, 'error': 'No updates provided'}), 400
 
-        success = registry.update_skill(skill_id, updates)
+        success = registry.update_skill(
+            skill_id,
+            updates,
+            user_id=current_user.id,
+            is_admin=_is_admin_user(),
+        )
 
         if success:
             return jsonify({
@@ -180,6 +252,8 @@ def update_skill(skill_id):
                 'message': 'No changes made'
             })
 
+    except PermissionError as e:
+        return jsonify({'ok': False, 'error': str(e)}), 403
     except ValueError as e:
         return jsonify({'ok': False, 'error': str(e)}), 400
     except Exception as e:
@@ -193,7 +267,11 @@ def delete_skill(skill_id):
     """删除 Skill"""
     try:
         registry = get_skill_registry()
-        success = registry.delete_skill(skill_id)
+        success = registry.delete_skill(
+            skill_id,
+            user_id=current_user.id,
+            is_admin=_is_admin_user(),
+        )
 
         if success:
             return jsonify({
@@ -206,6 +284,8 @@ def delete_skill(skill_id):
                 'message': 'Failed to delete skill'
             }), 500
 
+    except PermissionError as e:
+        return jsonify({'ok': False, 'error': str(e)}), 403
     except ValueError as e:
         return jsonify({'ok': False, 'error': str(e)}), 400
     except Exception as e:

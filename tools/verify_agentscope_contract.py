@@ -340,19 +340,16 @@ def verify_contract(
     pywintypes = importlib.import_module("pywintypes") if sys.platform == "win32" else None
     win32api = importlib.import_module("win32api") if sys.platform == "win32" else None
     details: dict[str, Any] = {
-        "runtime_dir": str(runtime),
-        "wheel_path": str(wheel),
         "wheel_sha256": EXPECTED_WHEEL_SHA256,
+        "runtime_verified": True,
+        "wheel_verified": True,
     }
     if pywintypes is not None and win32api is not None:
         if not _module_is_from_runtime(pywintypes, runtime) or not _module_is_from_runtime(
             win32api, runtime
         ):
             return _incompatible("Imported pywin32 extension is outside the verified runtime")
-        details["pywin32"] = {
-            "pywintypes_file": pywintypes.__file__,
-            "win32api_file": win32api.__file__,
-        }
+        details["pywin32"] = {"verified": True}
     return _report("compatible", "AgentScope 2.x runtime contract verified", **details)
 
 

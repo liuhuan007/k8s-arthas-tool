@@ -590,10 +590,10 @@ def create_mcp_token():
         "expires_at": expires_at,
         "is_expired": False,
     }
-    if scope_type != 'pod':
-        result['need_action'] = '当前版本仅支持 Pod scope 运行时解析'
-    elif not conn_alive:
+    if scope_type == 'pod' and not conn_alive:
         result["warning"] = "连接当前未激活，请先在 Web 界面连接 Pod 后再使用 MCP"
+    elif scope_type in {'service', 'workload'}:
+        result["scope_hint"] = "Token 稳定绑定 Service/Workload；调用时按当前 Ready Pod 动态解析，Pod 重启后无需重新配置。"
 
     return jsonify(result)
 
@@ -743,7 +743,7 @@ def get_mcp_client_config(token_id):
         "is_expired": False,
         "token_name": entry['name'],
         "is_active": bool(entry.get('is_active')),
-        "hint": "将配置复制到 AI 客户端后即可使用。Token 保存稳定 Pod scope；调用时目标 Pod 的 Arthas 连接必须处于活跃状态。",
+        "hint": "将配置复制到 AI 客户端后即可使用。Token 稳定绑定 Service/Workload，调用时动态解析当前 Ready Pod；Pod 重启后无需重新配置。目标 Pod 的 Arthas 连接需处于活跃状态。",
     })
 
 

@@ -214,6 +214,34 @@ def test_mcp_scope_payload_rejects_conflicting_embedded_scope_type():
     assert "scope_type" in error
 
 
+def test_service_token_creation_returns_dynamic_runtime_scope_hint(fresh_db, monkeypatch):
+    import api.mcp_proxy as mcp_proxy
+    from services.audit_service import AuditService
+
+    app = Flask(__name__)
+    user_id = fresh_db.fetch_one("SELECT id FROM users ORDER BY id LIMIT 1")["id"]
+    monkeypatch.setattr(mcp_proxy, "db", fresh_db)
+    monkeypatch.setattr(mcp_proxy, "current_user", SimpleNamespace(id=user_id, is_admin=False))
+    monkeypatch.setattr(AuditService, "_log_raw", lambda *args, **kwargs: None)
+
+    with app.test_request_context(
+        "/api/mcp/tokens",
+        method="POST",
+        json={
+            "name": "service-runtime-token",
+            "scope_type": "service",
+            "scope": _service_scope(),
+            "allowed_tools": ["arthas_get_dashboard"],
+            "expires_at": "2030-01-01T00:00:00Z",
+        },
+    ):
+        payload = mcp_proxy.create_mcp_token.__wrapped__().get_json()
+
+    assert "need_action" not in payload
+    assert payload["scope_type"] == "service"
+    assert "Pod 重启后无需重新配置" in payload["scope_hint"]
+
+
 @pytest.mark.parametrize(
     ("scope_type", "scope"),
     [

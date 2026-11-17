@@ -62,6 +62,14 @@ class MockDatabase:
                 llm_prompt TEXT,
                 arthas_command TEXT,
                 handler TEXT,
+                handler_key TEXT,
+                capability_id INTEGER,
+                evidence_expectations_json TEXT NOT NULL DEFAULT '["arthas_output"]',
+                package_path TEXT,
+                entrypoint_path TEXT,
+                package_manifest_json TEXT,
+                package_digest TEXT,
+                published_at TIMESTAMP,
                 created_by INTEGER,
                 marketplace_id INTEGER,
                 created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
@@ -83,8 +91,11 @@ class MockDatabase:
                 risk_level TEXT DEFAULT 'low',
                 estimated_duration INTEGER DEFAULT 10,
                 handler TEXT,
+                handler_key TEXT,
                 steps_json TEXT,
+                evidence_expectations_json TEXT NOT NULL DEFAULT '["arthas_output"]',
                 visibility TEXT DEFAULT 'public',
+                status TEXT DEFAULT 'active',
                 created_by INTEGER,
                 created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
                 updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
@@ -209,6 +220,78 @@ class TestSkillRegistry:
         assert skill['name'] == 'test-skill'
         assert skill['version'] == '1.0.0'
         assert skill['status'] == 'draft'
+
+    def test_user_import_cannot_forge_builtin_source(self):
+        self.registry._log_audit = lambda *args: None
+
+        skill_id = self.registry.import_skill(
+            {
+                "name": "forged-builtin",
+                "version": "1.0.0",
+                "category": "quick",
+                "level": 1,
+                "source": "builtin",
+            },
+            created_by=7,
+        )
+
+        assert self.registry.get_skill(skill_id)["source"] == "custom"
+
+    def test_publish_skill_persists_capability_mapping_and_evidence_contract(self):
+        self.registry._log_audit = lambda *args: None
+        skill_id = self.registry.import_skill({
+            "name": "thread-analysis",
+            "version": "1.0.0",
+            "category": "quick",
+            "level": 1,
+            "arthas_command": "thread -n 5",
+            "handler_key": "arthas.command",
+            "evidence_expectations": ["arthas_output"],
+        }, created_by=7)
+        self.db.execute(
+            "UPDATE skill_registry SET status = 'validated' WHERE id = ?",
+            (skill_id,),
+        )
+        self.db.conn.commit()
+
+        capability_id = self.registry.publish_skill(skill_id, user_id=7)
+
+        skill = self.registry.get_skill(skill_id)
+        capability = self.db.fetch_one(
+            "SELECT * FROM diagnosis_capabilities WHERE id = ?",
+            (capability_id,),
+        )
+        assert skill["status"] == "published"
+        assert skill["capability_id"] == capability_id
+        assert json.loads(skill["evidence_expectations_json"]) == ["arthas_output"]
+        assert skill["published_at"]
+        assert capability["handler_key"] == "arthas.command"
+        assert json.loads(capability["evidence_expectations_json"]) == ["arthas_output"]
+
+    def test_publish_skill_rolls_back_capability_when_mapping_update_fails(self):
+        self.registry._log_audit = lambda *args: None
+        skill_id = self.registry.import_skill({
+            "name": "rollback-skill",
+            "version": "1.0.0",
+            "category": "quick",
+            "level": 1,
+        }, created_by=7)
+        self.db.execute("UPDATE skill_registry SET status = 'validated' WHERE id = ?", (skill_id,))
+        self.db.execute('''
+            CREATE TRIGGER fail_skill_publish
+            BEFORE UPDATE ON skill_registry
+            WHEN NEW.status = 'published'
+            BEGIN
+                SELECT RAISE(ABORT, 'publish mapping failed');
+            END
+        ''')
+        self.db.conn.commit()
+
+        with pytest.raises(sqlite3.IntegrityError, match="publish mapping failed"):
+            self.registry.publish_skill(skill_id, user_id=7)
+
+        assert self.db.count('diagnosis_capabilities') == 0
+        assert self.registry.get_skill(skill_id)['status'] == 'validated'
 
     def test_import_skill_missing_name(self):
         """测试导入 Skill 缺少 name 字段"""
@@ -338,6 +421,39 @@ class TestSkillRegistry:
 
         with pytest.raises(ValueError, match="Skill status must be"):
             self.registry.publish_skill(skill_id)
+
+    def test_archive_disables_capability_and_restore_reactivates_it(self):
+        self.registry._log_audit = lambda *args: None
+        skill_id = self.registry.import_skill(
+            {
+                "name": "archive-skill",
+                "version": "1.0.0",
+                "category": "quick",
+                "level": 1,
+            },
+            created_by=7,
+        )
+        self.db.execute(
+            "UPDATE skill_registry SET status = 'validated' WHERE id = ?",
+            (skill_id,),
+        )
+        capability_id = self.registry.publish_skill(skill_id, user_id=7)
+
+        assert self.registry.archive_skill(skill_id, user_id=7) is True
+        assert self.registry.get_skill(skill_id)["status"] == "archived"
+        assert self.db.fetch_one(
+            "SELECT status FROM diagnosis_capabilities WHERE id = ?",
+            (capability_id,),
+        )["status"] == "disabled"
+        with pytest.raises(ValueError, match="cannot be deleted"):
+            self.registry.delete_skill(skill_id, user_id=7)
+
+        assert self.registry.restore_skill(skill_id, user_id=7) is True
+        assert self.registry.get_skill(skill_id)["status"] == "published"
+        assert self.db.fetch_one(
+            "SELECT status FROM diagnosis_capabilities WHERE id = ?",
+            (capability_id,),
+        )["status"] == "active"
 
     def test_list_skills(self):
         """测试列出 Skills"""

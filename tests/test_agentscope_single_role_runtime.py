@@ -19,10 +19,7 @@ _AGENTSCOPE_VERIFIED_RUNTIME_PROVIDED = bool(
 # "Deferred" section). The tests that drive the REAL AgentScope runtime require the verified wheel/runtime
 # provided via AGENTSCOPE_RUNTIME_DIR / AGENTSCOPE_WHEEL_PATH. When absent, skipping them is EXPECTED and by
 # design: a deferred feature gap, NOT a legacy bug.
-_AGENTSCOPE_DEFERRED_REASON = (
-    "AgentScope runtime is optional/deferred; the verified wheel/runtime was not provided "
-    "(set AGENTSCOPE_RUNTIME_DIR and AGENTSCOPE_WHEEL_PATH). Skipped by design - not a legacy bug."
-)
+_AGENTSCOPE_DEFERRED_REASON = "AgentScope optional dependency is not installed"
 
 import backend.agent.agentscope_agent_factory as agent_factory_module
 import backend.agent.agentscope_runtime_adapter as runtime_adapter_module
