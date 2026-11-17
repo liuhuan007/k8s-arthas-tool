@@ -7,8 +7,6 @@ from datetime import datetime
 from pathlib import Path
 from typing import Optional, Tuple, Dict, Any
 
-from backend.core.arthas_executor import ArthasCommandExecutor
-
 log = logging.getLogger(__name__)
 
 
@@ -123,7 +121,7 @@ class HotfixService:
         try:
             # 执行 jad 命令
             command = f"jad {class_name}"
-            result = ArthasCommandExecutor.execute(connection, command)
+            result = connection.http_client.exec_once(command)
 
             if result.get('state') in ('SUCCEEDED', 'succeeded'):
                 # 从 body 中提取源码
@@ -478,7 +476,7 @@ class HotfixService:
             # 策略 A: 先尝试查找目标类的 ClassLoader
             class_name = local_path.stem  # 例如: JacksonRedisSerializer
             sc_cmd = f"sc -d *{class_name}"
-            sc_result = ArthasCommandExecutor.execute(connection, sc_cmd, timeout_ms=10000)
+            sc_result = connection.http_client.exec_once(sc_cmd, timeout_ms=10000)
             
             log.info("[MC] sc 命令结果: state=%s", sc_result.get('state'))
             
@@ -521,7 +519,7 @@ class HotfixService:
                 
                 for cl_name in classloader_names:
                     cl_cmd = f"classloader | grep '{cl_name}' | head -1 | awk '{{print $1}}'"
-                    cl_result = ArthasCommandExecutor.execute(connection, cl_cmd, timeout_ms=10000)
+                    cl_result = connection.http_client.exec_once(cl_cmd, timeout_ms=10000)
                     
                     if cl_result.get('state') in ('SUCCEEDED', 'succeeded'):
                         cl_output = cl_result.get('message', '').strip()
@@ -539,7 +537,7 @@ class HotfixService:
             if not class_loader_hash:
                 log.info("[MC] 尝试获取所有 ClassLoader 列表")
                 all_cl_cmd = "classloader"
-                all_cl_result = ArthasCommandExecutor.execute(connection, all_cl_cmd, timeout_ms=15000)
+                all_cl_result = connection.http_client.exec_once(all_cl_cmd, timeout_ms=15000)
                 
                 log.info("[MC] classloader 命令结果: state=%s, message=%s", all_cl_result.get('state'), all_cl_result.get('message', '')[:300])
                 
@@ -586,7 +584,7 @@ class HotfixService:
                 
                 for main_class in main_classes:
                     sc_main_cmd = f"sc -d {main_class} 2>/dev/null | grep 'classLoaderHash' | head -1 | awk '{{print $2}}'"
-                    sc_main_result = ArthasCommandExecutor.execute(connection, sc_main_cmd, timeout_ms=10000)
+                    sc_main_result = connection.http_client.exec_once(sc_main_cmd, timeout_ms=10000)
                     
                     if sc_main_result.get('state') in ('SUCCEEDED', 'succeeded'):
                         sc_main_output = sc_main_result.get('message', '')
@@ -946,7 +944,7 @@ class HotfixService:
             redefine_cmd = f"redefine {pod_class_file}"
             log.info("[Redefine] 执行 Arthas 命令: %s", redefine_cmd)
             
-            result = ArthasCommandExecutor.execute(connection, redefine_cmd, timeout_ms=30000)
+            result = connection.http_client.exec_once(redefine_cmd, timeout_ms=30000)
             
             # ✅ 关键修复: 检查 body.results[0].statusCode
             body = result.get('body', {})
