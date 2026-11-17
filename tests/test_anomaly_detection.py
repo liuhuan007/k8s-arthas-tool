@@ -53,6 +53,9 @@ class MockDatabase:
     def _init_tables(self):
         install_schema(self._conn)
 
+    def close(self):
+        self._conn.close()
+
     def connection(self):
         """上下文管理器，与 Database 接口兼容。"""
         from contextlib import contextmanager
@@ -203,6 +206,7 @@ class TestAnomalyDetectorInit(unittest.TestCase):
 
     def setUp(self):
         self.db = MockDatabase()
+        self.addCleanup(self.db.close)
         self.detector = AnomalyDetector(db=self.db)
 
     def test_schema_initialization_provides_anomaly_tables(self):
@@ -221,6 +225,7 @@ class TestAnomalyDetectorRuleCRUD(unittest.TestCase):
 
     def setUp(self):
         self.db = MockDatabase()
+        self.addCleanup(self.db.close)
         self.detector = AnomalyDetector(db=self.db)
 
     def test_init_default_rules_count(self):
@@ -327,6 +332,7 @@ class TestAnomalyDetectorEvents(unittest.TestCase):
 
     def setUp(self):
         self.db = MockDatabase()
+        self.addCleanup(self.db.close)
         self.detector = AnomalyDetector(db=self.db)
 
     def test_record_and_get_events(self):
@@ -426,6 +432,7 @@ class TestAnomalyDetectorNotifications(unittest.TestCase):
 
     def setUp(self):
         self.db = MockDatabase()
+        self.addCleanup(self.db.close)
         self.detector = AnomalyDetector(db=self.db)
 
     def _insert_notification(self, user_id=1, is_read=0, severity="warning"):
@@ -500,6 +507,7 @@ class TestAnomalyDetectorDurationBuffer(unittest.TestCase):
 
     def setUp(self):
         self.db = MockDatabase()
+        self.addCleanup(self.db.close)
         self.detector = AnomalyDetector(db=self.db)
         self.detector._interval_seconds = 10  # 10秒检测间隔
 
@@ -541,6 +549,7 @@ class TestAnomalyDetectorDeduplication(unittest.TestCase):
 
     def setUp(self):
         self.db = MockDatabase()
+        self.addCleanup(self.db.close)
         self.detector = AnomalyDetector(db=self.db)
 
     def test_is_duplicate_within_window(self):
@@ -585,6 +594,8 @@ class TestAnomalyDetectorSingleton(unittest.TestCase):
         try:
             db1 = MockDatabase()
             db2 = MockDatabase()
+            self.addCleanup(db1.close)
+            self.addCleanup(db2.close)
             d1 = AnomalyDetector(db=db1)
             mod._detector_instance = d1
             d2 = mod.get_anomaly_detector(db=db2)

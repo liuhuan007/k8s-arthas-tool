@@ -2,6 +2,7 @@ import sys
 import os
 import pathlib
 import tempfile
+
 import pytest
 import json
 import sqlite3
@@ -11,6 +12,101 @@ from unittest.mock import MagicMock, patch
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 
+_AGENT_SCOPE_SKIP_REASON_PREFIX = "AgentScope optional dependency is not installed"
+
+
+def pytest_configure(config):
+    config.addinivalue_line(
+        "markers",
+        "agentscope_runtime: requires the authenticated optional AgentScope runtime",
+    )
+
+
+def pytest_collection_modifyitems(config, items):
+    require_runtime = os.environ.get("CI_REQUIRE_AGENTSCOPE_RUNTIME") == "1"
+    if not require_runtime:
+        return
+    for item in items:
+        if "test_agentscope_single_role_runtime.py" not in item.nodeid:
+            continue
+        for marker in item.iter_markers(name="skipif"):
+            condition = marker.args[0] if marker.args else False
+            if condition:
+                raise pytest.UsageError(
+                    f"AgentScope lane forbids runtime test skips: {item.nodeid}"
+                )
+
+
+@pytest.fixture(scope="session", autouse=True)
+def phase65_test_constants():
+    """Constant test secrets, available to class-scoped setup.
+
+    ``setUpClass`` runs outside function-scoped fixtures, so DB bootstraps
+    there would otherwise see an empty ADMIN_PASSWORD and fail closed.
+    """
+    keys = ("SECRET_KEY", "ADMIN_PASSWORD")
+    values = {
+        "SECRET_KEY": "phase65-test-secret-key",
+        "ADMIN_PASSWORD": "phase65-test-admin-password",
+    }
+    previous = {key: os.environ.get(key) for key in keys}
+    os.environ.update(values)
+    yield
+    for key, value in previous.items():
+        if value is None:
+            os.environ.pop(key, None)
+        else:
+            os.environ[key] = value
+
+
+@pytest.fixture(autouse=True)
+def phase65_test_environment(monkeypatch, tmp_path):
+    """Keep release secrets and DB/output paths isolated from the workspace."""
+    monkeypatch.setenv("SECRET_KEY", "phase65-test-secret-key")
+    monkeypatch.setenv("ADMIN_PASSWORD", "phase65-test-admin-password")
+    monkeypatch.setenv("DB_FILE", str(tmp_path / "phase65-test.db"))
+    monkeypatch.setenv("OUTPUT_DIR", str(tmp_path / "profiler"))
+
+
+@pytest.fixture
+def conformant_database(tmp_path, monkeypatch):
+    """Opt-in: serve the test a fresh authoritative DB instead of the workspace one.
+
+    ``Config.DB_FILE`` is a class attribute evaluated once at import time, so
+    setting the DB_FILE environment variable cannot redirect an already-imported
+    Config. Tests that reach a real ``Database().connection()`` therefore hit the
+    developer's ``data/db/arthas.db``, whose drifted schema makes the P0-02
+    contract gate fail closed with ``schema_contract_mismatch``. Patch the
+    attribute and drop the cached singletons so they re-read it.
+
+    Deliberately not autouse: applying this globally destabilises collection
+    across the whole suite.
+    """
+    from backend.config import Config
+    from models.schema import install_schema
+
+    import models.db  # noqa: F401  (ensure the submodule is in sys.modules)
+
+    # models/__init__.py rebinds ``db`` to a _DbProxy instance, shadowing the
+    # submodule on attribute access; sys.modules is the only reliable handle.
+    db_module = sys.modules["models.db"]
+
+    db_file = tmp_path / "conformant.db"
+    connection = sqlite3.connect(db_file)
+    try:
+        install_schema(connection)
+        connection.commit()
+    finally:
+        connection.close()
+
+    monkeypatch.setattr(Config, "DB_FILE", str(db_file), raising=False)
+    db_module.Database._instance = None
+    db_module._db_instance = None
+    yield db_file
+    db_module.Database._instance = None
+    db_module._db_instance = None
+
+
 @pytest.fixture(scope="session")
 def verified_agentscope_runtime() -> pathlib.Path:
     from tools.verify_agentscope_contract import verify_contract
@@ -18,11 +114,15 @@ def verified_agentscope_runtime() -> pathlib.Path:
     runtime_value = os.environ.get("AGENTSCOPE_RUNTIME_DIR")
     wheel_value = os.environ.get("AGENTSCOPE_WHEEL_PATH")
     if not runtime_value or not wheel_value:
-        pytest.skip("verified AgentScope runtime and wheel were not provided")
+        if os.environ.get("CI_REQUIRE_AGENTSCOPE_RUNTIME") == "1":
+            pytest.fail("AgentScope lane requires verified runtime and wheel")
+        pytest.skip(_AGENT_SCOPE_SKIP_REASON_PREFIX)
     runtime = pathlib.Path(runtime_value)
     wheel = pathlib.Path(wheel_value)
     if not runtime.is_dir() or not wheel.is_file():
-        pytest.skip("verified AgentScope runtime and wheel are unavailable")
+        if os.environ.get("CI_REQUIRE_AGENTSCOPE_RUNTIME") == "1":
+            pytest.fail("AgentScope lane runtime artifacts are unavailable")
+        pytest.skip(_AGENT_SCOPE_SKIP_REASON_PREFIX)
     report = verify_contract(runtime_dir=runtime, wheel_path=wheel)
     assert report["status"] == "compatible", report
     return runtime.resolve()

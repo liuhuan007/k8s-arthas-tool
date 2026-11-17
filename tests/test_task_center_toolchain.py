@@ -4,6 +4,7 @@ import pathlib
 import re
 import sys
 import tarfile
+from types import SimpleNamespace
 
 import pytest
 from flask import Flask
@@ -265,7 +266,7 @@ def test_registered_source_missing_digest_fails_closed_but_inline_manual_preflig
         'linked_tool_package_inactive',
     ],
 )
-def test_template_authority_revocation_blocks_build_preflight_and_execute(monkeypatch, revocation):
+def test_template_authority_revocation_blocks_build_preflight_and_execute(monkeypatch, revocation, conformant_database):
     database = _RevisionDb()
     monkeypatch.setattr(task_center, 'db', database)
     digest = _authoritative_revision('script_template', 1)
@@ -333,23 +334,45 @@ def test_group_visibility_is_not_authorized(monkeypatch):
         _authoritative_revision('diagnosis_capability', 3)
 
 
-def test_diagnosis_capability_adapter_missing_stops_before_task_log_or_runner(monkeypatch):
+def test_diagnosis_capability_uses_task_center_execution_adapter(monkeypatch):
     database = _RevisionDb()
     monkeypatch.setattr(task_center, 'db', database)
     digest = _authoritative_revision('diagnosis_capability', 3)
     task = _revision_task('diagnosis_capability', 3, digest)
-    monkeypatch.setattr(
-        task_center,
-        '_create_run_record',
-        lambda *args, **kwargs: pytest.fail('missing diagnosis adapter must not create a run'),
-    )
+    monkeypatch.setattr(task_center, '_preflight_diagnosis_capability_task', lambda task, user_id: {
+        'can_run': True,
+        'status': 'ready',
+        'message': 'diagnosis capability ready',
+        'connection_id': 'conn-1',
+    })
+    monkeypatch.setattr(task_center, '_prepare_task_for_execution', lambda task, user_id: task)
+    monkeypatch.setattr(task_center, '_create_run_record', lambda *args, **kwargs: 'run-1')
+    monkeypatch.setattr(task_center, '_execute_diagnosis_capability_task', lambda run_id, task, user_id: {
+        'status': 'success',
+        'stdout': '',
+        'stderr': '',
+        'exit_code': 0,
+        'duration_ms': 12,
+        'error_message': '',
+    })
+    monkeypatch.setattr(task_center, '_finish_run_record', lambda run_id, result: {
+        'id': run_id,
+        'run_id': run_id,
+        'status': result['status'],
+        'user_id': 7,
+        'started_at': '2026-08-15T10:00:00+00:00',
+        'finished_at': '2026-08-15T10:00:01+00:00',
+        'result_json': {'summary': 'Diagnosis completed', 'artifacts': []},
+    })
+    monkeypatch.setattr(task_center, '_audit_task_run', lambda *args, **kwargs: None)
 
     preflight = task_center._preflight_task_definition(task, user_id=7)
+    run = task_center._execute_task_definition(task, user_id=7, execution_mode='agent')
 
-    assert preflight['can_run'] is False
-    assert preflight['reason_code'] == 'execution_adapter_missing'
-    with pytest.raises(ValueError, match='execution_adapter_missing'):
-        task_center._execute_task_definition(task, user_id=7, execution_mode='agent')
+    assert preflight['can_run'] is True
+    assert preflight['connection_id'] == 'conn-1'
+    assert run['run_id'] == 'run-1'
+    assert run['status'] == 'success'
 
 
 def test_create_and_update_routes_use_user_aware_registered_source_builder():
@@ -1755,6 +1778,75 @@ def test_prepare_task_for_execution_records_resolved_service_target(monkeypatch)
     assert prepared_target['pod_name'] == 'order-ready'
     assert prepared_target['service_name'] == 'order-service'
     assert prepared_target['resolved_from_service'] is True
+
+
+def test_service_scope_re_resolves_current_ready_pod_even_when_old_pod_is_present(monkeypatch):
+    monkeypatch.setattr(task_center, '_execution_user', lambda user_id: SimpleNamespace(id=user_id, is_admin=False))
+    monkeypatch.setattr(task_center, '_get_cluster_config', lambda cluster_name, actor: {
+        'kubeconfig': '',
+        'context': '',
+    })
+    monkeypatch.setattr(
+        task_center.AuthorizationService,
+        'require_namespace_access',
+        lambda actor, cluster_name, namespace: (None, 200),
+    )
+
+    class FakeRunner:
+        def __init__(self, **kwargs):
+            pass
+
+    monkeypatch.setattr('backend.KubectlExecutor', FakeRunner)
+    monkeypatch.setattr(
+        task_center,
+        '_resolve_service_pod_target',
+        lambda target, runner: {**target, 'pod_name': 'order-current', 'resolved_from_service': True},
+    )
+
+    target = task_center._resolve_pod_target_for_user({
+        'scope_type': 'service',
+        'cluster_name': 'prod',
+        'namespace': 'order',
+        'service_name': 'order-service',
+        'pod_name': 'order-stale',
+    }, user_id=7)
+
+    assert target['pod_name'] == 'order-current'
+    assert target['resolved_from_service'] is True
+
+
+def test_diagnosis_connection_selection_honors_container_and_rejects_ambiguity():
+    rows = [
+        {'id': 'app-conn', 'owner_user_id': 7, 'container_name': 'app', 'status': 'active', 'last_active_at': '2'},
+        {'id': 'sidecar-conn', 'owner_user_id': 7, 'container_name': 'sidecar', 'status': 'active', 'last_active_at': '3'},
+    ]
+
+    selected = task_center._select_diagnosis_connection(
+        rows,
+        {'container_name': 'app'},
+        user_id=7,
+        is_admin=False,
+    )
+    assert selected['id'] == 'app-conn'
+
+    with pytest.raises(task_center._TaskSourceError, match='多个容器'):
+        task_center._select_diagnosis_connection(
+            rows,
+            {'container_name': ''},
+            user_id=7,
+            is_admin=False,
+        )
+
+
+def test_diagnosis_capability_revision_changes_with_executable_definition(monkeypatch):
+    database = _RevisionDb()
+    monkeypatch.setattr(task_center, 'db', database)
+
+    first = _authoritative_revision('diagnosis_capability', 3)
+    database.rows['diagnosis_capability']['arthas_command'] = 'thread -n 20'
+    second = _authoritative_revision('diagnosis_capability', 3)
+
+    assert first != second
 
 
 def test_tool_package_task_requires_distribution_before_pod_execution():

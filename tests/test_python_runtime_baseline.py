@@ -56,7 +56,7 @@ def test_python_runtime_check_cli_accepts_the_current_python():
 def test_dockerfile_always_installs_base_and_conditionally_installs_agentscope():
     docker = read_project_file("Dockerfile")
     pip_install_block = re.search(
-        r"RUN pip install --no-cache-dir -r requirements\.txt && \\\n+(?P<conditional>.*?\n\s*fi)",
+        r"RUN python -m pip install --no-cache-dir -r requirements\.txt \\\n+(?P<conditional>.*?\n\s*fi)",
         docker,
         re.DOTALL,
     )
@@ -94,9 +94,9 @@ def test_active_deployment_and_milestone_documents_require_python_311():
         "AGENTS.md",
         "CLAUDE.md",
         "CODEBUDDY.md",
+        "docs/README.md",
         "docs/references/deployment-guide.md",
-        "docs/plans/05-milestones.md",
-        "docs/superpowers/plans/2026-07-18-intelligent-diagnosis-platform-and-docs-consolidation-plan.md",
+        "docs/specs/2026-08-01-phase65-release-baseline.md",
     ):
         assert "Python 3.11+" in read_project_file(path), path
 
