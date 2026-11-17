@@ -6816,12 +6816,25 @@ async function fbPreviewMon() {
 }
 
 // ── Cluster management ─────────────────────────────────────────────────────────
+// C1（Q-06）：GET /api/clusters 的 kubeconfig 已脱敏为占位符。
+// 保留字段名（前端编辑/测试连接链路依赖其存在性，不能 undefined），
+// 但页面绝不渲染 kubeconfig 明文或路径；列表只读 id/name/context。
+const MASKED_KUBECONFIG_PLACEHOLDER = '***MASKED***';
+function isMaskedKubeconfig(value) {
+  return !value || String(value) === MASKED_KUBECONFIG_PLACEHOLDER
+      || String(value).indexOf('***') !== -1;
+}
+
 async function loadClusters() {
   try {
     const r = await fetch(`${API}/clusters`, { credentials: 'include' });
     if (r.status === 401) { window.location.replace('/login.html'); return; }
     const d = await r.json();
-    _clusters = d.clusters || d || [];
+    // C1 兼容：只消费白名单字段；kubeconfig 值仅作存在性判断，绝不用于渲染/回显
+    _clusters = (d.clusters || d || []).map(c => ({
+      id: c.id || '', name: c.name || '', context: c.context || '',
+      kubeconfig: c.kubeconfig || MASKED_KUBECONFIG_PLACEHOLDER
+    }));
   } catch { _clusters = []; }
   // 恢复上次选中的集群（或自动选中第一个）
   if (!_ac && _clusters.length) {
@@ -6912,7 +6925,10 @@ let _editingCluster = null;
 function openAddCluster() {
   _editingCluster = null;
   document.getElementById('mName').value = '';
-  document.getElementById('mKc').value   = '';
+  const kcEl = document.getElementById('mKc');
+  kcEl.value   = '';
+  kcEl.placeholder = 'kubeconfig 路径';
+  kcEl.dataset.masked = '0';
   document.getElementById('mCtx').value  = '';
   document.getElementById('mCtxWrap').style.display = 'none';
   document.getElementById('mErr').style.display = 'none';
@@ -6924,8 +6940,19 @@ function openEditCluster(name) {
   const c = _clusters.find(x => x.name===name);
   if(!c) return;
   _editingCluster = name;
+  const kcEl = document.getElementById('mKc');
   document.getElementById('mName').value = c.name;
-  document.getElementById('mKc').value   = c.kubeconfig;
+  // C1：编辑表单遇脱敏占位符一律留空并提示「留空表示不修改」，
+  // 绝不把 ***MASKED*** 回填、更不提交保存（TC-23）。
+  if (isMaskedKubeconfig(c.kubeconfig)) {
+    kcEl.value = '';
+    kcEl.placeholder = '留空表示不修改 kubeconfig（原值已脱敏）';
+    kcEl.dataset.masked = '1';
+  } else {
+    kcEl.value = c.kubeconfig;
+    kcEl.placeholder = 'kubeconfig 路径';
+    kcEl.dataset.masked = '0';
+  }
   document.getElementById('mCtx').value  = c.context||'';
   document.getElementById('mCtxWrap').style.display = 'none';
   document.getElementById('mErr').style.display = 'none';
@@ -6992,7 +7019,11 @@ function closeModal() { closeClusterModal(); }
 
 async function fetchCtxs() {
   const kc = document.getElementById('mKc').value.trim();
-  if(!kc) { toast('请先填写 kubeconfig 路径','warn'); return; }
+  // C1：脱敏占位符 / 留空时绝不把占位符提交给 /contexts
+  if(!kc || isMaskedKubeconfig(kc)) {
+    toast('请先填写真实的 kubeconfig 路径（脱敏占位符不可用于读取 context）','warn');
+    return;
+  }
   try {
     // 使用专用接口直接获取 contexts，不创建/删除临时集群，避免服务器崩溃
     const r2 = await fetch(`${API}/contexts`, {
@@ -7015,12 +7046,18 @@ async function fetchCtxs() {
 
 async function saveCluster() {
   const name = document.getElementById('mName').value.trim();
-  const kc   = document.getElementById('mKc').value.trim();
+  const kcEl = document.getElementById('mKc');
+  const kc   = kcEl.value.trim();
   const ctx  = document.getElementById('mCtx').value.trim();
   const err  = document.getElementById('mErr');
   const saveBtn = document.getElementById('mSaveBtn');
   const oldSaveText = saveBtn ? saveBtn.textContent : '';
-  if(!name || !kc) { err.textContent='名称和路径必填'; err.style.display='block'; return; }
+  // C1：编辑时脱敏占位符 / 留空表示「不修改 kubeconfig」，新增仍必须填路径
+  const keepKubeconfig = !_editingCluster || (kc !== '' && !isMaskedKubeconfig(kc));
+  if(!name || (!_editingCluster && !kc)) { err.textContent='名称和路径必填'; err.style.display='block'; return; }
+  if (isMaskedKubeconfig(kc) && kc !== '') {
+    err.textContent='不可提交脱敏占位符，请留空或填写真实 kubeconfig 路径'; err.style.display='block'; return;
+  }
   err.style.display='none';
   if (saveBtn) { saveBtn.disabled = true; saveBtn.textContent = '保存中...'; }
   try {
@@ -7030,9 +7067,12 @@ async function saveCluster() {
       ? `${API}/clusters/${encodeURIComponent(_editingCluster)}`
       : `${API}/clusters`;
     console.log('[saveCluster] _editingCluster=', _editingCluster, 'url=', url);
+    // C1：绝不把 ***MASKED*** 或空占位提交保存；留空时后端按「不修改」处理
+    const payload = { name, context: ctx };
+    if (keepKubeconfig) payload.kubeconfig = kc;
     const r = await fetch(url, {
       method: 'POST', headers: {'Content-Type':'application/json'},
-      body: JSON.stringify({name, kubeconfig:kc, context:ctx}),
+      body: JSON.stringify(payload),
     });
     const d = await r.json();
     if(!r.ok) { err.textContent = d.error; err.style.display='block'; return; }

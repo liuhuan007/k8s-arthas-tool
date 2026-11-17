@@ -72,9 +72,17 @@ def _check_cluster_access(cluster_id: str):
 @clusters_bp.route('/clusters', methods=['GET'])
 @login_required
 def list_clusters():
-    """获取集群列表"""
-    # Build a user-scoped cache key
-    cache_key = f"list_clusters:admin={current_user.is_admin}:uid={current_user.id}"
+    """获取集群列表（C1 经授权变更：kubeconfig 脱敏 + 字段白名单投影）。
+
+    - 保留 ``kubeconfig`` 字段名，替换值为脱敏占位符（前端编辑/测试连接链路
+      依赖该字段存在，删除会破坏 ``app-ui.js``）；
+    - 投影必须在 ``query_cache.set`` **之前**完成，否则缓存内仍是明文；
+    - cache key 升级为 ``v2``，使旧版（脱敏前）进程内缓存自然失效（TC-22）。
+    """
+    from services.batch_redaction import project_cluster
+
+    # v2：C1 脱敏契约升级，避免命中脱敏前写入的旧缓存（TTL 300s）
+    cache_key = f"list_clusters:v2:admin={current_user.is_admin}:uid={current_user.id}"
     cached_result = query_cache.get(cache_key)
     if cached_result is not None:
         return jsonify(cached_result)
@@ -90,7 +98,8 @@ def list_clusters():
         allowed = {r['cluster_id'] for r in user_clusters}
         clusters = [c for c in clusters if c.get('id') in allowed]
 
-    result = {'clusters': clusters}
+    # C1：白名单投影 + kubeconfig 脱敏（query_cache.set 之前完成）
+    result = {'clusters': [project_cluster(c) for c in clusters]}
     query_cache.set(cache_key, result, ttl=300)
     return jsonify(result)
 
@@ -159,7 +168,9 @@ def update_cluster(cluster_id: str):
     
     if name:
         target['name'] = name
-    if kubeconfig is not None:
+    # C1 兼容（TC-23）：kubeconfig 脱敏后编辑表单留空表示「不修改」，
+    # 绝不把占位符或空串写回配置；非空真实路径仍按既有语义更新。
+    if kubeconfig:
         target['kubeconfig'] = kubeconfig
     if context is not None:
         target['context'] = context
@@ -170,7 +181,7 @@ def update_cluster(cluster_id: str):
     update_data = {}
     if name:
         update_data['name'] = name
-    if kubeconfig is not None:
+    if kubeconfig:
         update_data['kubeconfig'] = kubeconfig
     if context is not None:
         update_data['context'] = context
