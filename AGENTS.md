@@ -179,7 +179,7 @@ See `deploy/rbac.yaml` for minimal permissions:
 
 ## Multi-User Authentication
 
-- **Default admin**: username `admin`, password `admin123` (auto-created on first DB init)
+- **Bootstrap admin**: username `admin`; the password comes from the `ADMIN_PASSWORD` environment variable (minimum 8 characters). There is **no built-in default password** — a fresh install without `ADMIN_PASSWORD` fails closed with `admin_password_required` rather than seeding a known credential.
 - **Database tables**: `users`, `user_clusters`, `audit_logs` (multi-account system)
 - **User roles**: `admin` / `user` — admin sees all data, regular users see only their assigned clusters
 - **Data isolation**: All queries filter by `user_id` except admin

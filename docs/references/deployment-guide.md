@@ -141,7 +141,7 @@ kubectl create configmap arthas-config \
 
 # 创建 Secret（可选）
 kubectl create secret generic arthas-secret \
-  --from-literal=admin-password=admin123
+  --from-literal=admin-password="$ADMIN_PASSWORD"   # 至少 8 位；勿写死弱口令
 ```
 
 #### 步骤 2：部署应用
@@ -237,7 +237,8 @@ kubectl apply -f k8s-service.yaml
 
 #### 用户管理
 
-- 默认管理员：`admin` / `admin123`
+- 引导管理员：用户名 `admin`，密码取自 `ADMIN_PASSWORD` 环境变量（至少 8 位）
+- **不存在内置默认密码**：未提供 `ADMIN_PASSWORD` 的全新安装会 fail closed 并报 `admin_password_required`
 - 首次登录后建议修改密码
 - 支持 RBAC 角色控制（admin/user）
 
@@ -255,10 +256,10 @@ kubectl apply -f k8s-service.yaml
 # 1. 访问主页
 curl http://localhost:5000/
 
-# 2. 登录测试
-curl -X POST http://localhost:5000/api/login \
+# 2. 登录测试（路由为 /api/auth/login；密码即部署时设置的 ADMIN_PASSWORD）
+curl -X POST http://localhost:5000/api/auth/login \
   -H "Content-Type: application/json" \
-  -d '{"username": "admin", "password": "admin123"}'
+  -d '{"username": "admin", "password": "<ADMIN_PASSWORD>", "auth_type": "local"}'
 
 # 3. 集群列表
 curl http://localhost:5000/api/clusters

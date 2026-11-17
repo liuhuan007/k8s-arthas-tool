@@ -82,7 +82,7 @@ kubectl exec -n <ns> <pod> -- ss -tlnp | grep 8563
 
 ### Multi-User Authentication (Flask-Login + bcrypt)
 
-- **Default admin**: username `admin`, password `admin123` (auto-created on DB init)
+- **Bootstrap admin**: username `admin`; password comes from the `ADMIN_PASSWORD` env var (min 8 chars). No built-in default — a fresh install without it fails closed with `admin_password_required`.
 - **User roles**: `admin` / `user` — admin sees all data, regular users see only their assigned clusters
 - **Session**: Flask-Login cookie-based sessions, credentials included in requests via `{credentials: 'include'}`
 - **Pages**: `login.html` → `index.html`, admin-only `static/user-management.html`, admin-only `static/audit-logs.html`
@@ -104,7 +104,7 @@ Tables: `users` (username/password_hash/role/status), `user_clusters` (cluster-t
 
 - **Arthas JAR detection priority**: `/app/arthas/arthas-boot.jar` > `/opt/arthas/` > `/arthas/` > `/home/admin/`
 - **Profiler output naming**: `{type}-{identifier}-{podName}-{YYYYMMDDHHmmss}.{ext}`, stored in `data/profiler/`
-- **Default admin account**: username `admin`, password `admin123` (auto-created on first DB init)
+- **Bootstrap admin account**: username `admin`; password comes from the `ADMIN_PASSWORD` env var (min 8 chars). No built-in default — a fresh install without it fails closed with `admin_password_required`.
 - **All API endpoints require `@login_required`** except auth endpoints; admin endpoints use `@admin_required`
 - **Data isolation**: Non-admin users see only their assigned clusters; all queries filter by `user_id`
 
