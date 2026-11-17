@@ -2258,6 +2258,12 @@ def gc_download():
         return error
 
     local_name = os.path.basename(local_path)
+    from services.audit_service import AuditService
+    AuditService.log_gc_download(
+        int(current_user.id), str(d.get('cluster_name') or ''),
+        str(d.get('namespace') or 'default'), str(d.get('pod_name') or ''),
+        local_name,
+    )
     resp = send_file(local_path, as_attachment=True, download_name=local_name,
                     mimetype="text/plain; charset=utf-8")
     resp.call_on_close(lambda: shutil.rmtree(str(tmp_dir), ignore_errors=True))
@@ -2278,6 +2284,13 @@ def gc_analyze():
         return error
     try:
         from services.evidence_parsers import GcLogParseError, parse_gc_log
+        from services.audit_service import AuditService
+        # 分析同样要把日志取出发，审计口径与下载一致
+        AuditService.log_gc_download(
+            int(current_user.id), str(d.get('cluster_name') or ''),
+            str(d.get('namespace') or 'default'), str(d.get('pod_name') or ''),
+            os.path.basename(local_path),
+        )
         text = Path(local_path).read_text(encoding="utf-8", errors="replace")
         try:
             facts = parse_gc_log(text)

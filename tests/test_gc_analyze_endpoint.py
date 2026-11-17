@@ -114,3 +114,16 @@ def test_download_still_streams_the_raw_log(client, stub_runner):
     assert response.status_code == 200
     assert response.data.decode("utf-8") == UNIFIED_GC
     assert "attachment" in response.headers.get("Content-Disposition", "")
+
+
+def test_gc_access_is_audited(client, stub_runner):
+    from models.db import get_db
+
+    assert client.post("/api/gc/download", json=_payload(), buffered=True).status_code == 200
+    assert client.post("/api/gc/analyze", json=_payload(), buffered=True).status_code == 200
+
+    with get_db().connection() as conn:
+        actions = [row["action"] for row in conn.execute(
+            "select action from audit_logs order by id")]
+
+    assert actions.count("gc_download") == 2, actions
