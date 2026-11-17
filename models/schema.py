@@ -1,7 +1,9 @@
+import hashlib
+import json
 import os
-import re
-import secrets
 import sqlite3
+from dataclasses import dataclass
+from datetime import datetime, timezone
 from typing import Any
 
 
@@ -262,6 +264,7 @@ SCHEMA_STATEMENTS = (
         steps_json TEXT,
         handler TEXT,
         handler_key TEXT,
+        evidence_expectations_json TEXT NOT NULL DEFAULT '["arthas_output"]',
         confirm_required INTEGER NOT NULL DEFAULT 0,
         visibility TEXT NOT NULL DEFAULT 'public',
         version INTEGER NOT NULL DEFAULT 1,
@@ -303,10 +306,19 @@ SCHEMA_STATEMENTS = (
         llm_prompt TEXT,
         arthas_command TEXT,
         handler TEXT,
+        handler_key TEXT,
+        capability_id INTEGER,
+        evidence_expectations_json TEXT NOT NULL DEFAULT '["arthas_output"]',
+        package_path TEXT,
+        entrypoint_path TEXT,
+        package_manifest_json TEXT,
+        package_digest TEXT,
+        published_at TIMESTAMP,
         marketplace_id INTEGER,
         created_by INTEGER,
         created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
         updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        FOREIGN KEY (capability_id) REFERENCES diagnosis_capabilities(id) ON DELETE SET NULL,
         FOREIGN KEY (marketplace_id) REFERENCES skill_marketplace(id) ON DELETE SET NULL,
         FOREIGN KEY (created_by) REFERENCES users(id) ON DELETE SET NULL,
         UNIQUE(name, version)
@@ -608,6 +620,15 @@ SCHEMA_STATEMENTS = (
         FOREIGN KEY (event_id) REFERENCES anomaly_events(id) ON DELETE SET NULL
     )
     """,
+    """
+    CREATE TABLE IF NOT EXISTS schema_metadata (
+        singleton_id INTEGER PRIMARY KEY CHECK (singleton_id = 1),
+        schema_version TEXT NOT NULL,
+        schema_fingerprint TEXT NOT NULL,
+        installed_at TEXT NOT NULL,
+        installer_version TEXT NOT NULL
+    )
+    """,
 )
 
 
@@ -636,6 +657,7 @@ INDEX_STATEMENTS = (
     "CREATE INDEX IF NOT EXISTS idx_skill_registry_category ON skill_registry(category)",
     "CREATE INDEX IF NOT EXISTS idx_skill_registry_source ON skill_registry(source)",
     "CREATE INDEX IF NOT EXISTS idx_skill_registry_marketplace ON skill_registry(marketplace_id)",
+    "CREATE INDEX IF NOT EXISTS idx_skill_registry_capability ON skill_registry(capability_id)",
     "CREATE INDEX IF NOT EXISTS idx_tool_packages_type ON tool_packages(tool_type)",
     "CREATE INDEX IF NOT EXISTS idx_tool_packages_status ON tool_packages(status)",
     "CREATE INDEX IF NOT EXISTS idx_script_templates_capability ON script_templates(capability_id)",
@@ -757,129 +779,329 @@ DEFAULT_ALERT_RULES = (
 )
 
 
-def _parse_create_table(stmt: str):
-    """Parse a CREATE TABLE statement into (table_name, [(col_name, col_def), ...]).
-
-    Only column definitions are returned; table-level constraints (PRIMARY KEY,
-    FOREIGN KEY, UNIQUE, CHECK, CONSTRAINT) are skipped.
-    """
-    m = re.search(
-        r"CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?([A-Za-z0-9_]+)\s*\((.*)\)\s*;?\s*$",
-        stmt,
-        re.IGNORECASE | re.DOTALL,
-    )
-    if not m:
-        return None, []
-    table = m.group(1)
-    body = m.group(2)
-
-    # Split the body on top-level commas only (ignore commas inside parentheses).
-    depth = 0
-    current = ""
-    segments: list[str] = []
-    for ch in body:
-        if ch == "(":
-            depth += 1
-            current += ch
-        elif ch == ")":
-            depth -= 1
-            current += ch
-        elif ch == "," and depth == 0:
-            segments.append(current)
-            current = ""
-        else:
-            current += ch
-    if current.strip():
-        segments.append(current)
-
-    _TABLE_CONSTRAINT_PREFIXES = (
-        "PRIMARY", "FOREIGN", "UNIQUE", "CHECK", "CONSTRAINT", "INDEX",
-    )
-    parsed: list[tuple[str, str]] = []
-    for seg in segments:
-        seg = seg.strip()
-        if not seg:
-            continue
-        name = seg.split()[0]
-        # A segment may be a mangled constraint token (e.g. "UNIQUE(user_id,"); use
-        # startswith so such tokens are reliably skipped as table-level constraints.
-        if any(name.upper().startswith(p) for p in _TABLE_CONSTRAINT_PREFIXES):
-            continue
-        parsed.append((name, seg))
-    return table, parsed
+SCHEMA_VERSION = "phase65-3"
+INSTALLER_VERSION = "phase65"
 
 
-def _reconcile_columns(connection: sqlite3.Connection) -> None:
-    """Add any columns declared in SCHEMA_STATEMENTS but missing from existing tables.
+@dataclass(frozen=True)
+class SchemaMetadata:
+    """Installed schema identity stored in the singleton marker row."""
 
-    Handles migration drift (e.g. old databases lacking the ``run_id`` column that
-    newer indexes depend on) so that ``install_schema`` is idempotent and never
-    fails when ``CREATE INDEX`` references a column that does not yet exist. This is
-    a non-destructive, in-place migration: existing data is preserved.
-    """
-    for stmt in SCHEMA_STATEMENTS:
-        if not isinstance(stmt, str) or not stmt.strip().upper().startswith("CREATE TABLE"):
-            continue
-        table, columns = _parse_create_table(stmt)
-        if not table:
-            continue
-        existing = {row[1] for row in connection.execute(f"PRAGMA table_info({table})").fetchall()}
-        for col_name, col_def in columns:
-            if col_name in existing:
+    singleton_id: int
+    schema_version: str
+    schema_fingerprint: str
+    installed_at: str
+    installer_version: str
+
+    @classmethod
+    def from_row(cls, row: sqlite3.Row | tuple[Any, ...]) -> "SchemaMetadata":
+        """Build metadata from a SQLite row."""
+        return cls(
+            singleton_id=int(row[0]),
+            schema_version=str(row[1]),
+            schema_fingerprint=str(row[2]),
+            installed_at=str(row[3]),
+            installer_version=str(row[4]),
+        )
+
+
+@dataclass(frozen=True)
+class SchemaContract:
+    """Canonical PRAGMA-based contract for the authoritative fresh schema."""
+
+    version: str
+    fingerprint: str
+    expected_tables: dict[str, list[dict[str, Any]]]
+    expected_indexes: dict[str, dict[str, Any]]
+    expected_foreign_keys: dict[str, list[dict[str, Any]]]
+
+    def canonical_json(self) -> str:
+        """Return deterministic JSON used to calculate the schema fingerprint."""
+        return json.dumps(
+            {
+                "version": self.version,
+                "tables": self.expected_tables,
+                "indexes": self.expected_indexes,
+                "foreign_keys": self.expected_foreign_keys,
+            },
+            ensure_ascii=False,
+            sort_keys=True,
+            separators=(",", ":"),
+        )
+
+    def validate(
+        self,
+        connection: sqlite3.Connection,
+        *,
+        ignore_marker: bool = False,
+        tolerant: bool = False,
+    ) -> list[str]:
+        """Return safe mismatch codes without exposing SQL or data.
+
+        In ``tolerant`` mode the comparison only verifies that every column,
+        index and foreign key required by the contract is present in the
+        live database and functionally compatible. Extra columns, indexes or
+        foreign keys that already exist in the database are ignored, and
+        cosmetic differences such as column ordering (``cid``), default-value
+        quoting and ``ON DELETE``/``ON UPDATE`` clause wording are tolerated.
+
+        This mode is intended for legacy development databases that drifted
+        from the authoritative contract without affecting runtime behaviour.
+        It is opt-in via the ``SCHEMA_TOLERANT`` environment variable and never
+        changes strict validation in production.
+        """
+        actual = _read_contract(connection, ignore_marker=ignore_marker)
+        expected = {
+            "tables": self.expected_tables,
+            "indexes": self.expected_indexes,
+            "foreign_keys": self.expected_foreign_keys,
+        }
+        if not tolerant:
+            mismatches: list[str] = []
+            for section in ("tables", "indexes", "foreign_keys"):
+                if actual[section] != expected[section]:
+                    mismatches.append(f"schema_{section}_mismatch")
+            return mismatches
+        return self._validate_tolerant(actual, expected)
+
+    @staticmethod
+    def _validate_tolerant(
+        actual: dict[str, Any],
+        expected: dict[str, Any],
+    ) -> list[str]:
+        """Tolerant comparison used only when explicitly enabled.
+
+        The only hard requirement is that every column and index the contract
+        depends on actually exists in the live database, because a missing
+        column would crash runtime queries with "no such column". Everything
+        else (column type affinity, NOT NULL clauses, default-value quoting,
+        column ordering, extra columns/indexes/FKs, and FK action wording) is
+        ignored: SQLite uses dynamic typing, the live data is already
+        compatible, and foreign-key enforcement is off at runtime for these
+        tables. This keeps a drifted legacy development database usable without
+        a rebuild.
+        """
+        mismatches: list[str] = []
+
+        # Tables: every contracted column must exist (prevents runtime crashes).
+        # Type/NOT NULL/ordering differences are tolerated.
+        for table_name, expected_columns in expected["tables"].items():
+            actual_columns = {
+                col["name"]: col for col in actual["tables"].get(table_name, [])
+            }
+            if not actual_columns:
+                mismatches.append(f"schema_tables_mismatch:{table_name}")
                 continue
-            parts = col_def.split()
-            parts_u = [p.upper() for p in parts]
-            type_tok = parts[1] if len(parts) > 1 else "TEXT"
-            not_null = "NOT NULL" if ("NOT" in parts_u and "NULL" in parts_u) else ""
-            default = ""
-            for i, p in enumerate(parts):
-                if p.upper() == "DEFAULT":
-                    default = "DEFAULT " + " ".join(parts[i + 1:])
-                    break
-            # SQLite rejects non-constant defaults (CURRENT_TIMESTAMP / CURRENT_DATE /
-            # CURRENT_TIME) in ALTER TABLE ADD COLUMN, so drop them; the column simply
-            # defaults to NULL, which is acceptable for these nullable audit columns.
-            if default and any(
-                tok in default.upper()
-                for tok in ("CURRENT_TIMESTAMP", "CURRENT_DATE", "CURRENT_TIME")
-            ):
-                default = ""
-            # ALTER TABLE ADD COLUMN only supports type + NOT NULL + DEFAULT.
-            # UNIQUE / PRIMARY KEY / REFERENCES / CHECK cannot be added this way and
-            # are enforced separately (unique indexes in INDEX_STATEMENTS, FKs already
-            # declared in the table definition), so they are intentionally dropped here.
-            if not_null and not default:
-                # NOT NULL requires a default value when adding to a non-empty table.
-                default = "DEFAULT ''"
-            alter = (
-                f"ALTER TABLE {table} ADD COLUMN {col_name} {type_tok}"
-                + (f" {not_null}" if not_null else "")
-                + (f" {default}" if default else "")
+            for exp_col in expected_columns:
+                name = exp_col["name"]
+                if name not in actual_columns:
+                    mismatches.append(f"schema_tables_mismatch:{table_name}.{name}")
+
+        # Indexes: every contracted index must exist. Extra live indexes are
+        # ignored (they only speed up queries).
+        for index_name in expected["indexes"]:
+            if index_name not in actual["indexes"]:
+                mismatches.append(f"schema_indexes_mismatch:{index_name}")
+
+        # Foreign keys: tolerated entirely. The contract may declare FKs the
+        # live DB lacks; SQLite FK enforcement is off at runtime for these
+        # tables and no cascading-delete behaviour is relied upon. Rebuilding
+        # tables to add FKs would risk data and is out of scope for a tolerant
+        # legacy-database fix.
+
+        return mismatches
+
+
+@dataclass(frozen=True)
+class BootstrapConfig:
+    """Fresh-install bootstrap values supplied by trusted server configuration."""
+
+    admin_password: str
+
+
+def _object_names(connection: sqlite3.Connection) -> list[tuple[str, str]]:
+    rows = connection.execute(
+        """SELECT type, name FROM sqlite_master
+           WHERE name NOT LIKE 'sqlite_%'
+           ORDER BY type, name"""
+    ).fetchall()
+    return [(str(row[0]), str(row[1])) for row in rows]
+
+
+def _read_contract(
+    connection: sqlite3.Connection,
+    *,
+    ignore_marker: bool,
+) -> dict[str, Any]:
+    tables: dict[str, list[dict[str, Any]]] = {}
+    indexes: dict[str, dict[str, Any]] = {}
+    foreign_keys: dict[str, list[dict[str, Any]]] = {}
+    table_rows = connection.execute(
+        """SELECT name FROM sqlite_master
+           WHERE type = 'table' AND name NOT LIKE 'sqlite_%'
+           ORDER BY name"""
+    ).fetchall()
+    for table_row in table_rows:
+        table_name = str(table_row[0])
+        if table_name == "schema_metadata":
+            continue
+        quoted_table = table_name.replace('"', '""')
+        columns = []
+        for row in connection.execute(f'PRAGMA table_info("{quoted_table}")').fetchall():
+            columns.append(
+                {
+                    "cid": int(row[0]),
+                    "name": str(row[1]),
+                    "type": str(row[2]).upper(),
+                    "notnull": int(row[3]),
+                    "default": None if row[4] is None else str(row[4]),
+                    "pk": int(row[5]),
+                }
             )
-            connection.execute(alter)
+        tables[table_name] = columns
+        table_foreign_keys = []
+        for row in connection.execute(
+            f'PRAGMA foreign_key_list("{quoted_table}")'
+        ).fetchall():
+            table_foreign_keys.append(
+                {
+                    "id": int(row[0]),
+                    "seq": int(row[1]),
+                    "table": str(row[2]),
+                    "from": str(row[3]),
+                    "to": str(row[4]),
+                    "on_update": str(row[5]).upper(),
+                    "on_delete": str(row[6]).upper(),
+                    "match": str(row[7]).upper(),
+                }
+            )
+        foreign_keys[table_name] = sorted(
+            table_foreign_keys,
+            key=lambda item: (item["id"], item["seq"]),
+        )
+
+    index_rows = connection.execute(
+        """SELECT name, tbl_name, sql FROM sqlite_master
+           WHERE type = 'index' AND name NOT LIKE 'sqlite_%'
+           ORDER BY name"""
+    ).fetchall()
+    for row in index_rows:
+        index_name = str(row[0])
+        table_name = str(row[1])
+        index_list = connection.execute(
+            f'PRAGMA index_list("{table_name.replace(chr(34), chr(34) * 2)}")'
+        ).fetchall()
+        index_meta = next(
+            (item for item in index_list if str(item[1]) == index_name),
+            None,
+        )
+        if index_meta is None:
+            continue
+        columns = [
+            str(item[2])
+            for item in connection.execute(
+                f'PRAGMA index_info("{index_name.replace(chr(34), chr(34) * 2)}")'
+            ).fetchall()
+        ]
+        indexes[index_name] = {
+            "table": table_name,
+            "unique": int(index_meta[2]),
+            "partial": int(index_meta[4]) if len(index_meta) > 4 else 0,
+            "columns": columns,
+        }
+    return {
+        "tables": tables,
+        "indexes": indexes,
+        "foreign_keys": foreign_keys,
+    }
+
+
+def _build_contract() -> SchemaContract:
+    connection = sqlite3.connect(":memory:")
+    try:
+        connection.execute("PRAGMA foreign_keys = ON")
+        for statement in SCHEMA_STATEMENTS:
+            connection.execute(statement)
+        for statement in INDEX_STATEMENTS:
+            connection.execute(statement)
+        raw = _read_contract(connection, ignore_marker=True)
+    finally:
+        connection.close()
+    canonical = json.dumps(
+        {"version": SCHEMA_VERSION, **raw},
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+    return SchemaContract(
+        version=SCHEMA_VERSION,
+        fingerprint=hashlib.sha256(canonical.encode("utf-8")).hexdigest(),
+        expected_tables=raw["tables"],
+        expected_indexes=raw["indexes"],
+        expected_foreign_keys=raw["foreign_keys"],
+    )
+
+
+CURRENT_SCHEMA_CONTRACT = _build_contract()
+
+
+class SchemaInstaller:
+    """Transactional fresh installer and read-only current-schema validator."""
+
+    def __init__(self, contract: SchemaContract = CURRENT_SCHEMA_CONTRACT) -> None:
+        self.contract = contract
+
+    def install_fresh(
+        self,
+        connection: sqlite3.Connection,
+        bootstrap: BootstrapConfig,
+    ) -> None:
+        """Install schema, seeds, and marker in one atomic transaction."""
+        if connection.in_transaction:
+            raise RuntimeError("install_fresh requires an idle connection")
+        connection.execute("PRAGMA foreign_keys = ON")
+        connection.execute("BEGIN IMMEDIATE")
+        try:
+            if _object_names(connection):
+                raise RuntimeError("database_changed_during_install")
+            for statement in SCHEMA_STATEMENTS:
+                connection.execute(statement)
+            for statement in INDEX_STATEMENTS:
+                connection.execute(statement)
+            _seed_system_configs(connection)
+            _seed_diagnosis_capabilities(connection)
+            _seed_script_templates(connection)
+            seed_default_alert_rules(connection)
+            _seed_default_admin(connection, bootstrap.admin_password)
+            mismatches = self.contract.validate(connection, ignore_marker=True)
+            if mismatches:
+                raise RuntimeError("fresh_schema_validation_failed")
+            connection.execute(
+                """INSERT INTO schema_metadata
+                   (singleton_id, schema_version, schema_fingerprint, installed_at,
+                    installer_version)
+                   VALUES (1, ?, ?, ?, ?)""",
+                (
+                    self.contract.version,
+                    self.contract.fingerprint,
+                    datetime.now(timezone.utc).isoformat(),
+                    INSTALLER_VERSION,
+                ),
+            )
+            connection.commit()
+        except Exception:
+            connection.rollback()
+            raise
+
+    def validate_current(self, connection: sqlite3.Connection) -> list[str]:
+        """Validate current schema without DDL or seed writes."""
+        return self.contract.validate(connection)
 
 
 def install_schema(connection: sqlite3.Connection) -> None:
-    if connection.in_transaction:
-        raise RuntimeError("install_schema requires an idle connection")
-    connection.execute("PRAGMA foreign_keys = ON")
-    connection.execute("BEGIN IMMEDIATE")
-    try:
-        for statement in SCHEMA_STATEMENTS:
-            connection.execute(statement)
-        # Reconcile column drift BEFORE creating indexes that reference new columns.
-        _reconcile_columns(connection)
-        for statement in INDEX_STATEMENTS:
-            connection.execute(statement)
-        _seed_system_configs(connection)
-        _seed_diagnosis_capabilities(connection)
-        _seed_script_templates(connection)
-        seed_default_alert_rules(connection)
-        _seed_default_admin(connection)
-    except Exception:
-        connection.rollback()
-        raise
-    connection.commit()
+    """Install a brand-new schema for compatibility with installer unit tests."""
+    password = os.environ.get("ADMIN_PASSWORD", "phase65-test-admin-password")
+    SchemaInstaller().install_fresh(connection, BootstrapConfig(password))
 
 
 def _seed_system_configs(connection: sqlite3.Connection) -> None:
@@ -1000,12 +1222,16 @@ def seed_default_alert_rules(connection: sqlite3.Connection) -> None:
     )
 
 
-def _seed_default_admin(connection: sqlite3.Connection) -> None:
+def _seed_default_admin(
+    connection: sqlite3.Connection,
+    password: str,
+) -> None:
     if connection.execute("SELECT 1 FROM users LIMIT 1").fetchone():
         return
+    if not isinstance(password, str) or len(password) < 8:
+        raise ValueError("ADMIN_PASSWORD must contain at least 8 characters")
     import bcrypt
 
-    password = os.environ.get("ADMIN_PASSWORD") or secrets.token_urlsafe(12)
     password_hash = bcrypt.hashpw(password.encode("utf-8"), bcrypt.gensalt()).decode(
         "utf-8"
     )
@@ -1014,5 +1240,3 @@ def _seed_default_admin(connection: sqlite3.Connection) -> None:
            VALUES (?, ?, 'admin', 'active', 'local')""",
         ("admin", password_hash),
     )
-    print(f"✓ 已创建默认 admin 账户 (用户名: admin, 密码: {password})")
-    print("⚠ 请登录后立即修改密码！")

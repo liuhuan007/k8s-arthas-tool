@@ -1,48 +1,284 @@
 #!/usr/bin/env python3
-"""数据库统一抽象层。"""
+"""Fail-closed SQLite database authority for the Phase 6.5 release baseline."""
+
+from __future__ import annotations
 
 import logging
 import os
 import sqlite3
 from contextlib import contextmanager
+from dataclasses import asdict, dataclass, field
+from enum import Enum
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Iterator, List, Optional
+from urllib.parse import quote
 
-from .schema import install_schema
+from .schema import (
+    BootstrapConfig,
+    CURRENT_SCHEMA_CONTRACT,
+    SchemaInstaller,
+    SchemaMetadata,
+)
 
 
 log = logging.getLogger(__name__)
 
 
-class Database:
-    """数据库统一抽象层。"""
+class DatabaseState(str, Enum):
+    """Supported database classifications."""
 
-    _instance = None
+    ABSENT = "ABSENT"
+    EMPTY = "EMPTY"
+    CURRENT = "CURRENT"
+    INCOMPATIBLE = "INCOMPATIBLE"
+    CORRUPT = "CORRUPT"
+
+
+@dataclass(frozen=True)
+class DatabaseInspection:
+    """Safe database inspection result for startup and release tools."""
+
+    state: DatabaseState
+    safe_reason_code: str
+    schema_version: str = ""
+    schema_fingerprint: str = ""
+    mismatches: list[str] = field(default_factory=list)
+    may_install: bool = False
+
+    def to_dict(self) -> dict[str, Any]:
+        """Return a JSON-safe representation."""
+        value = asdict(self)
+        value["state"] = self.state.value
+        return value
+
+
+class DatabaseContractError(RuntimeError):
+    """Raised when a database cannot be proven fresh or current."""
+
+    def __init__(self, inspection: DatabaseInspection) -> None:
+        self.inspection = inspection
+        super().__init__(inspection.safe_reason_code)
+
+
+class DatabaseInspector:
+    """Inspect a database without creating files, WAL, or sidecars."""
+
+    def __init__(self, path: Path, contract=CURRENT_SCHEMA_CONTRACT) -> None:
+        self.path = path
+        self.contract = contract
+
+    def inspect_without_creation(self) -> DatabaseInspection:
+        """Classify the configured path without any write side effect."""
+        if self.path.is_symlink() or self.path.is_dir():
+            return DatabaseInspection(
+                DatabaseState.INCOMPATIBLE,
+                "database_path_unsafe",
+            )
+        if not self.path.exists():
+            return DatabaseInspection(
+                DatabaseState.ABSENT,
+                "database_absent",
+                may_install=True,
+            )
+        try:
+            if self.path.stat().st_size == 0:
+                return DatabaseInspection(
+                    DatabaseState.EMPTY,
+                    "database_zero_byte",
+                    may_install=True,
+                )
+        except OSError:
+            return DatabaseInspection(DatabaseState.CORRUPT, "database_unreadable")
+        return self.inspect_existing_readonly()
+
+    def inspect_existing_readonly(self) -> DatabaseInspection:
+        """Validate an existing database through a read-only URI connection."""
+        uri = f"file:{quote(self.path.resolve().as_posix(), safe='/:')}?mode=ro"
+        try:
+            connection = sqlite3.connect(uri, uri=True, timeout=5)
+            try:
+                connection.row_factory = sqlite3.Row
+                quick_check = connection.execute("PRAGMA quick_check").fetchone()
+                if not quick_check or str(quick_check[0]).lower() != "ok":
+                    return DatabaseInspection(
+                        DatabaseState.CORRUPT,
+                        "database_quick_check_failed",
+                    )
+                objects = self._list_user_objects(connection)
+                if not objects:
+                    return DatabaseInspection(
+                        DatabaseState.EMPTY,
+                        "database_no_user_objects",
+                        may_install=True,
+                    )
+                try:
+                    metadata_rows = connection.execute(
+                        """SELECT singleton_id, schema_version, schema_fingerprint,
+                                  installed_at, installer_version
+                           FROM schema_metadata"""
+                    ).fetchall()
+                except sqlite3.OperationalError as error:
+                    message = str(error).lower()
+                    if "no such table" in message:
+                        return DatabaseInspection(
+                            DatabaseState.INCOMPATIBLE,
+                            "schema_metadata_missing",
+                        )
+                    if "no such column" in message:
+                        return DatabaseInspection(
+                            DatabaseState.INCOMPATIBLE,
+                            "schema_metadata_invalid",
+                        )
+                    raise
+                if len(metadata_rows) != 1 or int(metadata_rows[0][0]) != 1:
+                    return DatabaseInspection(
+                        DatabaseState.INCOMPATIBLE,
+                        "schema_metadata_invalid",
+                    )
+                metadata = SchemaMetadata.from_row(metadata_rows[0])
+                if metadata.schema_version != self.contract.version:
+                    return DatabaseInspection(
+                        DatabaseState.INCOMPATIBLE,
+                        "schema_version_mismatch",
+                        schema_version=metadata.schema_version,
+                        schema_fingerprint=metadata.schema_fingerprint,
+                    )
+                # Tolerant mode is opt-in via SCHEMA_TOLERANT and is intended
+                # for legacy development databases that carry harmless drift
+                # (extra columns/indexes/FKs or cosmetic differences). In this
+                # mode we accept the recorded version, skip the strict
+                # fingerprint comparison, and validate with relaxed rules.
+                tolerant = os.environ.get("SCHEMA_TOLERANT", "").strip() == "1"
+                if not tolerant:
+                    if metadata.schema_fingerprint != self.contract.fingerprint:
+                        return DatabaseInspection(
+                            DatabaseState.INCOMPATIBLE,
+                            "schema_fingerprint_mismatch",
+                            schema_version=metadata.schema_version,
+                            schema_fingerprint=metadata.schema_fingerprint,
+                        )
+                    mismatches = self.contract.validate(connection)
+                else:
+                    mismatches = self.contract.validate(connection, tolerant=True)
+                if mismatches:
+                    return DatabaseInspection(
+                        DatabaseState.INCOMPATIBLE,
+                        "schema_contract_mismatch",
+                        schema_version=metadata.schema_version,
+                        schema_fingerprint=metadata.schema_fingerprint,
+                        mismatches=mismatches,
+                    )
+                return DatabaseInspection(
+                    DatabaseState.CURRENT,
+                    "database_current",
+                    schema_version=metadata.schema_version,
+                    schema_fingerprint=metadata.schema_fingerprint,
+                )
+            finally:
+                connection.close()
+        except sqlite3.DatabaseError:
+            return DatabaseInspection(DatabaseState.CORRUPT, "database_unreadable")
+        except OSError:
+            return DatabaseInspection(DatabaseState.CORRUPT, "database_unreadable")
+
+    @staticmethod
+    def _list_user_objects(connection: sqlite3.Connection) -> list[tuple[str, str]]:
+        rows = connection.execute(
+            """SELECT type, name FROM sqlite_master
+               WHERE name NOT LIKE 'sqlite_%'
+               ORDER BY type, name"""
+        ).fetchall()
+        return [(str(row[0]), str(row[1])) for row in rows]
+
+
+class Database:
+    """Database gateway with explicit fresh-install/current-validate semantics."""
+
+    _instance: Optional["Database"] = None
 
     def __new__(cls):
         if cls._instance is None:
-            cls._instance = super().__new__(cls)
+            instance = super().__new__(cls)
             from backend.config import Config
 
-            cls._instance._db_file = Config.DB_FILE
-            cls._instance._ensure_db_dir()
+            instance._db_file = os.fspath(Config.DB_FILE)
+            cls._instance = instance
         return cls._instance
 
     @classmethod
     def for_path(cls, db_file: os.PathLike[str] | str) -> "Database":
+        """Create an independent database gateway for a specific file."""
         instance = super().__new__(cls)
         instance._db_file = os.fspath(Path(db_file))
-        instance._ensure_db_dir()
         return instance
 
-    def _ensure_db_dir(self) -> None:
-        db_path = os.path.abspath(self._db_file)
-        db_dir = os.path.dirname(db_path)
-        if db_dir and not os.path.exists(db_dir):
-            os.makedirs(db_dir)
+    @property
+    def path(self) -> Path:
+        """Return the configured path without creating it."""
+        return Path(self._db_file)
+
+    def inspect_state(self) -> DatabaseInspection:
+        """Inspect configured database state without modifying it."""
+        return DatabaseInspector(self.path).inspect_without_creation()
+
+    def initialize(self) -> DatabaseInspection:
+        """Install only an absent/empty DB, or validate a current DB read-only."""
+        first = self.inspect_state()
+        if first.state == DatabaseState.CURRENT:
+            return first
+        if first.state in {DatabaseState.INCOMPATIBLE, DatabaseState.CORRUPT}:
+            raise DatabaseContractError(first)
+
+        parent = self.path.resolve(strict=False).parent
+        parent.mkdir(parents=True, exist_ok=True)
+        password = os.environ.get("ADMIN_PASSWORD", "")
+        if not password:
+            raise DatabaseContractError(
+                DatabaseInspection(
+                    DatabaseState.INCOMPATIBLE,
+                    "admin_password_required",
+                )
+            )
+        connection = sqlite3.connect(self._db_file, timeout=10)
+        try:
+            connection.row_factory = sqlite3.Row
+            current_objects = DatabaseInspector._list_user_objects(connection)
+            if current_objects:
+                raise DatabaseContractError(
+                    DatabaseInspection(
+                        DatabaseState.INCOMPATIBLE,
+                        "database_changed_during_install",
+                    )
+                )
+            SchemaInstaller().install_fresh(connection, BootstrapConfig(password))
+        except Exception:
+            connection.close()
+            raise
+        finally:
+            try:
+                connection.close()
+            except Exception:
+                pass
+
+        final = self.inspect_state()
+        if final.state != DatabaseState.CURRENT:
+            raise DatabaseContractError(
+                DatabaseInspection(
+                    final.state,
+                    "post_install_validation_failed",
+                    schema_version=final.schema_version,
+                    schema_fingerprint=final.schema_fingerprint,
+                    mismatches=final.mismatches,
+                )
+            )
+        return final
 
     @contextmanager
-    def connection(self):
+    def connection(self) -> Iterator[sqlite3.Connection]:
+        """Open a normal business connection after the DB is current."""
+        inspection = self.inspect_state()
+        if inspection.state != DatabaseState.CURRENT:
+            raise DatabaseContractError(inspection)
         conn = sqlite3.connect(self._db_file, timeout=10)
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA journal_mode = WAL;")
@@ -78,7 +314,7 @@ class Database:
         sql = f"INSERT INTO {table} ({cols}) VALUES ({placeholders})"
         with self.connection() as conn:
             cursor = conn.execute(sql, tuple(data.values()))
-            return cursor.lastrowid
+            return int(cursor.lastrowid or 0)
 
     def update(
         self,
@@ -109,17 +345,14 @@ class Database:
     ) -> int:
         sql = f"SELECT COUNT(*) as cnt FROM {table} WHERE {where}"
         result = self.fetch_one(sql, where_params)
-        return result["cnt"] if result else 0
-
-    def initialize(self) -> None:
-        with self.connection() as conn:
-            install_schema(conn)
+        return int(result["cnt"]) if result else 0
 
 
 _db_instance: Optional[Database] = None
 
 
 def get_db() -> Database:
+    """Return the process-local database singleton."""
     global _db_instance
     if _db_instance is None:
         _db_instance = Database()
@@ -127,7 +360,7 @@ def get_db() -> Database:
 
 
 class _DbProxy:
-    def __getattr__(self, name):
+    def __getattr__(self, name: str):
         return getattr(get_db(), name)
 
     def __call__(self):

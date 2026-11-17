@@ -1,3 +1,4 @@
+import contextlib
 import importlib
 import inspect
 import re
@@ -10,7 +11,24 @@ from flask import Flask
 
 from backend.config import Config
 from models import db as db_module
-from models.db import Database
+from models.db import Database, DatabaseState
+from models.schema import CURRENT_SCHEMA_CONTRACT, SCHEMA_VERSION
+
+
+@contextlib.contextmanager
+def _connect(path):
+    """Open a sqlite3 connection that is actually closed on exit.
+
+    ``with _connect(...)`` only commits or rolls back the transaction and
+    leaves the connection open; under ``filterwarnings = error`` the resulting
+    ResourceWarning fails the session.
+    """
+    connection = sqlite3.connect(path)
+    try:
+        with connection:
+            yield connection
+    finally:
+        connection.close()
 
 
 REQUIRED_TABLES = {
@@ -108,12 +126,14 @@ def test_fresh_database_installs_all_authoritative_tables(authority_database):
     assert not (DELETED_TABLES & tables)
 
 
-def test_database_initialize_only_calls_schema_installer():
+def test_database_initialize_delegates_schema_writes_to_fresh_installer():
     database_module = importlib.import_module("models.db")
     source_path = Path(database_module.__file__)
     source = source_path.read_text(encoding="utf-8")
+    initialize_source = inspect.getsource(Database.initialize)
 
-    assert "install_schema" in inspect.getsource(Database.initialize)
+    assert "SchemaInstaller().install_fresh" in initialize_source
+    assert "if first.state == DatabaseState.CURRENT" in initialize_source
     assert re.search(r"CREATE TABLE|ALTER TABLE|RENAME TO", source) is None
 
 
@@ -175,6 +195,20 @@ def test_agent_role_schema_uses_only_role_key(authority_database):
         "created_at",
     ]
     assert indexes["idx_agent_delegation_tasks_parent"] == ["parent_task_id"]
+
+
+def test_skill_publication_schema_persists_execution_and_evidence_mapping(authority_database):
+    skill_columns = _columns(authority_database, "skill_registry")
+    capability_columns = _columns(authority_database, "diagnosis_capabilities")
+
+    assert "capability_id" in skill_columns
+    assert "evidence_expectations_json" in skill_columns
+    assert "package_path" in skill_columns
+    assert "entrypoint_path" in skill_columns
+    assert "package_manifest_json" in skill_columns
+    assert "package_digest" in skill_columns
+    assert "published_at" in skill_columns
+    assert "evidence_expectations_json" in capability_columns
 
 
 def test_agent_events_persist_role_start_and_role_result(authority_database):
@@ -500,7 +534,10 @@ def test_production_runtime_ddl_is_limited_to_legacy_scheduler_models():
     assert ddl_paths == set()
 
 
-def test_schema_seed_is_idempotent(authority_database):
+def test_current_database_reopen_is_read_only_and_does_not_reseed(
+    authority_database,
+    monkeypatch,
+):
     initial_templates = authority_database.count("script_templates")
     initial_configs = authority_database.count("system_configs")
     initial_rules = authority_database.count("alert_rules")
@@ -508,8 +545,14 @@ def test_schema_seed_is_idempotent(authority_database):
     initial_skills = authority_database.count("skill_registry")
     initial_packages = authority_database.count("tool_packages")
 
-    authority_database.initialize()
+    def fail_install(*args, **kwargs):
+        raise AssertionError("current database must not run the fresh installer")
 
+    database_module = importlib.import_module("models.db")
+    monkeypatch.setattr(database_module.SchemaInstaller, "install_fresh", fail_install)
+    inspection = authority_database.initialize()
+
+    assert inspection.state == database_module.DatabaseState.CURRENT
     assert initial_templates > 0
     assert initial_capabilities > 0
     assert authority_database.count("script_templates") == initial_templates
@@ -518,3 +561,123 @@ def test_schema_seed_is_idempotent(authority_database):
     assert authority_database.count("diagnosis_capabilities") == initial_capabilities
     assert authority_database.count("skill_registry") == initial_skills
     assert authority_database.count("tool_packages") == initial_packages
+
+
+def test_database_state_classifier_covers_absent_zero_byte_empty_and_current(tmp_path):
+    absent_path = tmp_path / "absent.db"
+    assert Database.for_path(absent_path).inspect_state().state == DatabaseState.ABSENT
+    assert not absent_path.exists()
+
+    zero_path = tmp_path / "zero.db"
+    zero_path.write_bytes(b"")
+    zero = Database.for_path(zero_path).inspect_state()
+    assert zero.state == DatabaseState.EMPTY
+    assert zero.safe_reason_code == "database_zero_byte"
+
+    empty_path = tmp_path / "empty.db"
+    with _connect(empty_path) as connection:
+        connection.execute("PRAGMA user_version = 0")
+    if empty_path.stat().st_size == 0:
+        memory_connection = sqlite3.connect(":memory:")
+        try:
+            empty_path.write_bytes(memory_connection.serialize())
+        finally:
+            memory_connection.close()
+    empty = Database.for_path(empty_path).inspect_state()
+    assert empty.state == DatabaseState.EMPTY
+    assert empty.safe_reason_code == "database_no_user_objects"
+
+    current_path = tmp_path / "current.db"
+    current_database = Database.for_path(current_path)
+    assert current_database.initialize().state == DatabaseState.CURRENT
+    current = current_database.inspect_state()
+    assert current.state == DatabaseState.CURRENT
+    assert current.schema_version == SCHEMA_VERSION
+    assert current.schema_fingerprint == CURRENT_SCHEMA_CONTRACT.fingerprint
+
+
+def test_database_state_classifier_rejects_legacy_partial_corrupt_and_marker_mismatch(
+    tmp_path,
+):
+    legacy_path = tmp_path / "legacy.db"
+    with _connect(legacy_path) as connection:
+        connection.executescript(
+            (Path(__file__).parent / "fixtures" / "legacy_database.sql").read_text(
+                encoding="utf-8"
+            )
+        )
+    legacy = Database.for_path(legacy_path).inspect_state()
+    assert legacy.state == DatabaseState.INCOMPATIBLE
+    assert legacy.safe_reason_code == "schema_metadata_missing"
+
+    partial_path = tmp_path / "partial.db"
+    with _connect(partial_path) as connection:
+        connection.execute("CREATE TABLE schema_metadata (singleton_id INTEGER PRIMARY KEY)")
+    partial = Database.for_path(partial_path).inspect_state()
+    assert partial.state == DatabaseState.INCOMPATIBLE
+    assert partial.safe_reason_code == "schema_metadata_invalid"
+
+    corrupt_path = tmp_path / "corrupt.db"
+    corrupt_path.write_bytes(b"not a sqlite database")
+    corrupt = Database.for_path(corrupt_path).inspect_state()
+    assert corrupt.state == DatabaseState.CORRUPT
+
+    mismatch_path = tmp_path / "marker-mismatch.db"
+    mismatch_database = Database.for_path(mismatch_path)
+    mismatch_database.initialize()
+    with _connect(mismatch_path) as connection:
+        connection.execute(
+            "UPDATE schema_metadata SET schema_version = ? WHERE singleton_id = 1",
+            ("phase65-old",),
+        )
+    version_mismatch = mismatch_database.inspect_state()
+    assert version_mismatch.state == DatabaseState.INCOMPATIBLE
+    assert version_mismatch.safe_reason_code == "schema_version_mismatch"
+
+    with _connect(mismatch_path) as connection:
+        connection.execute(
+            "UPDATE schema_metadata SET schema_version = ?, schema_fingerprint = ? "
+            "WHERE singleton_id = 1",
+            (SCHEMA_VERSION, "0" * 64),
+        )
+    fingerprint_mismatch = mismatch_database.inspect_state()
+    assert fingerprint_mismatch.state == DatabaseState.INCOMPATIBLE
+    assert fingerprint_mismatch.safe_reason_code == "schema_fingerprint_mismatch"
+
+
+def test_database_state_classifier_detects_actual_pragma_contract_mismatch(tmp_path):
+    database_path = tmp_path / "contract-mismatch.db"
+    database = Database.for_path(database_path)
+    database.initialize()
+    with _connect(database_path) as connection:
+        connection.execute("DROP INDEX idx_connections_owner")
+    inspection = database.inspect_state()
+    assert inspection.state == DatabaseState.INCOMPATIBLE
+    assert inspection.safe_reason_code == "schema_contract_mismatch"
+    assert inspection.mismatches
+
+
+def test_legacy_rejection_has_no_schema_write_trace(tmp_path, monkeypatch):
+    legacy_path = tmp_path / "legacy-trace.db"
+    with _connect(legacy_path) as connection:
+        connection.execute("CREATE TABLE legacy_items (id INTEGER PRIMARY KEY)")
+
+    traced_statements = []
+    original_connect = sqlite3.connect
+
+    def traced_connect(*args, **kwargs):
+        connection = original_connect(*args, **kwargs)
+        connection.set_trace_callback(traced_statements.append)
+        return connection
+
+    monkeypatch.setattr(sqlite3, "connect", traced_connect)
+    inspection = Database.for_path(legacy_path).inspect_state()
+
+    assert inspection.state == DatabaseState.INCOMPATIBLE
+    assert inspection.safe_reason_code == "schema_metadata_missing"
+    write_statements = [
+        statement
+        for statement in traced_statements
+        if re.search(r"\b(CREATE|ALTER|DROP|INSERT|UPDATE|DELETE|REPLACE)\b", statement, re.I)
+    ]
+    assert write_statements == []

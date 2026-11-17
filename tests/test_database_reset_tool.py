@@ -4,6 +4,8 @@ from pathlib import Path
 
 import pytest
 
+from models.schema import CURRENT_SCHEMA_CONTRACT, SCHEMA_VERSION
+
 
 def _project_root(tmp_path):
     root = tmp_path / "project"
@@ -91,8 +93,10 @@ def test_reset_database_rejects_symlink_escape(tmp_path):
     assert "sentinel" in _tables(outside_path)
 
 
-def test_confirmed_reset_can_backup_and_rebuild(tmp_path):
+def test_confirmed_reset_can_backup_and_rebuild(tmp_path, monkeypatch):
     from tools.reset_database import reset_database
+
+    monkeypatch.setenv("ADMIN_PASSWORD", "phase65-reset-admin-password")
 
     project_root = _project_root(tmp_path)
     database_path = project_root / "data" / "db" / "reset.db"
@@ -112,3 +116,55 @@ def test_confirmed_reset_can_backup_and_rebuild(tmp_path):
     assert "sentinel" not in _tables(database_path)
     assert "agent_delegation_tasks" in _tables(database_path)
     assert "sentinel" in _tables(backup_path)
+
+    connection = sqlite3.connect(database_path)
+    try:
+        marker = connection.execute(
+            "SELECT schema_version, schema_fingerprint FROM schema_metadata"
+        ).fetchone()
+    finally:
+        connection.close()
+    assert marker == (SCHEMA_VERSION, CURRENT_SCHEMA_CONTRACT.fingerprint)
+
+
+def test_confirmed_reset_rejects_active_sidecars(tmp_path, monkeypatch):
+    from tools.reset_database import reset_database
+
+    monkeypatch.setenv("ADMIN_PASSWORD", "phase65-reset-admin-password")
+    project_root = _project_root(tmp_path)
+    database_path = project_root / "data" / "db" / "active.db"
+    _create_database(database_path)
+    Path(f"{database_path}-wal").write_bytes(b"active")
+
+    with pytest.raises(ValueError, match="sidecar"):
+        reset_database(
+            database_path,
+            confirm=True,
+            backup=True,
+            project_root=project_root,
+        )
+
+    assert "sentinel" in _tables(database_path)
+
+
+def test_confirmed_reset_requires_explicit_admin_secret_and_restores_backup(
+    tmp_path,
+    monkeypatch,
+):
+    from tools.reset_database import reset_database
+
+    monkeypatch.delenv("ADMIN_PASSWORD", raising=False)
+    project_root = _project_root(tmp_path)
+    database_path = project_root / "data" / "db" / "restore.db"
+    _create_database(database_path)
+
+    with pytest.raises(ValueError, match="ADMIN_PASSWORD"):
+        reset_database(
+            database_path,
+            confirm=True,
+            backup=True,
+            project_root=project_root,
+        )
+
+    assert database_path.exists()
+    assert "sentinel" in _tables(database_path)

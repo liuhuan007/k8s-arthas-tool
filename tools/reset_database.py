@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 import argparse
 import json
+import os
 import shutil
 import sys
 from datetime import datetime, timezone
@@ -43,6 +44,12 @@ def reset_database(
         "database_path": str(resolved),
         "dry_run": not confirm,
         "backup_path": None,
+        "state_before": Database.for_path(resolved).inspect_state().state.value,
+        "state_after": None,
+        "guidance": (
+            "Stop the service, back up the database, remove the old SQLite file and "
+            "sidecars, then rebuild a fresh empty Phase 6.5 database."
+        ),
     }
     if not confirm:
         return result
@@ -62,7 +69,15 @@ def reset_database(
     try:
         if resolved.exists():
             resolved.unlink()
-        Database.for_path(resolved).initialize()
+        admin_password = os.environ.get("ADMIN_PASSWORD", "")
+        if len(admin_password) < 8:
+            raise ValueError(
+                "ADMIN_PASSWORD must be explicitly configured before confirmed reset"
+            )
+        inspection = Database.for_path(resolved).initialize()
+        if inspection.state.value != "CURRENT":
+            raise RuntimeError("database reset did not produce a current schema")
+        result["state_after"] = inspection.state.value
     except Exception:
         if backup_path is not None and backup_path.exists():
             shutil.copy2(backup_path, resolved)
