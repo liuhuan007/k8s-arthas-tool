@@ -124,7 +124,7 @@ docker build -t k8s-arthas-tool:latest .
 ```bash
 docker run -d \
   --name k8s-arthas-tool \
-  -p 5000:5000 \
+  -p 5005:5005 \
   -v /path/to/kubeconfig:/app/config/kubeconfig \
   -v /path/to/clusters.json:/app/config/clusters.json \
   k8s-arthas-tool:latest
@@ -166,7 +166,7 @@ spec:
       - name: arthas-tool
         image: k8s-arthas-tool:latest
         ports:
-        - containerPort: 5000
+        - containerPort: 5005
         volumeMounts:
         - name: config
           mountPath: /app/config
@@ -200,7 +200,7 @@ spec:
     app: k8s-arthas-tool
   ports:
   - port: 80
-    targetPort: 5000
+    targetPort: 5005
   type: LoadBalancer
 ```
 
@@ -228,7 +228,7 @@ kubectl apply -f k8s-service.yaml
 | 变量 | 默认值 | 说明 |
 |------|--------|------|
 | `HOST` | `0.0.0.0` | 监听地址 |
-| `PORT` | `5000` | 监听端口 |
+| `PORT` | `5005` | 监听端口 |
 | `DEBUG` | `False` | 调试模式 |
 | `SECRET_KEY` | 随机生成 | Flask Secret Key |
 | `DATABASE_URL` | `arthas.db` | 数据库路径 |
@@ -254,25 +254,25 @@ kubectl apply -f k8s-service.yaml
 
 ```bash
 # 1. 访问主页
-curl http://localhost:5000/
+curl http://localhost:5005/
 
 # 2. 登录测试（路由为 /api/auth/login；密码即部署时设置的 ADMIN_PASSWORD）
-curl -X POST http://localhost:5000/api/auth/login \
+curl -X POST http://localhost:5005/api/auth/login \
   -H "Content-Type: application/json" \
   -d '{"username": "admin", "password": "<ADMIN_PASSWORD>", "auth_type": "local"}'
 
 # 3. 集群列表
-curl http://localhost:5000/api/clusters
+curl http://localhost:5005/api/clusters
 
 # 4. Pod 列表
-curl http://localhost:5000/api/clusters/prod-cluster/namespaces/default/pods
+curl http://localhost:5005/api/clusters/prod-cluster/namespaces/default/pods
 ```
 
 ### 4.2 连接测试
 
 ```bash
 # 1. 连接 Pod
-curl -X POST http://localhost:5000/api/pod/connect \
+curl -X POST http://localhost:5005/api/pod/connect \
   -H "Content-Type: application/json" \
   -d '{
     "cluster_name": "prod-cluster",
@@ -283,17 +283,17 @@ curl -X POST http://localhost:5000/api/pod/connect \
   }'
 
 # 2. 连接列表
-curl http://localhost:5000/api/pod/connections
+curl http://localhost:5005/api/pod/connections
 
 # 3. 连接健康检查
-curl http://localhost:5000/api/arthas/connections/<connection_id>/ping
+curl http://localhost:5005/api/arthas/connections/<connection_id>/ping
 ```
 
 ### 4.3 诊断测试
 
 ```bash
 # 1. 执行 Arthas 命令
-curl -X POST http://localhost:5000/api/arthas/exec \
+curl -X POST http://localhost:5005/api/arthas/exec \
   -H "Content-Type: application/json" \
   -d '{
     "connection_id": "<connection_id>",
@@ -301,7 +301,7 @@ curl -X POST http://localhost:5000/api/arthas/exec \
   }'
 
 # 2. 执行诊断模板
-curl -X POST http://localhost:5000/api/diagnosis/execute \
+curl -X POST http://localhost:5005/api/diagnosis/execute \
   -H "Content-Type: application/json" \
   -d '{
     "capability_id": 1,
@@ -319,10 +319,10 @@ curl -X POST http://localhost:5000/api/diagnosis/execute \
 tail -f server.log
 
 # 查看审计日志
-curl http://localhost:5000/api/audit-logs
+curl http://localhost:5005/api/audit-logs
 
 # 查看任务日志
-curl http://localhost:5000/api/tasks/<task_id>/logs
+curl http://localhost:5005/api/tasks/<task_id>/logs
 ```
 
 ### 5.2 数据库维护
@@ -346,7 +346,7 @@ DELETE FROM audit_logs WHERE timestamp < datetime('now', '-90 days');
 top -p $(pgrep -f "python server.py")
 
 # 查看网络连接
-netstat -tlnp | grep 5000
+netstat -tlnp | grep 5005
 
 # 查看磁盘使用
 df -h

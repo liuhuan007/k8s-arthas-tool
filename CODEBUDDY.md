@@ -65,7 +65,7 @@ kubectl exec -n <ns> <pod> -- ss -tlnp | grep 8563
 - `/api/profile/*` — Async performance analysis tasks (profiler/JFR/dump)
 - `/api/monitor/*` — Pod metrics collection (CPU/memory/network/processes)
 - `/api/pod/*` — kubectl exec/file-browser/terminal WebSocket
-- `/api/gc/*` — GC log detection & download
+- `/api/gc/*` — GC log detection, download and structured analysis (`/api/gc/analyze`)
 - `/api/audit-logs` — Audit log query (admin only)
 
 **`auth.py`** — Authentication utilities: `hash_password()`, `verify_password()`, `@admin_required` decorator. User model (`UserMixin`) lives in `server.py`.
@@ -78,7 +78,7 @@ kubectl exec -n <ns> <pod> -- ss -tlnp | grep 8563
 - **Layer 4**: `ArthasConnection` — Connection orchestration with **short-circuit reuse**: (1) HTTP reachable → reuse directly; (2) Agent running → just port-forward; (3) Full setup → agent + port-forward + ping
 - **Layer 5**: `ProfilerWorkflow` — Performance analysis tasks: async-profiler (cpu/alloc/lock/wall), JDK JFR, thread dump, heap dump
 
-**`pod_monitor.py`** (~580 lines) — Pod metrics collection via kubectl commands: CPU/memory from cgroup, process list via ps, network from /proc/net, pod status from kubectl get. Uses in-memory `dict` keyed by `{cluster}/{ns}/{pod}` for polling threads; thread-safe via `threading.Lock`.
+**`pod_monitor.py`** (~860 lines) — Pod metrics collection via kubectl commands: CPU/memory from cgroup, process list via ps, network from /proc/net, pod status from kubectl get. Uses in-memory `dict` keyed by `{cluster}/{ns}/{pod}` for polling threads; thread-safe via `threading.Lock`.
 
 ### Multi-User Authentication (Flask-Login + bcrypt)
 

@@ -529,7 +529,7 @@ class AppConfig:
     """应用配置"""
     debug: bool = False
     host: str = "0.0.0.0"
-    port: int = 5000
+    port: int = 5005
     database: DatabaseConfig = None
     agent: AgentConfig = None
 
