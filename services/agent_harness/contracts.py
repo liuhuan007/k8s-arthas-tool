@@ -138,6 +138,7 @@ EVIDENCE_TYPES = frozenset(
         "cpu_profile_facts",
         "gc_log_facts",
         "heap_facts",
+        "thread_dump_facts",
         "jfr",
         "heapdump",
         "thread_dump",
@@ -222,6 +223,14 @@ _EVIDENCE_ATTRIBUTE_FIELDS = {
             "headline_object_count", "headline_total_shallow_bytes",
             "headline_top_class", "headline_top_class_percent",
             "headline_top_retained_class",
+        }
+    ),
+    "thread_dump_facts": frozenset(
+        {
+            "name", "path", "type", "format", "mime_type", "size", "sha256",
+            "available", "status", "external_ref",
+            "headline_thread_count", "headline_blocked_count",
+            "headline_deadlock_count", "headline_top_blocked_lock",
         }
     ),
     "jfr": frozenset(
@@ -1375,7 +1384,7 @@ def _validate_evidence_type_anchors(
     source_ref: str,
     target_snapshot: Mapping[str, Any],
 ) -> None:
-    artifact_types = {"profiler_artifact", "cpu_profile_facts", "gc_log_facts", "heap_facts", "jfr", "heapdump", "thread_dump", "file_artifact"}
+    artifact_types = {"profiler_artifact", "cpu_profile_facts", "gc_log_facts", "heap_facts", "thread_dump_facts", "jfr", "heapdump", "thread_dump", "file_artifact"}
     snapshot_types = {"metric_snapshot", "pod_snapshot", "node_snapshot"}
     if evidence_type == "task_run" and not run_id:
         raise ValueError("task_run evidence requires run_id anchor")

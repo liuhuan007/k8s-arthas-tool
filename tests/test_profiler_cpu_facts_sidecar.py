@@ -191,3 +191,45 @@ def test_headline_attribute_keys_are_registered_and_not_misjudged_as_non_fact():
         assert not CorrelationAnalyzer._is_non_fact_attribute(key), (
             f"{key} 会被误判为非事实属性，从而从 facts 中被丢弃"
         )
+
+
+THREAD_FACTS = {
+    "thread_count": 3,
+    "state_counts": {"BLOCKED": 2, "RUNNABLE": 1},
+    "deadlock_count": 1,
+    "lock_contention": [
+        {"lock": "java.lang.Object@1a2b", "blocked_count": 2,
+         "blocked_threads": ["a", "b"], "holder": "h"},
+    ],
+}
+
+
+def test_thread_facts_sidecar_becomes_a_registered_artifact(service, tmp_path):
+    import json as _json
+
+    task = _task()
+    run_dir = service._task_output_dir(task)
+    source = service.output_root / "threaddump-orders-1-20261117.json"
+    source.write_text(_json.dumps({"threads": [], "facts": THREAD_FACTS}), encoding="utf-8")
+    result = {"threads_json_file": str(source), "thread_facts": THREAD_FACTS}
+
+    artifacts = service._thread_facts_artifact(task, result)
+
+    assert len(artifacts) == 1
+    entry = artifacts[0]
+    assert entry["artifact_type"] == "thread_dump_facts"
+    assert entry["format"] == "json"
+    assert entry["headline_thread_count"] == 3
+    assert entry["headline_blocked_count"] == 2
+    assert entry["headline_deadlock_count"] == 1
+    assert entry["headline_top_blocked_lock"] == "java.lang.Object@1a2b"
+    # 原始 sidecar 被移入 run 目录，避免成为孤儿文件
+    assert not source.exists()
+    assert (run_dir / "threaddump-orders-1-20261117.json").is_file()
+
+
+def test_thread_facts_artifact_is_absent_without_facts(service):
+    task = _task()
+
+    assert service._thread_facts_artifact(task, {"threads_json_file": "", "thread_facts": None}) == []
+    assert service._thread_facts_artifact(task, {}) == []

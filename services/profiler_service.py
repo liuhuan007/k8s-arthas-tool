@@ -244,6 +244,7 @@ class ProfilerService:
             if task.get("run_id"):
                 output_path, artifacts = self._normalize_bound_artifact(task, result)
                 artifacts = artifacts + self._profile_facts_artifact(task, artifacts, event)
+                artifacts = artifacts + self._thread_facts_artifact(task, result)
             self.db.update(
                 "profiler_tasks",
                 {
@@ -369,6 +370,48 @@ class ProfilerService:
             raise ValueError("profiler output path escape rejected") from exc
         run_dir.mkdir(parents=False, exist_ok=True)
         return run_dir.resolve(strict=True)
+
+    def _thread_facts_artifact(
+        self,
+        task: Dict[str, Any],
+        result: Dict[str, Any],
+    ) -> list[Dict[str, Any]]:
+        """Register the thread-dump facts sidecar as a thread_dump_facts artifact.
+
+        The raw threads JSON is written by the collection layer beside the HTML
+        dump; moving it into the run directory and registering it here is what
+        makes the B3 analysis reachable as Evidence instead of an orphan file.
+        """
+        source_text = str(result.get("threads_json_file") or "").strip()
+        facts = result.get("thread_facts")
+        if not source_text or not isinstance(facts, dict):
+            return []
+
+        run_id = RunLogStore.validate_run_id(task.get("run_id"))
+        run_dir = self._task_output_dir(task)
+        source = Path(source_text).resolve(strict=False)
+        if not source.is_file():
+            return []
+        destination = (run_dir / source.name).resolve(strict=False)
+        try:
+            destination.relative_to(run_dir)
+        except ValueError as exc:
+            raise ValueError("thread facts path escape rejected") from exc
+        if source != destination:
+            os.replace(source, destination)
+
+        state_counts = facts.get("state_counts") or {}
+        contention = facts.get("lock_contention") or []
+        top_lock = str((contention[0] or {}).get("lock") or "") if contention else ""
+        return [{
+            "artifact_type": "thread_dump_facts",
+            "path": (self.output_relative_root / run_id / source.name).as_posix(),
+            "format": "json",
+            "headline_thread_count": int(facts.get("thread_count") or 0),
+            "headline_blocked_count": int(state_counts.get("BLOCKED") or 0),
+            "headline_deadlock_count": int(facts.get("deadlock_count") or 0),
+            "headline_top_blocked_lock": top_lock,
+        }]
 
     def _normalize_bound_artifact(
         self,
