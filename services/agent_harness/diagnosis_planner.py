@@ -15,6 +15,18 @@ from .contracts import ContextBundle, DiagnosisPlan, PlanStep, normalize_securit
 
 
 _RISK_PRIORITY = {"low": 0, "medium": 1, "high": 2, "forbidden": 3}
+
+# Role definitions declare capabilities in their own vocabulary (skill /
+# mcp_tool / tool), while the registry offers them under gateway sources whose
+# source_ids are namespaced by registration id and therefore unknowable to a
+# role file. This maps a role source onto the gateway sources that may satisfy
+# it; resolution then matches on reference_id, the bare human-readable name,
+# which is the same key the cpu_high deterministic path already uses.
+_ROLE_SOURCE_TO_REGISTRY = {
+    "skill": ("diagnosis_capability",),
+    "mcp_tool": ("mcp_tool",),
+    "tool": ("platform_tool", "tool_package", "script_template"),
+}
 _FREE_KEYS = frozenset(
     {
         "command",
@@ -53,6 +65,7 @@ class DiagnosisPlanner:
         if self._is_cpu_high(context):
             return self._build_cpu_high_plan(context, hypotheses, options)
         candidates = []
+        unbound_requests: list[dict[str, str]] = []
         for result in role_results or []:
             if not isinstance(result, DiagnosisRoleResult) or result.status != "completed":
                 continue
@@ -67,10 +80,24 @@ class DiagnosisPlanner:
                 self._reject_unsafe(params)
                 source = str(request.get("source") or "").strip().lower()
                 source_id = str(request.get("source_id") or "").strip()
-                if source not in CAPABILITY_SOURCES or not source_id:
+                if not source_id:
+                    unbound_requests.append(
+                        self._unbound(result.role_key, source, source_id, "missing_source_id")
+                    )
                     continue
-                option = options.get((source, source_id, result.role_key))
+                option = self._resolve_option(options, source, source_id, result.role_key)
                 if option is None:
+                    # A role request that cannot bind must be visible. Silently
+                    # dropping it produced empty plans with no explanation, which
+                    # is why diagnosis sessions stalled at the analysis stage.
+                    unbound_requests.append(
+                        self._unbound(
+                            result.role_key,
+                            source,
+                            source_id,
+                            self._binding_failure_reason(options, source, source_id, result.role_key),
+                        )
+                    )
                     continue
                 hypothesis_id = str(request.get("hypothesis_id") or default_hypothesis)
                 if hypothesis_id not in hypotheses:
@@ -169,7 +196,61 @@ class DiagnosisPlanner:
             metadata={
                 "step_count": len(unique),
                 **({"selection_sources": selection_sources} if selection_sources else {}),
+                **(
+                    {"unbound_capability_requests": unbound_requests}
+                    if unbound_requests
+                    else {}
+                ),
             },
+        )
+
+    @staticmethod
+    def _resolve_option(
+        options: Mapping[tuple, CapabilityOption],
+        source: str,
+        source_id: str,
+        role_key: str,
+    ) -> CapabilityOption | None:
+        option = options.get((source, source_id, role_key))
+        if option is not None:
+            return option
+        for registry_source in _ROLE_SOURCE_TO_REGISTRY.get(source, ()):
+            for candidate in options.values():
+                if (
+                    candidate.source == registry_source
+                    and candidate.role_key == role_key
+                    and candidate.reference_id == source_id
+                ):
+                    return candidate
+        return None
+
+    @staticmethod
+    def _unbound(role_key: str, source: str, source_id: str, reason: str) -> dict[str, str]:
+        return {
+            "role_key": role_key,
+            "source": source,
+            "source_id": source_id,
+            "reason": reason,
+        }
+
+    @staticmethod
+    def _binding_failure_reason(
+        options: Mapping[tuple, CapabilityOption],
+        source: str,
+        source_id: str,
+        role_key: str,
+    ) -> str:
+        if source not in CAPABILITY_SOURCES and source not in _ROLE_SOURCE_TO_REGISTRY:
+            return "unknown_source_namespace"
+        same_reference = [
+            candidate
+            for candidate in options.values()
+            if candidate.reference_id == source_id and candidate.role_key == role_key
+        ]
+        if not same_reference:
+            return "capability_not_offered_to_role"
+        return "source_namespace_mismatch:" + ",".join(
+            sorted({candidate.source for candidate in same_reference})
         )
 
     def _build_context_hint_candidates(

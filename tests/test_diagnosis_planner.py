@@ -485,3 +485,130 @@ def test_plan_contract_rejects_all_security_key_aliases(unsafe_key):
 
     with pytest.raises(ValueError, match="unsafe"):
         DiagnosisPlan.from_dict(plan)
+
+
+# ── C1 能力契约绑定回归 ────────────────────────────────────────────────────────
+# 角色以自身词汇（skill / mcp_tool / tool）声明能力，注册表以网关 source 与带注册
+# 前缀的 source_id 提供能力。以下测试锁定二者绑定契约：任何一条退化回「静默丢弃、
+# 空计划且无说明」都必须失败。params 刻意不含 connection_id 等被禁止的声明键。
+
+
+def _request(source, source_id, params=None):
+    return {
+        "source": source,
+        "source_id": source_id,
+        "params": params if params is not None else {"count": 10},
+        "evidence_expectation": "snapshot",
+    }
+
+
+def _bind_option(source, reference_id, role_key, registration_id="registration-1"):
+    return CapabilityOption(
+        source=source,
+        source_id=(
+            f"{registration_id}:{reference_id}" if source == "mcp_tool" else reference_id
+        ),
+        name=reference_id,
+        role_key=role_key,
+        reference_type="mcp_tool" if source == "mcp_tool" else "tool",
+        reference_id=reference_id,
+        risk_level="low",
+        available=True,
+        parameters_schema={
+            "type": "object",
+            "properties": {"count": {"type": "integer"}},
+            "additionalProperties": False,
+        },
+        evidence_expectation=["snapshot"],
+        source_snapshot={"name": reference_id},
+        source_revision_digest="a" * 64,
+    )
+
+
+def test_role_mcp_tool_vocabulary_binds_via_reference_id():
+    plan = DiagnosisPlanner().build_plan(
+        _context(),
+        [_result([_request("mcp_tool", "jvm_dashboard")])],
+        [_bind_option("mcp_tool", "jvm_dashboard", "cpu-role")],
+    )
+
+    assert len(plan.steps) == 1
+    step = plan.steps[0]
+    assert step.execution_source == "mcp_tool"
+    assert step.source_id == "registration-1:jvm_dashboard"
+    assert "unbound_capability_requests" not in plan.metadata
+
+
+def test_role_skill_vocabulary_binds_to_diagnosis_capability():
+    plan = DiagnosisPlanner().build_plan(
+        _context(),
+        [_result([_request("skill", "cpu-hotspot-analysis")])],
+        [_bind_option("diagnosis_capability", "cpu-hotspot-analysis", "cpu-role")],
+    )
+
+    assert len(plan.steps) == 1
+    assert plan.steps[0].execution_source == "diagnosis_capability"
+    assert "unbound_capability_requests" not in plan.metadata
+
+
+def test_role_tool_vocabulary_binds_to_platform_tool():
+    plan = DiagnosisPlanner().build_plan(
+        _context(),
+        [_result([_request("tool", "jvm.gc_snapshot")], role_key="gc-role")],
+        [_bind_option("platform_tool", "jvm.gc_snapshot", "gc-role")],
+    )
+
+    assert len(plan.steps) == 1
+    assert plan.steps[0].execution_source == "platform_tool"
+
+
+def test_gateway_native_exact_reference_still_binds():
+    option = _option("tool_package:pkg-1", source="tool_package", role_key="cpu-role")
+    plan = DiagnosisPlanner().build_plan(
+        _context(),
+        [_result([_request("tool_package", "tool_package:pkg-1", {"top_n": 3})])],
+        [option],
+    )
+
+    assert len(plan.steps) == 1
+
+
+def test_unoffered_capability_is_reported_not_silently_dropped():
+    plan = DiagnosisPlanner().build_plan(
+        _context(), [_result([_request("mcp_tool", "jvm_dashboard")])], []
+    )
+
+    assert plan.steps == ()
+    # DiagnosisPlan freezes metadata: lists become tuples, dicts mappingproxies.
+    unbound = [dict(item) for item in plan.metadata["unbound_capability_requests"]]
+    assert unbound == [
+        {
+            "role_key": "cpu-role",
+            "source": "mcp_tool",
+            "source_id": "jvm_dashboard",
+            "reason": "capability_not_offered_to_role",
+        }
+    ]
+
+
+def test_unknown_source_namespace_is_reported_with_reason():
+    plan = DiagnosisPlanner().build_plan(
+        _context(),
+        [_result([_request("shell", "noop")])],
+        [_bind_option("mcp_tool", "jvm_dashboard", "cpu-role")],
+    )
+
+    assert plan.steps == ()
+    assert plan.metadata["unbound_capability_requests"][0]["reason"] == "unknown_source_namespace"
+
+
+def test_reference_offered_under_another_namespace_names_the_actual_sources():
+    plan = DiagnosisPlanner().build_plan(
+        _context(),
+        [_result([_request("skill", "jvm_dashboard")])],
+        [_bind_option("mcp_tool", "jvm_dashboard", "cpu-role")],
+    )
+
+    assert plan.steps == ()
+    reason = plan.metadata["unbound_capability_requests"][0]["reason"]
+    assert reason == "source_namespace_mismatch:mcp_tool"
