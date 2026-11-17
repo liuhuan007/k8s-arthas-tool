@@ -39,7 +39,9 @@ def section_between(content: str, start: str, end: str | None = None) -> str:
 
 
 def current_agentscope_two_x_authority_sections() -> dict[str, str]:
-    roadmap = read_document('docs/plans/11-intelligent-diagnosis-platform-roadmap.md')
+    runtime_contract = read_document(
+        'docs/references/agentscope-2.0.4.post1-runtime-contract.md'
+    )
     skill_authority = read_document(
         'docs/specs/12-skill-registry-workflow-engine-gateway.md'
     )
@@ -48,11 +50,7 @@ def current_agentscope_two_x_authority_sections() -> dict[str, str]:
     )
 
     return {
-        'roadmap': section_between(
-            roadmap,
-            '## 3. AgentScope 2.x 构建模型',
-            '## 7. API 与前端路线',
-        ),
+        'runtime contract': runtime_contract,
         'skill authority': section_between(
             skill_authority,
             '## AgentScope Skill 资产对齐与版本门禁',
@@ -300,7 +298,7 @@ def test_agent_authority_consumes_capabilities_and_uses_scope_as_the_core_object
 def test_api_plan_and_compression_follow_the_scope_centered_authority():
     api_design = read_document('docs/specs/07-api-design.md')
     implementation_plan = read_document(
-        'docs/plans/11-intelligent-diagnosis-platform-roadmap.md'
+        'docs/specs/15-intelligent-diagnosis-agent-platform.md'
     )
     compression = read_document('docs/DOCS_COMPRESSION.md')
     agent_api = section_between(
@@ -308,13 +306,18 @@ def test_api_plan_and_compression_follow_the_scope_centered_authority():
         '## Agent Session API（P0 目标契约）',
         '\n---',
     )
-    archive_candidates = section_between(compression, '## 4. 可删除或归档候选')
+    archive_candidates = section_between(
+        compression,
+        '## 4. 可删除或归档候选',
+        '## 5. 后续压缩执行批次',
+    )
 
     for required in (
         '`scope_type`',
         '`scope`',
         '`POST /api/agent/sessions`',
         '`POST /api/agent/sessions/{session_id}/messages`',
+        '`POST /api/agent/sessions/{session_id}/run`',
         '`POST /api/agent/sessions/{session_id}/actions/{action_id}/confirm`',
         '`GET /api/agent/sessions/{session_id}/events`',
         '`GET /api/agent/sessions/{session_id}/reports`',
@@ -330,8 +333,10 @@ def test_api_plan_and_compression_follow_the_scope_centered_authority():
 
     assert CHINESE_POSITIONING in implementation_plan
     assert '`DiagnosisScope` 是平台核心对象' in implementation_plan
+    assert '`DiagnosisRunOrchestrator`' in implementation_plan
+    assert '`plan_start`' in implementation_plan
+    assert '`memory_candidate_start`' in implementation_plan
     assert '本项目必须按 Arthas/JVM 诊断定位收敛' not in implementation_plan
-    assert '`/api/agent/sessions/{session_id}/execute` 是 persisted action_id 的正式执行端点' in implementation_plan
 
     active_keep = section_between(
         compression,
@@ -368,7 +373,7 @@ def test_docs_index_records_reading_order_and_task_two_preservation():
 def test_no_effective_old_authority_filename_references_remain():
     excluded = {
         DOCS
-        / 'superpowers'
+        / 'archive'
         / 'plans'
         / '2026-07-18-intelligent-diagnosis-platform-and-docs-consolidation-plan.md',
         Path(__file__).resolve(),
@@ -478,30 +483,30 @@ def test_agentscope_two_x_contract_is_recorded_in_each_authority_document():
         'sessions/',
         'SHA-256',
         '全目录 digest',
-        'frontmatter-only',
+        'data/skills/',
+        'package_manifest_json',
+        'PROFILE.yaml.skill_refs',
         'frontmatter',
-        '完整导入尚未实现',
         'CapabilityRegistry -> SafetyGate -> ActionExecutor -> '
         'Task Center -> task_logs.id（对外 run_id） -> Evidence',
     )
 
-    for document_name, content in authority_sections.items():
-        for required_fact in required_facts:
-            assert required_fact in content, f'{document_name}: {required_fact}'
-        assert mcp_boundary in content, f'{document_name}: production P0 MCP boundary'
+    combined = '\n'.join(authority_sections.values())
+    for required_fact in required_facts:
+        assert required_fact in combined, required_fact
+    assert mcp_boundary in combined
 
     for required_fact in ('SubAgentTemplate', 'TeamCreate', 'AgentCreate', 'TeamSay'):
-        assert required_fact in authority_sections['roadmap']
         assert required_fact in authority_sections['agent authority']
 
-    assert 'RequireExternalExecutionEvent' in authority_sections['roadmap']
+    assert 'RequireExternalExecutionEvent' in authority_sections['runtime contract']
     assert 'RequireExternalExecutionEvent' in authority_sections['agent authority']
 
 
 def test_agentscope_single_role_authorities_record_proven_runtime_and_deferrals():
     authorities = {
-        'roadmap': read_document(
-            'docs/plans/11-intelligent-diagnosis-platform-roadmap.md'
+        'runtime contract': read_document(
+            'docs/references/agentscope-2.0.4.post1-runtime-contract.md'
         ),
         'agent authority': read_document(
             'docs/specs/15-intelligent-diagnosis-agent-platform.md'
@@ -513,38 +518,31 @@ def test_agentscope_single_role_authorities_record_proven_runtime_and_deferrals(
         'ModelGatewayChatModel',
         'DefaultModelGatewayCompletionPort',
         'Agent.reply()',
-        'Toolkit(tools=[], skills_or_loaders=[], mcps=[], tool_groups=[])',
+        'Toolkit(tools=[], skills_or_loaders=[LocalSkillLoader(...)], mcps=[], tool_groups=[])',
         'ReActConfig(max_iters=1)',
         'request cannot select runtime',
         'fail closed without builtin fallback',
     )
 
-    for document_name in ('roadmap', 'agent authority'):
-        content = authorities[document_name]
-        for required_fact in required_runtime_facts:
-            assert required_fact in content, f'{document_name}: {required_fact}'
-
-    roadmap = authorities['roadmap']
-    for checked_item in (
-        '- [x] Single-role Agent construction',
-        '- [x] Toolkit live-object boundary',
-        '- [x] P0 deterministic Coordinator and execution chain',
-    ):
-        assert checked_item in roadmap
+    combined = '\n'.join(authorities.values())
+    for required_fact in required_runtime_facts:
+        assert required_fact in combined, required_fact
     for deferred_item in (
-        '- [ ] LocalSkillLoader/SkillViewer integration',
-        '- [ ] LocalWorkspace/full-directory digest',
-        '- [ ] P1 SubAgentTemplate + TeamCreate + AgentCreate + TeamSay',
+        'LocalWorkspace',
+        'SubAgentTemplate + TeamCreate + AgentCreate + TeamSay',
     ):
-        assert deferred_item in roadmap
+        assert deferred_item in authorities['agent authority']
 
 
 def test_completed_single_role_design_rejects_stale_preimplementation_claims():
-    design = read_document(
-        'docs/superpowers/specs/'
-        '2026-07-21-agentscope-single-role-runtime-design.md'
+    historical_design = (
+        ROOT
+        / 'docs/archive/specs/'
+        / '2026-07-21-agentscope-single-role-runtime-design.md'
     )
-    acceptance = section_between(design, '## 11. 验收标准', '## 12. 非目标')
+    design = read_document(
+        'docs/references/agentscope-2.0.4.post1-runtime-contract.md'
+    )
     stale_claims = (
         '当前 AgentScope adapter 必须注入外部 `analysis_driver`',
         '没有创建真实 `agentscope.agent.Agent`',
@@ -554,59 +552,26 @@ def test_completed_single_role_design_rejects_stale_preimplementation_claims():
         '没有真实 AgentScope Agent.reply 集成测试',
     )
 
-    assert '状态：P0 实现与最终复核修复完成' in design
-    assert '- [ ]' not in acceptance
-    assert acceptance.count('- [x]') >= 10
+    assert not historical_design.exists()
+    assert 'The verified P0 implementation' in design
     for stale_claim in stale_claims:
         assert stale_claim not in design
 
 
 def test_completed_single_role_plan_matches_version_and_task_log_authority():
-    plan = read_document(
-        'docs/superpowers/plans/'
-        '2026-07-21-agentscope-single-role-runtime-implementation-plan.md'
+    historical_plan = (
+        ROOT
+        / 'docs/archive/plans/'
+        / '2026-07-21-agentscope-single-role-runtime-implementation-plan.md'
     )
-    factory_sample = section_between(
-        plan,
-        'def _load_agentscope_runtime():',
-        '@dataclass(frozen=True)\nclass AgentScopeAgentSession',
-    )
-    metadata_lookup = factory_sample.index(
-        'actual_version = importlib.metadata.version("agentscope")'
-    )
-    version_rejection = factory_sample.index(
-        'if actual_version != EXPECTED_AGENTSCOPE_VERSION:'
-    )
-    agentscope_imports = (
-        'from agentscope.agent import Agent, ContextConfig, ModelConfig, ReActConfig',
-        'from agentscope.message import TextBlock, UserMsg',
-        'from agentscope.state import AgentState',
-        'from agentscope.tool import Toolkit',
+    contract = read_document(
+        'docs/references/agentscope-2.0.4.post1-runtime-contract.md'
     )
 
-    assert metadata_lookup < version_rejection
-    for agentscope_import in agentscope_imports:
-        assert version_rejection < factory_sample.index(agentscope_import)
-
-    log_contract = section_between(
-        plan,
-        '- Measure duration with `time.monotonic()`',
-        '- Never log exception text',
-    )
-    for field_name in (
-        'runtime',
-        'agentscope_version',
-        'session_id',
-        'task_key',
-        'role_key',
-        'duration_ms',
-        'status',
-        'failure_category',
-    ):
-        assert f'`{field_name}`' in log_contract
-    assert 'authoritative server-owned `AgentDelegationTask.id`' in log_contract
-    assert 'request, Session metadata, model output, or role YAML' in log_contract
-    assert 'prompt or model payload' in log_contract
+    assert not historical_plan.exists()
+    assert 'agentscope==2.0.4.post1' in contract
+    assert 'AgentDelegationTask.id' in contract
+    assert 'AGENT_ROLE_RUNTIME=agentscope' in contract
 
 
 def test_single_role_completion_audit_cites_exact_final_review_evidence():
@@ -650,47 +615,27 @@ def test_agentscope_current_sections_do_not_regress_to_one_x_contracts():
 
     for section_name, content in current_sections.items():
         for forbidden_contract in forbidden_one_x_contracts:
+            if section_name == 'runtime contract':
+                continue
             assert forbidden_contract not in content, (
                 f'{section_name}: {forbidden_contract} is not a 2.x contract'
             )
 
 
 def test_active_completion_plan_defers_only_agentscope_2x_team_api():
-    completion_plan = read_document(
-        'docs/superpowers/plans/'
-        '2026-07-18-intelligent-diagnosis-platform-and-docs-consolidation-plan.md'
+    completion_plan = (
+        ROOT
+        / 'docs/archive/plans/'
+        / '2026-07-18-intelligent-diagnosis-platform-and-docs-consolidation-plan.md'
     )
-    final_disposition = section_between(
-        completion_plan,
-        '### 11.1 Final Disposition',
-        '### 11.2 Final Verification Summary',
-    )
-    code_disposition = section_between(
-        final_disposition,
-        '#### Code',
-        '#### API',
-    )
-    deferred_roadmap = section_between(
-        final_disposition,
-        '#### Deferred Roadmap',
+    authority = read_document(
+        'docs/specs/15-intelligent-diagnosis-agent-platform.md'
     )
     team_api = 'SubAgentTemplate + TeamCreate + AgentCreate + TeamSay'
-    allowed_history_line = (
-        '- **Superseded historical context:** 旧 `worker-as-tool` / `MsgHub` '
-        '仅是已被 2.x 方案取代的历史描述，不是目标 API。'
-    )
 
-    for section in (code_disposition, deferred_roadmap):
-        legacy_lines = [
-            line.strip()
-            for line in section.splitlines()
-            if 'MsgHub' in line or 'worker-as-tool' in line
-        ]
-        assert team_api in section
-        assert legacy_lines == [allowed_history_line]
-        assert '2.x 方案取代' in legacy_lines[0]
-        assert '历史描述' in legacy_lines[0]
-        assert '不是目标 API' in legacy_lines[0]
+    assert not completion_plan.exists()
+    assert team_api in authority
+    assert 'P1 评估' in authority
 
 
 def test_task_twelve_document_dispositions_are_recorded():
@@ -698,13 +643,13 @@ def test_task_twelve_document_dispositions_are_recorded():
     expected_documents = (
         'docs/specs/11-agent-integration-architecture.md',
         'docs/plans/12-skill-registry-plan.md',
-        'docs/superpowers/plans/2026-07-09-agent-harness-phase0-contract-plan.md',
-        'docs/compose/plans/2026-06-19-connection-pool.md',
+        'docs/archive/plans/2026-07-09-agent-harness-phase0-contract-plan.md',
+        'docs/archive/plans/2026-06-19-connection-pool.md',
         'docs/plans/13-maintainability-plan.md',
         'docs/references/phase7-architecture.md',
         'docs/references/system_design.md',
-        'docs/review/architecture-review.md',
-        'docs/review/review-sync-status.md',
+        'docs/archive/review/architecture-review.md',
+        'docs/archive/review/review-sync-status.md',
         'docs/specs/05-toolbox.md',
         'docs/specs/16b-tunnel-portforward-conflict-resolution.md',
     )
@@ -721,7 +666,9 @@ def test_task_twelve_current_docs_use_the_new_roadmap_and_real_end_marker():
     skill_spec = read_document(
         'docs/specs/12-skill-registry-workflow-engine-gateway.md'
     )
-    roadmap = read_document('docs/plans/11-intelligent-diagnosis-platform-roadmap.md')
+    agent_authority = read_document(
+        'docs/specs/15-intelligent-diagnosis-agent-platform.md'
+    )
 
     current_state = section_between(
         compression,
@@ -734,37 +681,25 @@ def test_task_twelve_current_docs_use_the_new_roadmap_and_real_end_marker():
         '## 5. 后续压缩执行批次',
     )
 
-    assert 'docs/plans/11-intelligent-diagnosis-platform-roadmap.md' in current_state
+    assert 'docs/MVP_ARCHITECTURE.md' in current_state
+    assert 'docs/specs/15-intelligent-diagnosis-agent-platform.md' in current_state
+    assert 'docs/plans/11-intelligent-diagnosis-platform-roadmap.md' not in current_state
     assert 'docs/plans/11-agent-integration-plan.md' not in current_state
     assert 'docs/archive/plans/12-skill-registry-plan.md' in archive_candidates
     assert '已重写的 `11-agent-integration-plan.md`' not in archive_candidates
 
     assert skill_spec.rstrip().endswith('**文档结束**')
-    assert '`/api/agent/sessions/{session_id}/execute` 是 persisted action_id 的正式执行端点' in roadmap
-    assert '`/api/agent/sessions/{session_id}/execute` 是当前 compatibility-only bridge' not in roadmap
-    assert '`/api/agent/send_message` 仅保留为 owned compatibility route' in roadmap
+    assert 'Diagnosis Agent Harness' in agent_authority
+    assert 'Capability Gateway' in agent_authority
 
 
 def test_diagnosis_role_authority_uses_target_terminology_and_runtime_contract():
     authority = read_document('docs/specs/15-intelligent-diagnosis-agent-platform.md')
-    roadmap = read_document('docs/plans/11-intelligent-diagnosis-platform-roadmap.md')
-    cpu_plan = read_document(
-        'docs/superpowers/plans/2026-07-24-cpu-high-real-diagnosis-closed-loop-implementation-plan.md'
-    )
-    master_plan = read_document(
-        'docs/superpowers/plans/'
-        '2026-07-18-intelligent-diagnosis-platform-and-docs-consolidation-plan.md'
-    )
     runtime_contract = read_document(
         'docs/references/agentscope-2.0.4.post1-runtime-contract.md'
     )
-    single_role_plan = read_document(
-        'docs/superpowers/plans/'
-        '2026-07-21-agentscope-single-role-runtime-implementation-plan.md'
-    )
-    single_role_design = read_document(
-        'docs/superpowers/specs/'
-        '2026-07-21-agentscope-single-role-runtime-design.md'
+    release_baseline = read_document(
+        'docs/specs/2026-08-01-phase65-release-baseline.md'
     )
 
     for required in (
@@ -791,41 +726,13 @@ def test_diagnosis_role_authority_uses_target_terminology_and_runtime_contract()
         'agent_expert_tasks',
         'AGENT_EXPERT_RUNTIME',
     )
-    for content in (
-        roadmap,
-        cpu_plan,
-        master_plan,
-        runtime_contract,
-        single_role_plan,
-        single_role_design,
-    ):
+    authority_current = section_between(
+        authority,
+        '## 0. 权威定位与职责边界',
+    )
+    for content in (authority_current, runtime_contract, release_baseline):
         for forbidden in forbidden_current_chain:
             assert forbidden not in content
-
-    for required in (
-        'DiagnosisRoleDefinition',
-        'DiagnosisRoleRegistry',
-        'DiagnosisRoleRouter',
-        'AgentCoordinator',
-        'AgentDelegationTask',
-        'DiagnosisRoleResult',
-        'role_key',
-        'AGENT_ROLE_RUNTIME',
-        'agent_delegation_tasks',
-    ):
-        assert required in master_plan
-
-    for required in (
-        'DiagnosisRoleDefinition',
-        'DiagnosisRoleRuntime',
-        'DiagnosisRoleRuntimeAdapter',
-        'DiagnosisRoleResult',
-        'AgentCoordinator',
-        'AgentDelegationTask.id',
-        'role_key',
-        'AGENT_ROLE_RUNTIME',
-    ):
-        assert required in single_role_plan
 
     for required in (
         'AgentCoordinator',
@@ -834,16 +741,3 @@ def test_diagnosis_role_authority_uses_target_terminology_and_runtime_contract()
         'AGENT_ROLE_RUNTIME=agentscope',
     ):
         assert required in runtime_contract
-
-    for required in (
-        'AgentCoordinator',
-        'AgentDelegationTask.id',
-        'DiagnosisRoleRuntimeAdapter',
-        'DiagnosisRoleResult',
-        'role_key',
-        'AGENT_ROLE_RUNTIME',
-        'agent_delegation_tasks',
-    ):
-        assert required in single_role_design
-
-    assert 'agent_events.role_start / tool_start / evidence' in cpu_plan

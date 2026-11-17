@@ -1,0 +1,60 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: phase65-cpu-hotspot
+  labels:
+    app: phase65-cpu-hotspot
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: phase65-cpu-hotspot
+  template:
+    metadata:
+      labels:
+        app: phase65-cpu-hotspot
+    spec:
+      containers:
+        - name: cpu-hotspot
+          image: ${CPU_E2E_WORKLOAD_IMAGE}
+          imagePullPolicy: IfNotPresent
+          readinessProbe:
+            exec:
+              command:
+                - sh
+                - -c
+                - "ps -eo args | grep '[c]om.example.phase65.HotCpuApplication'"
+            initialDelaySeconds: 5
+            periodSeconds: 5
+            timeoutSeconds: 2
+            failureThreshold: 6
+          resources:
+            requests:
+              cpu: 250m
+              memory: 96Mi
+            limits:
+              cpu: "1"
+              memory: 256Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+                - ALL
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: phase65-cpu-hotspot
+  labels:
+    app: phase65-cpu-hotspot
+spec:
+  selector:
+    app: phase65-cpu-hotspot
+  ports:
+    - name: placeholder
+      port: 8080
+      targetPort: 8080

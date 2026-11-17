@@ -37,6 +37,12 @@ from flask_login import LoginManager, login_required, current_user
 from backend import Config
 from models import db, User
 from services.authorization_service import AuthorizationService
+from services.startup_preflight import (
+    StartupContractError,
+    StartupPreflight,
+    StartupState,
+    StartupStatus,
+)
 from api import register_blueprints
 
 # 导入后端模块
@@ -533,10 +539,32 @@ def tasks_page():
 # 保留的后端 API (待迁移的部分)
 # ═══════════════════════════════════════════════════════════════════════════════
 
+_startup_state = StartupState()
+
+
 @app.route('/api/health', methods=['GET'])
 def health():
-    """健康检查"""
-    return jsonify({"ok": True, "version": "2026.03.23"})
+    """Return readiness only after preflight and all runtime services succeed."""
+    snapshot = _startup_state.snapshot()
+    if snapshot.status == StartupStatus.READY:
+        runtime = snapshot.checks.get('runtime', {}).get('name', 'builtin')
+        database_state = snapshot.checks.get('database', {}).get('state', 'CURRENT')
+        return jsonify({
+            "ok": True,
+            "status": "ready",
+            "version": "phase65",
+            "runtime": runtime,
+            "database": str(database_state).lower(),
+        }), 200
+    status = 'initializing' if snapshot.status in {
+        StartupStatus.NOT_STARTED,
+        StartupStatus.INITIALIZING,
+    } else 'failed'
+    return jsonify({
+        "ok": False,
+        "status": status,
+        "reason_code": snapshot.safe_reason_code or 'startup_not_ready',
+    }), 503
 
 
 @app.route('/api/cache/stats', methods=['GET'])
@@ -2510,30 +2538,40 @@ _runtime_services_initialized = False
 
 
 def initialize_runtime_services():
-    """Initialize database-backed services and background workers explicitly."""
+    """Run preflight first, then start database-backed services exactly once."""
     global _runtime_services_initialized
     if _runtime_services_initialized:
-        return
+        return _startup_state.snapshot()
 
-    db.initialize()
+    _startup_state.begin()
+    try:
+        preflight = StartupPreflight(db())
+        snapshot = preflight.run(initialize_database=True)
 
-    from services.model_gateway import initialize_model_gateway
-    from api.mcp_proxy import init_mcp_tables
-    from api.ai_chat import init_ai_tables
-    from api.task_center import start_task_scheduler
+        from services.model_gateway import initialize_model_gateway
+        from api.mcp_proxy import init_mcp_tables
+        from api.ai_chat import init_ai_tables
+        from api.task_center import start_task_scheduler
 
-    initialize_model_gateway(database=db)
-    init_mcp_tables()
-    init_ai_tables()
-    OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
-    _sync_clusters_to_db()
-    start_task_scheduler()
-    _start_cleanup_scheduler()
-    _start_anomaly_detector()
-    _initialize_connection_runtime()
-    _recover_connections_on_startup()
+        initialize_model_gateway(database=db)
+        init_mcp_tables()
+        init_ai_tables()
+        OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+        _sync_clusters_to_db()
+        start_task_scheduler()
+        _start_cleanup_scheduler()
+        _start_anomaly_detector()
+        _initialize_connection_runtime()
+        _recover_connections_on_startup()
 
-    _runtime_services_initialized = True
+        _runtime_services_initialized = True
+        return _startup_state.ready(snapshot.checks)
+    except StartupContractError as error:
+        _startup_state.fail(error.reason_code, error.checks)
+        raise
+    except Exception:
+        _startup_state.fail('runtime_service_initialization_failed')
+        raise
 
 
 if __name__ == "__main__":
@@ -2573,8 +2611,7 @@ if __name__ == "__main__":
         except Exception as e:
             print(f"[CLEANUP] 清理 port-forward 进程失败: {e}")
     atexit.register(_cleanup_port_forwards)
-    # 校验生产环境安全配置
-    Config.validate_production()
+    # Stable secrets are validated by StartupPreflight before workers start.
     print(f"[START] K8s Arthas Tool v2026.03.23 -> http://{args.host}:{args.port}")
     app.run(
         host=args.host,
