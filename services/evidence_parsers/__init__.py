@@ -27,10 +27,26 @@ from .cpu_profile import (
     parse_collapsed_file,
     parse_collapsed_stacks,
 )
+from .thread_dump import (
+    DeadlockCycle,
+    HotFrame,
+    LockContention,
+    ThreadDumpFacts,
+    ThreadDumpParseError,
+    aggregate_hot_frames,
+    analyze_thread_dump,
+)
 
 __all__ = [
     "CpuProfileFacts",
     "CpuProfileParseError",
+    "DeadlockCycle",
+    "HotFrame",
+    "LockContention",
+    "ThreadDumpFacts",
+    "ThreadDumpParseError",
+    "aggregate_hot_frames",
+    "analyze_thread_dump",
     "parse_collapsed_file",
     "parse_collapsed_stacks",
 ]

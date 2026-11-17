@@ -474,7 +474,28 @@ class ProfilerWorkflow:
         blocked_count = sum(1 for th in threads_data if th.get("state") == "BLOCKED") if threads_data else 0
         waiting_count = sum(1 for th in threads_data if th.get("state") in ("WAITING", "TIMED_WAITING")) if threads_data else 0
         running_count = sum(1 for th in threads_data if th.get("state") == "RUNNABLE") if threads_data else 0
-        deadlock_count = thread_text.lower().count("deadlock")
+
+        # 死锁检测基于等待图（lockedMonitors / lockOwnerId / lockName 身份哈希），
+        # 不再用 "deadlock" 子串计数——那会把 thread -b 附录里提到该词的 dump
+        # 误判为死锁，也会漏掉渲染文本中不含该词的真实环。
+        # 延迟导入：backend/core 不在模块导入期依赖 services 层。
+        thread_facts = None
+        if threads_data:
+            try:
+                from services.evidence_parsers import analyze_thread_dump
+                thread_facts = analyze_thread_dump(threads_data)
+                deadlock_count = thread_facts.deadlock_count
+                if thread_facts.unresolved_wait_edges:
+                    self._log(
+                        f"   ⚠ {thread_facts.unresolved_wait_edges} 条等待边无法解析到持锁者，"
+                        f"死锁检测可能存在漏报",
+                        "warn",
+                    )
+            except Exception as e:
+                self._log(f"   死锁检测跳过（结构化解析失败）: {e}", "warn")
+                deadlock_count = 0
+        else:
+            deadlock_count = 0
 
         # 生成 HTML
         import html
@@ -495,6 +516,25 @@ class ProfilerWorkflow:
         local_file = str(Path(output_dir) / f"threaddump-{t.pod_name}-{ts}.html")
         Path(local_file).write_text(html_content, encoding="utf-8")
         size_kb = Path(local_file).stat().st_size / 1024
+
+        # 结构化线程数据的原始副本，供 services 层解析与跨 dump 聚合使用；
+        # HTML 只面向人，机器可读事实在这里。
+        if threads_data:
+            json_file = str(Path(output_dir) / f"threaddump-{t.pod_name}-{ts}.json")
+            Path(json_file).write_text(
+                json.dumps(
+                    {
+                        "threads": threads_data,
+                        "facts": thread_facts.to_dict() if thread_facts else None,
+                    },
+                    ensure_ascii=False,
+                    sort_keys=True,
+                ),
+                encoding="utf-8",
+            )
+            self.result["threads_json_file"] = json_file
+        if thread_facts is not None:
+            self.result["thread_facts"] = thread_facts.to_dict()
 
         self._log(f"🎉 线程 Dump 完成！{local_file}  ({size_kb:.1f} KB)", "success")
         self._log(f"   含 {thread_count} 个线程  BLOCKED={blocked_count}  WAITING={waiting_count}", "dim")
