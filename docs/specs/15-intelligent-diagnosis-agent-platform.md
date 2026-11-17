@@ -10,6 +10,8 @@
 
 ---
 
+> **MVP 阶段范围（2026-07-25）**：当前建设以 `MVP_ARCHITECTURE.md` 与 `specs/2026-08-01-phase65-release-baseline.md` 为权威。MVP 采用**单编排器**（确定性单 Agent / builtin runtime），不引入多智能体；Diagnosis Role 并行委派、协作组、incident 跨 scope 协作属 P1+ 非目标。本文 §3.5 “P0 按确定性规则顺序路由，P1 再引入并行角色委派” 即此意。live MCP 默认启用、完整知识图谱、记忆自动晋升等均不在 MVP 范围，详见 `MVP_ARCHITECTURE.md` §2.3 / §6。
+
 ## 术语决策：DiagnosisRole 与 Delegation Task
 
 平台不再使用 Expert/专家作为领域本体，统一采用以下目标命名：
@@ -197,13 +199,13 @@ Scope Profile 描述稳定范围的长期上下文；Application Profile 是 ser
 | 代码结构 | 主包名前缀、核心 Controller、Service、DAO、Mapper |
 | 关键组件 | 线程池名称、数据源、Redis、MQ、HTTP 客户端 |
 | 业务入口 | 常见慢接口、核心任务、定时任务、消息消费入口 |
-| 推荐能力 | 当前 scope 常用能力；Java 服务可追加 JVM Diagnosis Skill 集合 |
+| 推荐能力 | 当前 scope 常用能力；service 的 `PROFILE.yaml.skill_refs` 按名称绑定 Skill Registry，Java 服务可追加 JVM Diagnosis Skill 集合 |
 
 ### 2.3 Agent-facing Capability Reference
 
-Agent 只消费由 12 号文档治理并发布的 capability reference，不拥有 Skill 导入、校验、发布、Workflow DSL 或 Gateway 实现。JVM Diagnosis Skill 是差异化能力，但与日志、Kubernetes、系统资源、应用性能和巡检能力使用同一消费契约。
+Agent 通过 `skill_refs` / `skill_cards` / 只读 SkillViewer 消费授权 instruction asset，通过 12 号文档治理并发布的 capability reference 提交执行建议；它不拥有 Skill 导入、校验、发布、Workflow DSL 或 Gateway 实现。JVM Diagnosis Skill 是差异化能力，但与日志、Kubernetes、系统资源、应用性能和巡检能力使用同一执行消费契约。
 
-每个 Skill 至少包含：
+每个 capability reference 至少包含：
 
 | 字段 | 说明 |
 |---|---|
@@ -223,13 +225,13 @@ P0 只暴露与受支持诊断域相关的白名单工具：
 
 | Tool | 说明 |
 |---|---|
-| `arthas.execute_command` | 执行白名单 Arthas 命令 |
-| `jvm.get_dashboard` | 获取 JVM 运行概览 |
-| `jvm.get_top_threads` | 获取 CPU 高线程 |
-| `jvm.trace_method` | trace 指定方法 |
-| `jvm.watch_expression` | watch 指定表达式 |
-| `pod.get_metrics` | 获取 Pod CPU / 内存 / 进程快照 |
-| `k8s.get_resources_events` | 获取 Kubernetes 资源状态和事件 |
+| `execute_arthas` | 执行白名单 Arthas 命令 |
+| `jvm_dashboard` | 获取 JVM 运行概览 |
+| `thread_top` / `thread_stack` | 获取 CPU 高线程和线程栈 |
+| `trace_method` | trace 指定方法 |
+| `watch_method` | watch 指定表达式 |
+| `pod_metrics` | 获取 Pod CPU / 内存 / 进程快照 |
+| `pod_status` | 获取 Kubernetes Pod 状态 |
 | `logs.search` | 查询受控日志范围并返回可追踪结果 |
 | `system.get_snapshot` | 获取节点或容器系统资源快照 |
 | `diagnosis.run_skill` | 执行已发布 JVM Diagnosis Skill |
@@ -244,7 +246,7 @@ Scope Memory 按稳定 `DiagnosisScope` 沉淀诊断知识。P0 保留 `service_
 |---|---|---|---|
 | 临时记忆 | 当前会话、当前诊断上下文 | 自动 | 仅当前会话 |
 | 候选记忆 | Agent 从报告中提取的经验 | 自动生成 | 低权重，可展示待确认 |
-| 稳定记忆 | 多次验证或人工确认的知识 | 人工确认或置信度达标 | 高权重参与推荐 |
+| 稳定记忆 | 多次验证且经人工确认的知识 | 人工审核确认 | 高权重参与推荐 |
 
 ---
 
@@ -328,6 +330,131 @@ Agent 诊断必须先把用户自然语言问题落到稳定的诊断本体上�
 | `DiagnosisReport` | 证据驱动、版本化的结论、置信度、建议、未决项和下一步动作。 | versioned JSON / Markdown |
 | `MemoryCandidate` | 可沉淀的经验候选，不直接进入稳定记忆。 | `CANDIDATES.md` |
 
+#### 3.3.1 本体 Schema：实体、属性与关系
+
+P0 采用**轻量领域本体 + 进程内图索引**，不引入图数据库。权威定义保存在 `data/config/agents/diagnosis/ontology.json`，运行时由 `OntologyClassifier` 只读加载；数据库继续保存运行事实、报告和案例，`data/memory/` 继续保存服务画像与确认记忆。
+
+核心实体及其权威标识如下：
+
+| 实体类型 | 权威标识 | 关键属性 | 说明 |
+|---|---|---|---|
+| `Scope` | `DiagnosisScope.stable_key()` | `scope_type`、cluster、namespace、service/workload/pod/node/incident 标识 | 所有诊断关系的稳定锚点 |
+| `RuntimeTarget` | 本次解析快照摘要 | pod、container、java_pid、connection 状态 | 易变对象，只属于本次执行上下文 |
+| `Symptom` | `symptom_type` | `confidence`、`signals`、`domain` | CPU 高、慢请求、GC、内存、线程、日志、K8s、节点、巡检等 |
+| `Intent` | `intent_type` | `confidence`、`operation`、`requires_execution` | 根因定位、证据采集、状态查询、报告生成、优化建议 |
+| `Constraint` | 会话内稳定摘要 | 时间范围、风险上限、只读要求、禁止重启、确认要求 | 约束 Planner 和 SafetyGate |
+| `Hypothesis` | `hypothesis_id` | `title`、`confidence`、`required_evidence` | 可验证、可证伪的根因假设 |
+| `Capability` | `source:source_id@revision` | source、risk、scope、parameters、evidence expectations | Skill、MCP、平台工具统一后的受控能力视图 |
+| `SkillAsset` | `immutable_id@version` | package digest、instructions、resources、provenance | 标准 Skill 完整资产，不等同于可执行能力 |
+| `McpTool` | `registration_id:tool_name@revision` | transport、scope binding、tool schema、health、allowlist | MCP 工具的受控注册视图 |
+| `Evidence` | `evidence_id` | run_id、source_ref、scope snapshot、target snapshot、integrity | 诊断事实的唯一依据 |
+| `DiagnosisCase` | `diagnosis_cases.id` | scope/applicability、症状、根因、方案、Evidence runs | 已审核的情景记忆 |
+| `SemanticMemory` | 文件路径 + 内容摘要 | scope_key、status、tags、evidence refs、updated_at | `MEMORY.md` 中已确认的长期知识 |
+| `DiagnosisReport` | `report_id@version` | facts、inferences、root causes、recommendations、unresolved | 本次诊断结论载体 |
+
+关系必须使用固定类型，禁止让模型自由发明关系名：
+
+| 关系 | 起点 → 终点 | 用途 |
+|---|---|---|
+| `observed_on` | `Symptom → Scope` | 表达问题发生在哪个稳定对象上 |
+| `resolved_to` | `Scope → RuntimeTarget` | 记录本次动态解析到的 Pod/连接，不改变稳定 scope |
+| `requests` | `ProblemStatement → Intent` | 表达用户想完成的操作目标 |
+| `indicates` | `Symptom → Hypothesis` | 从症状生成待验证假设 |
+| `requires_evidence` | `Hypothesis → EvidenceType` | 约束计划必须收集的证据 |
+| `can_use` | `Hypothesis → Capability` | Planner 的候选能力集合 |
+| `provided_by` | `Capability → SkillAsset/McpTool` | 追踪能力来源与版本 |
+| `applies_to` | `SkillAsset/McpTool/DiagnosisCase/SemanticMemory → Scope/Symptom` | 过滤适用范围 |
+| `supports` / `contradicts` | `Evidence → Hypothesis` | 形成可解释归因 |
+| `derived_from` | `Report/Case/MemoryCandidate → Evidence/Report` | 保证知识可追溯 |
+| `promoted_to` | `MemoryCandidate → SemanticMemory` | 表达审核后晋升，不允许自动覆盖长期记忆 |
+| `similar_to` | `ProblemStatement → DiagnosisCase/SemanticMemory` | 表达检索命中，只作为上下文，不作为本次事实 |
+
+#### 3.3.2 本体配置与运行时边界
+
+`ontology.json` 只保存声明式定义：症状词表、意图词表、领域、默认假设、证据类型和推荐 capability references；不得保存命令、脚本、凭据、MCP client、数据库句柄或可执行回调。配置加载失败时必须 fail closed 到 `unknown` 症状、`root_cause_analysis` 意图和低风险快照建议。
+
+运行时由 `OntologyGraphBuilder` 将本体分类、当前服务画像、短期会话摘要、已确认语义记忆和按当前症状过滤后的情景案例编译为有界图索引，挂载到 `ContextBundle.retrieved_context.ontology_graph`。图索引只保存实体 ID、受控属性、内容摘要和关系，不保存原始问题、记忆正文、命令、凭据或连接句柄，也不作为 Evidence 事实来源。
+
+```json
+{
+  "schema_version": "1.0",
+  "symptoms": [
+    {
+      "type": "cpu_high",
+      "domain": "jvm_performance",
+      "confidence": 85,
+      "signals": ["cpu", "load"],
+      "required_evidence": ["jvm_overview", "top_cpu_threads", "thread_stacks", "gc_summary", "cpu_profile"],
+      "capability_refs": [
+        {"source": "mcp_tool", "reference_id": "jvm_dashboard", "evidence_expectation": "jvm_overview", "risk_level": "low"}
+      ]
+    }
+  ],
+  "intents": [
+    {"type": "root_cause_analysis", "operation": "diagnose", "requires_execution": true, "confidence": 85},
+    {"type": "evidence_collection", "operation": "collect", "requires_execution": true, "confidence": 92},
+    {"type": "status_query", "operation": "query", "requires_execution": false, "confidence": 90},
+    {"type": "report_generation", "operation": "report", "requires_execution": false, "confidence": 90},
+    {"type": "remediation_advice", "operation": "recommend", "requires_execution": false, "confidence": 88}
+  ]
+}
+```
+
+#### 3.3.3 自然语言意图识别流程
+
+```text
+用户消息 + 当前页面 scope + 会话短期记忆
+  ↓ 安全清洗、服务名/时间范围/风险约束抽取
+ProblemStatement
+  ↓ OntologyClassifier：词典/规则优先，模型仅可补充 inference
+Symptom + DiagnosisIntent + Constraint[] + matched_concepts + capability_refs
+  ↓ KnowledgeContextLoader
+服务画像 + confirmed MEMORY + 已审核 scope case + 历史会话摘要
+  ↓ 关系扩展：indicates / requires_evidence / applies_to / similar_to
+Hypothesis[] + ontology capability hints + service skill_refs + missing_context
+  ↓ DiagnosisPlanner
+DiagnosisPlan / need_action / need_confirmation
+```
+
+识别优先级为：显式操作词 > 当前页面动作 > 症状语义 > 默认根因分析。一个请求只能有一个主意图，可附带 `secondary_intents`；例如“分析 CPU 高并生成报告”的主意图是 `root_cause_analysis`，次意图是 `report_generation`。模型不得直接输出可执行命令，只能返回本体允许的枚举、约束和候选关系。
+
+能力选择优先级固定为：诊断角色显式且合法的 `capability_requests` > `ontology.json.capability_refs` > `ontology_graph` 的 `can_use` 关系 > 当前服务 `PROFILE.yaml.skill_refs`。当角色没有提出能力请求时，Planner 才使用本体图与服务画像补全计划；所有引用仍必须由 `CapabilityRegistry` 解析为当前用户、当前 scope 下可用的 `CapabilityOption`，再经过参数 Schema、revision digest、风险确认、SafetyGate 和 Task Center。`capability_refs` 和图关系只是声明式提示，不能直接执行。
+
+诊断角色配置必须区分协议工具和平台能力：`mcp_tool_refs` 只填写 `services/mcp_server.py` 已注册的真实 MCP tool name，例如 `trace_method`、`jvm_dashboard`、`pod_status`；`tool_refs` 只保留平台工具或 Task Center capability reference。两者不得用同一逻辑名称重复表达。
+
+#### 3.3.4 记忆与诊断联动逻辑
+
+| 记忆类型 | 权威来源 | 装载时机 | 推理权重 | 写入规则 |
+|---|---|---|---|---|
+| 短期记忆 | `agent_events` 最近事件摘要 | 每轮会话 | 中 | 自动、有界、可丢弃 |
+| 情景记忆 | 已审核 `diagnosis_cases`，按 `scope_key/applicability` 过滤 | 计划前 | 中 | 报告人工晋升为案例 |
+| 语义记忆 | `data/memory/.../MEMORY.md` 与已确认 `PROFILE.yaml` | 计划前 | 高 | 人工确认后写入 |
+| 候选记忆 | `CANDIDATES.md` | 仅审核 UI | 不参与自动计划 | Agent 只能追加候选 |
+
+联动规则：
+
+1. `ContextAssembler` 先加载短期记忆，再由 `KnowledgeContextLoader` 加载当前 scope 的画像、语义记忆和情景记忆。
+2. 案例或记忆命中只创建 `similar_to/applies_to` 关系，不能直接创建 `supports` Evidence 关系。
+3. Planner 可用命中结果调整假设排序和推荐 Skill/MCP，但正式结论仍要求本次 `run_id` 对应 Evidence。
+4. 报告生成后，`MemoryCandidateExtractor` 只能从有 Evidence 引用的 root cause/recommendation 提取候选；未决项、模型原始输出和大文本日志不能进入长期记忆。
+5. 用户确认、否定或修正写入 `FEEDBACK.md`；否定记录作为反例，降低相同记忆或案例的后续排序。
+
+情景案例装载至少经过 `owner + published + stable scope/applicability` 过滤，并继续按当前 Ontology `symptom.type` 过滤；没有症状标签的通用案例才允许作为弱关联上下文。短期事件只进入本轮 `ContextBundle` 和图索引，语义记忆正文仍由 `data/memory/` 文件权威保存，案例内容不能替代本次 Evidence。
+
+#### 3.3.5 模块落点
+
+| 模块 | 代码落点 | 职责 |
+|---|---|---|
+| 本体配置 | `data/config/agents/diagnosis/ontology.json` | 实体/关系枚举、症状与意图词表、证据要求 |
+| 本体分类 | `services/agent_harness/ontology_classifier.py` | 自然语言到 symptom/intent/constraints/matched concepts/capability refs |
+| 问题理解 | `services/agent_harness/problem_analyzer.py` | scope 解析、调用本体分类器、生成初始假设 |
+| 知识装载 | `services/agent_harness/knowledge_context_loader.py` | 文件画像/确认记忆/已审核案例的安全只读加载 |
+| 本体图索引 | `services/agent_harness/ontology_graph.py` | 编译实体、关系、记忆关联和能力提示；有界、可重建、不持久化运行事实 |
+| 上下文组装 | `services/agent_harness/context_assembler.py` | 合并短期、情景、语义记忆与运行时目标 |
+| 能力关联 | `services/agent_harness/capability_registry.py` | 把 Skill/MCP/平台工具映射为 Capability 实体 |
+| 证据归因 | `services/agent_harness/correlation_analyzer.py` | 生成 supports/contradicts 和未决项 |
+| 知识沉淀 | `services/agent_harness/memory_candidate_extractor.py` | Evidence 驱动候选记忆与审核引用 |
+
 `Evidence` 的最小结构必须区分：
 
 ```json
@@ -382,6 +509,45 @@ MemoryCandidateExtractor：提取候选记忆，等待审核
 - 所有工具选择必须能追溯到 `Symptom`、`Hypothesis` 或 `Playbook`。
 - 用户看到的第一层输出应是“问题理解、诊断假设、执行计划”，而不是马上刷工具日志。
 - 如果 scope、实时 context、能力或权限缺失，Agent 先补齐上下文，不让用户手动在 Arthas / K8s / MCP 分组里猜入口。
+
+#### 3.4.1 统一诊断运行编排器
+
+`DiagnosisRunOrchestrator` 是 P0 自动闭环的统一推进器。它不创建第二套任务执行引擎，而是按当前 session 的持久化事件顺序依次调用计划生成、Action 执行、Task Center 状态等待、报告生成和候选记忆提取。所有真实动作仍固定经过 `SafetyGate → Task Center → Evidence`，编排器不能直接执行 Skill、MCP 工具或任意命令。
+
+```text
+POST /api/agent/sessions/{session_id}/run
+  → DiagnosisPlanningService.ensure_plan()
+  → ActionExecutor.advance_current_plan()
+  → 等待确认或等待 Task Center run
+  → ReportWriter.generate()
+  → MemoryCandidateExtractor.append()
+  → 返回当前 DiagnosisRunState
+```
+
+状态机只描述“下一步该做什么”，运行事实仍以 `agent_events.sequence_no` 为权威，不新增运行状态表：
+
+| 状态 | 含义 | 调用方下一步 |
+|---|---|---|
+| `planning` | 其他 worker 正在生成当前计划 | 等待后以 `resume` 重放 |
+| `executing` | 仍有可推进的计划步骤 | 继续调用 `/run` |
+| `waiting_run` | Task Center 已接收任务且仍在运行 | 任务状态变化后以 `task_run_updated` 推进 |
+| `need_confirmation` | 当前 Action 需要用户确认 | 调用 action confirm API，随后以 `confirmation_granted` 推进 |
+| `need_action` | 能力、权限、Evidence 或候选记忆存在可恢复缺口 | 按 `required_action` 修复；失败 Action 使用 `retry_failed` 创建新 attempt |
+| `reporting` | 报告已生成，候选记忆仍由其他 worker 处理 | 等待后重放 |
+| `completed` | Evidence、报告和必要候选记忆均已完成 | 展示结果 |
+| `completed_with_gaps` | 已形成报告，但存在明确未决项 | 展示报告并提示补充诊断 |
+| `invalidated` | session、scope 或当前计划已失效 | 创建新会话或重新规划 |
+| `failed` | 编排器发生受控失败 | 根据 `reason_code` 决定重试或人工回退 |
+
+幂等与并发约束：
+
+- 计划首次生成必须先持久化唯一 `plan_start` claim；失败追加 `plan_failed`，成功追加不可变 `plan` 事件。并发 worker 不得重复调用诊断角色和 Planner。
+- Action 自动推进使用持久化 action claim；低风险步骤可连续执行，但遇到 `need_confirmation`、运行中的 `tool_start` 或可恢复缺口必须停止。
+- 无 `run_id` 的 `tool_start` claim 超时后必须转换为 `action_claim_reconciliation_required`；只有 `/run` 的 `retry_failed` 请求携带 `reconciliation.action_id` 与 `outcome=not_started` 并持久化 `action_reconciliation_confirmed` 后，才允许创建新 attempt，禁止自动重复外部执行。
+- 报告以版本化记录保证幂等；服务 scope 的候选记忆提取先持久化唯一 `memory_candidate_start` claim，失败追加 `memory_candidate_failed`。
+- 报告生成先持久化唯一 `report_generation_start` claim；并发 worker 返回 `reporting`，stale lease 先追加配对的 `report_generation_failed`、把旧 `generating` 版本标记为失败，再创建恢复版本。
+- 相同 trigger 的重放必须返回当前状态，不得重复创建 Task Center run、Evidence、报告或候选记忆；没有新增事件时 `progressed=false`。
+- `/run` 只接受 `start`、`resume`、`retry_failed`、`confirmation_granted`、`task_run_updated` 五种 trigger，不接受客户端覆盖 action 参数或伪造确认结果。
 
 ### 3.5 Diagnosis Role Framework 与 Model Gateway
 
@@ -556,7 +722,7 @@ Agent 每次诊断前按固定顺序加载：
 |---|---|
 | `task_logs` | 仍是诊断运行事实来源；文件中的 `evidence_runs` 引用它。 |
 | `step_logs` | 仍记录每一步命令、输出摘要和状态。 |
-| `diagnosis_cases` | 继续作为通用案例库，不直接绑定服务。 |
+| `diagnosis_cases` | 同时支持 `scope_only` 与 `generalized`：服务衍生案例保存 `scope_type/scope_key/scope_json`，只有审核后的通用模式才标记为 `generalized`。 |
 | `case_matches` | 记录某次运行命中了哪个通用案例。 |
 | `connections` | 只表示当前 Pod/Arthas 连接，不承载长期记忆。 |
 | `skill_registry` / `diagnosis_capabilities` | 继续管理 Skill 定义和发布态能力。 |
@@ -676,6 +842,8 @@ Harness 不定义 Gateway 实现，不直接选择 handler，也不逐步解释 
 | `incident` | 对 related scopes 分别解析目标，Evidence 统一回挂 incident timeline |
 
 现有 `connection_id` 仅可作为请求期的一次性 Pod-scope 转换提示，不进入 MCP Token、会话、报告或记忆的持久身份。Task 3 已创建 `scope_type/scope_json/allowed_tools_json/expires_at` 最终字段；service/workload 解析必须记录实际 Pod、container、connection 和版本快照，不能扩大用户权限或跨 scope 漂移。
+
+MCP Token 对 `service/workload` 保存稳定 scope，而不是保存某个 Pod。每次列举工具和调用工具都重新解析当前 Ready Pod，并按 owner、container、allowlist 和 scope binding 选择现有连接；Pod 重启、滚动发布或副本切换后无需重新创建 Token。若当前目标未建立可用连接，则返回结构化 `need_action`，不能把 Token 静默改绑到其他服务或容器。
 
 ### 6.4 失败、重连与人工回退
 
@@ -1085,8 +1253,8 @@ DataBuff 的“智能问数 / 巡检 / 运维 / 日志”分类可转化为本�
 | 实现点 | AgentScope 做法 | 本系统启发 |
 |---|---|---|
 | Agent 构建 | `agentscope.agent.Agent + ChatModelBase + Toolkit + AgentState + ContextConfig + ReActConfig` 是当前构建模型；`Agent.__init__` 不接收独立 `formatter`。 | `AgentCoordinator` 保持确定性协调，单个诊断角色才可由受控 2.x Agent adapter 执行。 |
-| Toolkit 装配 | `Toolkit(tools=..., skills_or_loaders=..., mcps=..., tool_groups=...)` 统一装配声明式能力。 | `CapabilityRegistry` 不维护第二套孤立工具清单；生产 P0 只传递 capability descriptors/proposals。 |
-| Skill 机制 | `agentscope.skill.LocalSkillLoader` 解析 `SKILL.md` frontmatter，并保存 `Skill.markdown`。`agentscope.tool._builtin.SkillViewer` 是只读、非 MCP 内部工具，只返回目标正文，不执行 `scripts/` 或读取全部资源。 | 当前 Marketplace/Registry 仍只保存 frontmatter，会丢失正文与目录资源；不得宣称完整导入已实现。 |
+| Toolkit 装配 | `Toolkit(tools=..., skills_or_loaders=..., mcps=..., tool_groups=...)` 统一装配声明式能力。 | `CapabilityRegistry` 不维护第二套孤立工具清单；生产 P0 传递 capability descriptors/proposals，并仅通过 `skills_or_loaders` 注入角色、服务画像、用户权限三者交集中的只读 Skill。 |
+| Skill 机制 | `agentscope.skill.LocalSkillLoader` 解析 `SKILL.md` frontmatter，并保存 `Skill.markdown`。`agentscope.tool._builtin.SkillViewer` 是只读、非 MCP 内部工具，只返回目标正文，不执行 `scripts/` 或读取全部资源。 | 平台完整保存标准 Skill 目录，以全目录 digest 维护来源；只对角色、服务画像和用户权限交集中的已发布 Skill 启用只读 Viewer。 |
 | 工作区 | `agentscope.workspace.LocalWorkspace` 复制完整 Skill 目录并持久化 `.mcp`、`skills/`、`sessions/`；其 SHA-256 去重只覆盖 `SKILL.md`。 | provenance/version 的**全目录 digest**必须覆盖整个 Skill 包，不能复用该去重 hash。 |
 | MCP 接入 | MCP client 可作为 toolkit 一部分，同时 workspace 维护 MCP 列表和健康状态。 | MCP 应绑定 `service_name + cluster_name + namespace`，运行时解析当前 Ready Pod 和 Arthas 连接，避免 Pod 重启后 token 失效。 |
 | 权限引擎 | `PermissionEngine` 按 `DEFAULT/EXPLORE/ACCEPT_EDITS/BYPASS/DONT_ASK` 等模式处理 allow/deny/ask。 | 本系统映射为 `SafetyGate`：只读快照默认允许，中风险 Arthas 需确认，高风险 dump/变更必须显式确认或禁止。 |
@@ -1098,7 +1266,7 @@ DataBuff 的“智能问数 / 巡检 / 运维 / 日志”分类可转化为本�
 - 平台不重写 AgentScope 已成熟的诊断角色分析、团队编排和运行时钩子能力，但也不让框架替代产品安全内核。
 - AgentScope 框架及其适配器属于版本锁定、管理员安装、代码评审通过的可信计算基；用户导入的 Skill、MCP、Prompt、工具包或脚本不能注册 Python runtime driver。平台不尝试在同一 Python 进程内自造恶意代码沙箱。
 - `AgentCoordinator` 只依赖 `DiagnosisRoleRuntimeAdapter`。现有文本分析运行时包装为 `BuiltinDiagnosisRoleRuntimeAdapter` 并保持默认；AgentScope 通过 `AgentScopeRuntimeAdapter` 作为可选实现接入。
-- AgentScope 只能接收已清洗的 `ContextBundle`、诊断角色定义和不可执行的 Capability schema；不得获得 MCP、Skill、Arthas、kubectl、shell、Task Center 或数据库执行回调。
+- AgentScope 只能接收已清洗的 `ContextBundle`、诊断角色定义、不可执行的 Capability schema，以及授权目录中的只读 instruction Skill；不得获得 live MCP、Skill handler/脚本执行器、任意文件读取、Arthas、kubectl、shell、Task Center 或数据库执行回调。
 - P0 不向 AgentScope 暴露任意文件读取；Skill 正文只通过清洗后的 instruction card 或限制到已发布 Skill 目录与允许文件的受控读取提供。
 - AgentScope 的模型调用必须复用 Model Gateway，不单独保存模型密钥、Provider 配置或会话历史。P0 的可信同进程 driver 不由用户配置，并且不被传入 live gateway、facade、callable 或执行对象，只交换纯数据；后续若允许第三方 runtime 或需要更强隔离，再使用隔离 worker 与固定身份、严格请求 Schema、调用配额约束的 RPC broker。
 - AgentScope `AgentEvent`、`RequireUserConfirmEvent`、`RequireExternalExecutionEvent` 只能映射为安全的分析、确认和外部执行事件；原始 reasoning、prompt、tool result 和内部 token 不进入公共事件或 Evidence，也不能替代 SafetyGate、Task Center 或 Evidence。
@@ -1309,6 +1477,7 @@ Skill Registry、Workflow、Capability Gateway、MCP/平台工具注册、权限
 |---|---|
 | `POST /api/agent/sessions` | 按 `DiagnosisScope` 开始产品 Agent 会话 |
 | `POST /api/agent/sessions/{session_id}/messages` | 继续问题理解、计划或复盘 |
+| `POST /api/agent/sessions/{session_id}/run` | 幂等推进计划、受控执行、报告和候选记忆闭环 |
 | `POST /api/agent/sessions/{session_id}/actions/{action_id}/confirm` | 确认需要授权的 DiagnosisAction |
 | `GET /api/agent/sessions/{session_id}/events` | 获取问题理解、计划、执行、Evidence 和报告事件 |
 | `GET /api/agent/sessions/{session_id}/reports` | 获取版本化诊断报告列表 |
@@ -1336,6 +1505,8 @@ Skill Registry、Workflow、Capability Gateway、MCP/平台工具注册、权限
 - `connection_id` 只作为本次已有连接的加速提示，不作为长期记忆主键。
 - `intent=auto` 表示由 Harness 内部选择诊断角色、Skill、MCP 或受控平台工具。
 - 响应必须返回能力就绪状态，而不是要求前端先选择能力组。
+
+`POST /api/agent/sessions/{session_id}/run` 是自动闭环的唯一推进入口。请求只允许携带 `trigger` 和可选 `selected_role_key`；响应返回 `DiagnosisRunState`，前端根据 `state`、`required_action`、`current_action_id`、`run_id`、`report_id` 和 `memory_candidate_ids` 决定等待、确认、补充操作或展示最终报告。该接口可以安全重放，但不能替代独立的 action confirmation API。
 
 ### 10.4 Agent 配置 API
 
@@ -1460,7 +1631,7 @@ Skill Registry、Workflow、Capability Gateway、MCP/平台工具注册、权限
 | 任意命令风险 | 线上服务受影响 | Capability Gateway、SafetyGate、风险确认、超时限制 |
 | 服务名识别错误 | 记忆写错服务 | 用户可手动绑定，写入时显示 service_name 确认 |
 | Skill 过度复杂 | 维护困难 | P0 只做高频 JVM 场景，复杂编排放 P1/P2 |
-| MCP Server 不稳定 | Agent 调用失败 | 健康检查、超时、降级到 Arthas HTTP API |
+| MCP Server 不稳定 | Agent 调用失败 | 健康检查、超时、熔断；只有 Evidence 契约等价且已注册的能力才能替代，否则返回 `need_action(mcp_unavailable)` |
 | 服务级 MCP 自动重连连错 Pod | 证据污染或误操作其他服务 | 只能在同一 `service_name + cluster_name + namespace` 内解析，报告记录实际 Pod，必要时要求用户确认 |
 | 自进化失控 | 错误记忆或错误配置被长期使用 | 候选/稳定分层、人工确认、版本化、可回滚 |
 | 记忆文件与数据库索引不一致 | Agent 行为不可预测 | P0 以 `data/memory` 文件为记忆权威；数据库索引可重建，不保存完整记忆正文 |
@@ -1503,12 +1674,12 @@ P0 完成后应满足：
 |---|---|
 | `docs/specs/01-system-overview.md` | 平台定位、目标用户、总体架构、模块边界、阶段范围和通信策略入口 |
 | `docs/specs/03-diagnosis-center.md` | 高级人工诊断工作台、Agent 失败回退、场景执行、结果、产物、报告展示与历史 |
-| `docs/archive/specs/11-agent-integration-architecture.md` | 历史 Agent SDK 集成参考；产品级 Agent 契约以本文为准 |
+| （已清空）`docs/archive/specs/11-agent-integration-architecture.md` | 历史 Agent SDK 集成参考（已于 2026-08-02 清空归档，备份见仓库根 `_docs_archive_backup_20260802.tar.gz`）；产品级 Agent 契约以本文为准 |
 | `docs/specs/12-skill-registry-workflow-engine-gateway.md` | Skill/Workflow/Capability Gateway 能力治理与 Task Center 执行交接 |
 | `docs/specs/06-data-model.md` | 后续只需补充 `data/memory` 文件索引和可选 `memory_file_index`，不在 P0 新增复杂记忆表 |
 | `docs/specs/07-api-design.md` | 已补充 scope-centered Agent Session API、action confirmation 和 run_id 契约 |
 | `docs/specs/08-frontend-design.md` | 已补充服务诊断 Agent 工作台、诊断时间线和证据卡片交互 |
-| `docs/plans/11-intelligent-diagnosis-platform-roadmap.md` | 本文对应的 Diagnosis Agent Harness 与 AgentScope 可选运行时路线图 |
+| `docs/specs/2026-08-01-phase65-release-baseline.md` | 当前交付门禁、实现状态与 Phase 6.5 发布基线 |
 
 ---
 
@@ -1550,12 +1721,26 @@ capability proposal
 
 标准/外部 Skill 使用“双表示”：清洗后的完整 instruction asset + 发布后的 execution capability。`agentscope.skill.LocalSkillLoader` 解析 `SKILL.md` frontmatter，并保存 Markdown 正文为 `Skill.markdown`。`agentscope.tool._builtin.SkillViewer` 是只读、非 MCP 内部工具，只返回目标 `Skill.markdown`，不自动执行 `scripts/` 或读取全部资源。
 
-`agentscope.workspace.LocalWorkspace` 复制完整 Skill 目录，并持久化 `.mcp`、`skills/`、`sessions/`；其 SHA-256 重复检测只覆盖 `SKILL.md` 内容。平台 provenance/version 的**全目录 digest**必须覆盖整个 Skill 包，不能直接复用该 hash。当前 Marketplace/Registry 解析器仍是 frontmatter-only：只保存 frontmatter，会丢失正文与目录资源；完整导入尚未实现，不得写成已完成。
+`agentscope.workspace.LocalWorkspace` 复制完整 Skill 目录，并持久化 `.mcp`、`skills/`、`sessions/`；其 SHA-256 重复检测只覆盖 `SKILL.md` 内容。平台不把 LocalWorkspace 作为资产权威，而是在 `data/skills/<normalized-name>/<version>/` 保存完整包，并用覆盖相对路径与文件字节的**全目录 digest**维护 provenance/version。
+
+`PROFILE.yaml.skill_refs` 是服务画像到 Skill Registry 的稳定名称绑定。`KnowledgeContextLoader` 只返回已发布、当前用户可访问的 Skill card；AgentScope 运行时不信任调用方携带的 `retrieved_context.skill_cards`，而是按权威 service scope 重新读取画像，再与 `DiagnosisRole.skill_refs` 取交集。完整 Markdown 由 SkillViewer 按需读取，不自动进入服务上下文。
 
 ### 16.5 Task 5 single-role runtime completion
 
-The proven P0 chain is `AGENT_ROLE_RUNTIME=agentscope` -> `AgentCoordinator` -> `AgentScopeAgentFactory` -> real `Agent.reply()` -> `ModelGatewayChatModel` -> `DefaultModelGatewayCompletionPort` -> Model Gateway -> strict DiagnosisRoleRuntime normalization. Each task creates `Toolkit(tools=[], skills_or_loaders=[], mcps=[], tool_groups=[])` and `ReActConfig(max_iters=1)`; no live Skill, MCP, executor, database, Evidence writer, or provider secret enters AgentScope.
+The proven P0 chain is `AGENT_ROLE_RUNTIME=agentscope` -> `AgentCoordinator` -> `AgentScopeAgentFactory` -> real `Agent.reply()` -> `ModelGatewayChatModel` -> `DefaultModelGatewayCompletionPort` -> Model Gateway -> strict DiagnosisRoleRuntime normalization. Each task creates `Toolkit(tools=[], skills_or_loaders=[LocalSkillLoader(...)], mcps=[], tool_groups=[])` only when the role/service/user authorization intersection resolves verified published Skill directories; otherwise `skills_or_loaders=[]`. Before constructing the loader, the factory rechecks managed-root containment and the full-directory digest, then exposes only a temporary `SKILL.md` snapshot. Every task keeps `ReActConfig(max_iters=1)`; no live MCP, Skill handler, package script/resource directory, executor, database, Evidence writer, or provider secret enters AgentScope.
 
 Runtime selection is trusted server configuration: request cannot select runtime, factory, driver, timeout, or model configuration. Explicit AgentScope failures fail closed without builtin fallback; builtin remains the optional-import-safe default.
 
-Deferred work remains full Skill package import, read-only SkillViewer integration, LocalWorkspace/full-directory digest integration, live MCP integration, P1 `SubAgentTemplate + TeamCreate + AgentCreate + TeamSay`, and the P2 isolated worker. This P0 runtime does not claim multi-agent or live Skill/Workspace integration.
+当前阶段补齐完整 Skill package import、只读 SkillViewer、服务画像绑定和全目录 digest；仍不启用 LocalWorkspace 写权限。Deferred work remains live MCP integration, P1 `SubAgentTemplate + TeamCreate + AgentCreate + TeamSay`, and the P2 isolated worker. This P0 runtime does not claim multi-agent or writable Workspace integration.
+
+### 16.6 Phase 3 执行与 Evidence 对齐
+
+当前落地统一采用以下契约：
+
+- 诊断协作对象统一称为 `DiagnosisRole`；委派表为 `agent_delegation_tasks`，报告字段为 `participating_roles`。
+- Skill 发布不是仅修改状态，必须持久化 `skill_registry.capability_id` 和 Evidence expectations；只有映射到当前可执行 `diagnosis_capabilities` revision 的 Skill 才能进入计划。
+- `diagnosis_capability` 不再生成“execution gateway is not bound”占位脚本，而是复用诊断中心真实执行服务；执行时按 service scope 重新解析 Pod 和当前连接。
+- MCP capability 继续使用独立 MCP adapter；其完成记录转换为 `mcp_result`，Arthas/诊断能力转换为 `arthas_output`。
+- Evidence adapter 只接受注册类型。声明与来源适配器不匹配时 fail closed，不得降级伪装成普通 `task_run`。
+
+Phase 3 已完成发布映射、真实执行和类型化 Evidence；当前阶段继续交付标准 Skill 完整目录导入、只读 SkillViewer、服务画像 `skill_refs` 绑定和受控 AgentScope `LocalSkillLoader` 注入。Skill 指令只能指导分析与 capability proposal，真实执行仍必须通过 `CapabilityRegistry -> SafetyGate -> ActionExecutor -> Task Center -> Evidence`。

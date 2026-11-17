@@ -2,6 +2,8 @@
 
 本文说明当前设计文档的权威关系、阅读顺序与冲突处理。历史设计、评审和 demo 可用于追溯，但不能覆盖当前权威文档。
 
+> **当前阶段总入口**：`docs/MVP_ARCHITECTURE.md` 是 Phase 6.5 MVP 阶段的总入口与决策权威（核心闭环、单/多智能体决策、技能管理、外部 MCP、最小范围、删除合并清单、暂不实施能力）。本文其余内容描述长期平台目标视角，当前实现以 MVP 文档与 `specs/2026-08-01-phase65-release-baseline.md` 为权威。
+
 ---
 
 ## 1. 当前平台定位
@@ -35,7 +37,8 @@
 | `docs/specs/09-security-audit.md` | 权限、安全、审计和高风险操作约束 |
 | `docs/specs/13-maintainability-design.md` | 编码、日志、配置和可维护性约束 |
 | `docs/specs/14-performance-design.md` | 性能目标、压测和优化策略 |
-| `docs/plans/11-intelligent-diagnosis-platform-roadmap.md` | Agent Harness、AgentScope 可选运行时与能力治理实施路线，不改变 15 的产品契约 |
+| `docs/references/external-mcp-integration.md` | 外部 MCP 接入设计（Grafana 等监控数据源），MVP 设计预留、不默认启用 live |
+| （历史）`docs/archive/plans/11-intelligent-diagnosis-platform-roadmap.md` | 已于 2026-08-02 清空归档，内容由 `specs/2026-08-01-phase65-release-baseline.md` 与 `specs/15-*.md` 承载；备份见仓库根 `_docs_archive_backup_20260802.tar.gz` |
 
 ---
 
@@ -43,11 +46,12 @@
 
 新需求、架构评审或实现前按以下顺序阅读：
 
+0. `docs/MVP_ARCHITECTURE.md`：当前阶段（Phase 6.5 MVP）总入口与决策权威，先读。
 1. `docs/specs/01-system-overview.md`：确认平台边界与阶段范围。
 2. `docs/specs/15-intelligent-diagnosis-agent-platform.md`：确认产品 Agent、诊断域、Evidence、报告和记忆契约。
 3. `docs/specs/03-diagnosis-center.md`：涉及人工深诊断、结果、产物或历史时阅读。
 4. `docs/specs/12-skill-registry-workflow-engine-gateway.md`：涉及 Skill、Workflow、MCP、能力注册或执行交接时阅读。
-5. 再按变更类型阅读 06/07/08/09/13/14 与相应实施计划。
+5. 再按变更类型阅读 06/07/08/09/13/14 与 `references/external-mcp-integration.md`。
 
 发生冲突时，先按“唯一权威范围”判断归属，不以编号大小或文档更新时间代替职责边界。
 
@@ -55,7 +59,7 @@
 
 ## 5. 归档与压缩规则
 
-1. `docs/archive/` 只用于追溯，不作为当前实现依据。
+1. `docs/archive/` 已于 **2026-08-02 整体清空**（原 61 篇历史设计流/计划/旧规格/评审）。其主题已被 29 篇 active 权威完全覆盖；仅 3 处独有证据（密钥分级/轮换/MCP Token/模型 Key、CI/CD/凭证清单/容量成本）已抢救并入 `09-security-audit.md` §8 与 `deployment-guide.md` §11。完整内容备份见仓库根 `_docs_archive_backup_20260802.tar.gz`（不计入 docs 审查）。
 2. 历史模块文档的独有细节必须先进入对应权威文档，再考虑归档。
 3. 物理删除前必须确认内容已保留、引用已修复并通过文档完整性扫描。
 4. Task 2 只完成权威重命名和职责收敛，不删除或归档任何文档。
@@ -63,13 +67,25 @@
 
 ---
 
-## 6. 2026-07-20 最终审计状态
+## 6. 文档审计状态
 
-- 当前文档集：104 个 Markdown 文件，其中 active 55 个、archive 49 个。
-- 当前权威入口使用 `docs/plans/11-intelligent-diagnosis-platform-roadmap.md` 与 `docs/specs/15-intelligent-diagnosis-agent-platform.md`；旧 `11-agent-integration-plan.md`、`12-skill-registry-plan.md`、`11-agent-integration-architecture.md` 和 Phase 0 plan 不再是 active 文件。
-- 文档完整性扫描：0 个 active/archive exact duplicate group、0 个 broken relative link；保留 1 条 `docs/archive/review/data-model-review.md` 中的历史旧文件名事实记录。
-- 最终实施审计与验证证据见 `.superpowers/sdd/task-13-report.md` 和 `docs/archive/plans/2026-07-18-intelligent-diagnosis-platform-and-docs-consolidation-plan.md`。
-- `agentscope-ai/skills` 是编码助手知识包仓库，不是 AgentScope Python 运行时或本项目 Marketplace。当前权威文档锁定 `agentscope==2.0.4.post1` / Python 3.11+；完整 Skill 导入和真实 MCP 隔离执行仍是后续路线，不能写成已完成。
+### 6.1 2026-08-02 归档清空后状态
+
+- 当前文档集：**29 个 active Markdown 文件，archive 0 个**（原 61 篇归档已于 2026-08-02 清空）。
+- **当前阶段总入口**：`docs/MVP_ARCHITECTURE.md`（Phase 6.5 MVP 决策权威）；实现基线以 `docs/specs/2026-08-01-phase65-release-baseline.md` 为权威。
+- 本次清空（2026-08-02）动作：删除整个 `docs/archive/`（output G0–G5 设计流 10 篇、plans 31 篇、specs 10 篇、references 5 篇、review 5 篇）；唯一独有证据已并入 `09-security-audit.md` §8（密钥分级/轮换/MCP Token/模型 Key）与 `deployment-guide.md` §11（CI/CD/凭证清单/容量成本）；完整备份见仓库根 `_docs_archive_backup_20260802.tar.gz`。
+- 文档完整性：active 29 篇之间 0 个 exact duplicate、0 个 near-duplicate（≥0.30），结构不重叠。
+
+### 6.2 2026-07-25 MVP 重构状态（追溯）
+
+- 当时文档集：90 个 Markdown 文件，其中 active 29 个、archive 61 个。后续于 2026-08-02 清空 archive。
+
+### 6.3 2026-07-20 历史审计状态（追溯）
+
+- 文档集：104 个 Markdown 文件，其中 active 55 个、archive 49 个。
+- 旧权威入口使用 `docs/plans/11-intelligent-diagnosis-platform-roadmap.md`（现已随 archive 清空）与 `docs/specs/15-intelligent-diagnosis-agent-platform.md`；旧 `11-agent-integration-plan.md`、`12-skill-registry-plan.md`、`11-agent-integration-architecture.md` 和 Phase 0 plan 不再是 active 文件。
+- （历史）文档完整性扫描：0 个 exact duplicate group、0 个 broken relative link。上述 `docs/archive/...` 引用文件已于 2026-08-02 清空归档，完整内容见仓库根 `_docs_archive_backup_20260802.tar.gz`。
+- `agentscope-ai/skills` 是编码助手知识包仓库，不是 AgentScope Python 运行时或本项目 Marketplace。当前权威文档锁定 `agentscope==2.0.4.post1` / Python 3.11+；平台已按 `data/skills/` 完整目录、全目录 digest、只读 SkillViewer 和服务画像绑定接入，真实 MCP 隔离执行仍是后续路线。
 - P0 只允许受控单角色 adapter 和纯数据 capability descriptors/proposals；不向 AgentScope 暴露 live MCP client、执行器、凭据、数据库或 Evidence writer。真实动作仍经过 `CapabilityRegistry -> SafetyGate -> ActionExecutor -> Task Center -> task_logs.id（对外 run_id） -> Evidence`。
 
 ---
@@ -82,4 +98,4 @@
 
 `agentscope.skill.LocalSkillLoader` 解析 `SKILL.md` frontmatter 并保存 `Skill.markdown`。`agentscope.tool._builtin.SkillViewer` 是只读、非 MCP 内部工具，只返回目标正文，不自动执行 `scripts/` 或读取全部资源。`agentscope.workspace.LocalWorkspace` 复制完整 Skill 目录并持久化 `.mcp`、`skills/`、`sessions/`；其 SHA-256 去重只覆盖 `SKILL.md`，平台 provenance/version 的**全目录 digest**必须覆盖整个 Skill 包。
 
-`AgentEvent`、`RequireUserConfirmEvent`、`RequireExternalExecutionEvent` 仅映射分析、确认和外部执行事件，不能替代 SafetyGate、Task Center 或 Evidence。P0 保留 `AgentCoordinator` 确定性协调；P1 才评估 `SubAgentTemplate + TeamCreate + AgentCreate + TeamSay`。当前 Marketplace/Registry 仍只保存 frontmatter，正文和目录资源完整导入尚未实现。
+`AgentEvent`、`RequireUserConfirmEvent`、`RequireExternalExecutionEvent` 仅映射分析、确认和外部执行事件，不能替代 SafetyGate、Task Center 或 Evidence。P0 保留 `AgentCoordinator` 确定性协调；P1 才评估 `SubAgentTemplate + TeamCreate + AgentCreate + TeamSay`。当前 Registry 已保存完整目录资产并提供只读 SkillViewer；Skill handler 和脚本仍不能绕过平台执行链。

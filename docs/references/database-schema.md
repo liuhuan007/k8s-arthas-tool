@@ -13,9 +13,20 @@ fresh-database table, index, and seed contract through `install_schema()`.
 | Accounts | `users`, `user_clusters`, `user_namespaces`, `clusters` |
 | Connections | `connections`, `arthas_command_logs`, `profiler_tasks` |
 | Agent diagnosis | `model_configs`, `agent_sessions`, `agent_events`, `agent_delegation_tasks`, `diagnosis_reports` |
-| Controlled execution | `task_logs`, `step_logs`, `task_logs_archive` |
+| Controlled execution | `task_definitions`, `task_schedules`, `task_logs`, `step_logs`, `task_logs_archive` |
 | MCP and knowledge | `mcp_tokens`, `diagnosis_cases`, `case_matches` |
-| Tool assets | `diagnosis_capabilities`, `script_templates`, `tool_packages`, `tool_package_distributions` |
+| Tool assets | `skill_registry`, `diagnosis_capabilities`, `script_templates`, `tool_packages`, `tool_package_distributions` |
+
+`skill_registry` stores only the Skill package index and publication mapping.
+Complete standard packages remain file-authoritative under
+`data/skills/<normalized-name>/<version>/`. The package columns are
+`package_path`, `entrypoint_path`, `package_manifest_json`, and
+`package_digest`; the digest covers every relative path and file byte in the
+package. `entrypoint_path` is always `SKILL.md`, and `package_path` is relative
+to `data/skills/` rather than an absolute host path.
+Publication additionally uses `capability_id`, `evidence_expectations_json`,
+and `published_at`. No `service_skill_bindings` table is created;
+`PROFILE.yaml.skill_refs` remains the service binding authority.
 
 ## Connections
 

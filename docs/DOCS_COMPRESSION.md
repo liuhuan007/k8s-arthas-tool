@@ -4,6 +4,15 @@
 
 ---
 
+## 0. 2026-08-02 归档清空处置（最终）
+
+- **动作**：删除整个 `docs/archive/`（原 61 篇：output G0–G5 设计流 10、plans 31、specs 10、references 5、review 5）。`docs/` 现仅剩 **29 篇 active** Markdown。
+- **内容保障**：归档每篇主题均已有对应 active 权威承载；唯 3 处独有证据已抢救并入 `docs/specs/09-security-audit.md` §8（密钥分级/轮换/MCP Token 迁移轮换回滚/模型 Key 轮换/密钥红线）与 `docs/references/deployment-guide.md` §11（CI/CD 八阶段、凭证与密钥清单 CRED-01~08、容量与成本规划）。
+- **可逆性**：46 篇原已 git 跟踪（经 git history 可恢复）；15 篇未跟踪文件已先打包为仓库根 `_docs_archive_backup_20260802.tar.gz`（约 523 KiB，不计入 docs 审查）。删除前完整性扫描：active 29 篇之间 0 exact duplicate、0 near-duplicate（≥0.30）。
+- 此处置经用户确认（条件：删除前确保相关内容在 docs 其他地方有承载）。
+
+---
+
 ## 1. Task 2 权威收敛决策
 
 - 原 JVM 诊断 Agent 平台规格已重命名为 `docs/specs/15-intelligent-diagnosis-agent-platform.md`；旧文件名只保留在实施计划的重命名历史和契约测试中的旧路径不存在断言中。
@@ -45,8 +54,9 @@
 | `docs/specs/09-security-audit.md` | 权限、安全、审计和风险确认。 |
 | `docs/specs/13-maintainability-design.md` | 可维护性约束。 |
 | `docs/specs/14-performance-design.md` | 性能与非功能约束。 |
-| `docs/plans/00-implementation-master-plan.md` | 总体实施计划入口。 |
-| `docs/plans/11-intelligent-diagnosis-platform-roadmap.md` | Diagnosis Agent Harness、AgentScope 可选运行时与能力治理的当前实施路线图。 |
+| （已清空）`docs/archive/plans/*`、`docs/archive/{output,specs,references,review}/*` | 已于 2026-08-02 整体清空，内容由 active 29 篇承载；备份见仓库根 `_docs_archive_backup_20260802.tar.gz`。 |
+| `docs/MVP_ARCHITECTURE.md` | （新增）Phase 6.5 MVP 阶段总入口与决策权威。 |
+| `docs/references/external-mcp-integration.md` | （新增）外部 MCP 接入设计（Grafana 等），MVP 设计预留、不默认启用 live。 |
 | `docs/references/database-schema.md` | 当前数据库结构参考。 |
 | `docs/references/database-migration-guide.md` | 数据库迁移规范。 |
 | `docs/references/arthas-commands.md` | Arthas 命令速查。 |
@@ -80,7 +90,7 @@ Task 12 已完成以下 8 组物理处置；保留本标题是为了维持文档
 | 类型 | 候选文件 | 处理建议 |
 |---|---|---|
 | 旧模块规格 | `docs/specs/02-connection-center.md`、`docs/specs/04-task-center.md`、`docs/specs/05-toolbox.md` | 保留必要模块细节；不得把 03 当前人工诊断权威并入本候选。 |
-| 旧前端细节 | `docs/specs/08b-frontend-design-detail.md` | 保留 `08-frontend-design.md` 主文档；旧细节可归档，Agent 工作台以 15 号文档第 9 节为准。 |
+| 旧前端细节 | `docs/specs/08b-frontend-design-detail.md` | **已处置（2026-07-25）**：内容合并入 `08-frontend-design.md`（作为附录），原 08b 已删除。 |
 | Agent 历史设计 | `docs/archive/specs/11-agent-integration-architecture.md` | 已归档；仍有效的 Provider 兼容边界已进入 roadmap 与 15，12 当前能力治理权威保持 active。 |
 | 旧专项方案 | `docs/specs/2026-06-19-connection-pool-redesign.md` | 若已实现或被当前连接设计吸收，移入 archive。 |
 | 旧计划 | `docs/plans/01-connection-center-plan.md` 到 `10-implementation-plan.md`、`docs/archive/plans/12-skill-registry-plan.md`、`docs/plans/13-maintainability-plan.md`、`docs/plans/14-performance-plan.md` | 保留 `00-implementation-master-plan.md`、当前 `11-intelligent-diagnosis-platform-roadmap.md` 和仍有效的 13/14 模块计划；退休 Skill plan 的归档目标明确为 `docs/archive/plans/12-skill-registry-plan.md`。 |
@@ -169,7 +179,7 @@ Task 12 已完成以下 8 组物理处置；保留本标题是为了维持文档
 - `agentscope-ai/skills` 是编码助手知识包仓库，不是 AgentScope Python 运行时或本项目 Marketplace；三份权威文档锁定 `agentscope==2.0.4.post1` / Python 3.11+ 同进程边界。
 - P0 计划使用受控的单角色 2.x Agent adapter；真实 AgentScope adapter/factory 尚未实现。实现时不得向 AgentScope 暴露 live MCP client、执行器、凭据、数据库或 Evidence writer；真实动作仍经过 `CapabilityRegistry -> SafetyGate -> ActionExecutor -> Task Center -> task_logs.id（对外 run_id） -> Evidence`。
 - 完整 Skill 导入、真实 MCP 隔离执行与 P1 团队 API 评估仍是 roadmap items。
-- 完整 Skill 目录资产要求保留 `SKILL.md` Markdown 正文、`references/`、`scripts/` 和 resources；本项目当前 frontmatter-only Marketplace/Registry 仍会丢失这些内容，gap 未实现。
+- 完整 Skill 目录资产保留 `SKILL.md` Markdown 正文、`references/`、`scripts/` 和 resources；当前实现以 `data/skills/` 为文件权威，数据库保存 package 索引、manifest、全目录 digest 和发布映射。
 - Capability sources still marked `execution_adapter_missing` remain unavailable until real Task Center adapters exist; documentation must not describe them as executable.
 
 最终命令、测试摘要、Git 状态和 concerns 见 `.superpowers/sdd/task-13-report.md`。
@@ -182,4 +192,33 @@ Task 12 已完成以下 8 组物理处置；保留本标题是为了维持文档
 
 `agentscope.skill.LocalSkillLoader` 解析 `SKILL.md` frontmatter 并保存 `Skill.markdown`。`agentscope.tool._builtin.SkillViewer` 是只读、非 MCP 内部工具，只返回目标正文，不自动执行 `scripts/` 或读取全部资源。`agentscope.workspace.LocalWorkspace` 复制完整 Skill 目录并持久化 `.mcp`、`skills/`、`sessions/`；其 SHA-256 重复检测只覆盖 `SKILL.md`，平台 provenance/version 的**全目录 digest**必须覆盖整个 Skill 包。
 
-`AgentEvent`、`RequireUserConfirmEvent`、`RequireExternalExecutionEvent` 只能映射平台分析、确认和外部执行事件，不能替代 SafetyGate、Task Center 或 Evidence。P0 保留 `AgentCoordinator` 确定性协调；P1 才评估 `SubAgentTemplate + TeamCreate + AgentCreate + TeamSay`。当前 Marketplace/Registry 仍只保存 frontmatter，完整导入尚未实现。
+`AgentEvent`、`RequireUserConfirmEvent`、`RequireExternalExecutionEvent` 只能映射平台分析、确认和外部执行事件，不能替代 SafetyGate、Task Center 或 Evidence。P0 保留 `AgentCoordinator` 确定性协调；P1 才评估 `SubAgentTemplate + TeamCreate + AgentCreate + TeamSay`。当前 Registry 已以 `data/skills/` 保存完整目录资产、manifest 和全目录 digest，并提供受权限约束的只读 SkillViewer。
+
+---
+
+## 10. 2026-07-25 MVP 文档重构记录
+
+目标：降低审核成本，使文档与 Phase 6.5 MVP 阶段一致，聚焦五步核心闭环（问题识别 → 意图识别 → 任务分发 → 诊断执行 → 结果汇总）。
+
+### 10.1 执行动作
+
+| 动作 | 文件 | 结果 |
+|---|---|---|
+| 合并 + 删除 | `08b-frontend-design-detail.md` → `08-frontend-design.md` | 08b 内容并入 08 附录，原 08b 删除 |
+| 归档 | `.workbuddy/output/*.md`（10 篇 G0–G5 设计流） | 移至 `docs/archive/output/` |
+| 归档 | `docs/plans/*.md`（10 篇历史实施计划） | 移至 `docs/archive/plans/` |
+| 新增 | `docs/MVP_ARCHITECTURE.md` | MVP 阶段总入口与决策权威 |
+| 新增 | `docs/references/external-mcp-integration.md` | 外部 MCP 接入设计（Grafana 等） |
+| 聚焦 | `01-system-overview.md`、`15-intelligent-diagnosis-agent-platform.md` | 增加 MVP 范围约束横幅，标记非目标 |
+| 强化 | `12-skill-registry-workflow-engine-gateway.md` | 增加“GitHub 开源 + 团队自研”技能来源说明 |
+
+### 10.2 重构后计数
+
+- Markdown 文档：90（active 29、archive 61）。
+- 实现基线权威：`docs/specs/2026-08-01-phase65-release-baseline.md`。
+- 阶段总入口：`docs/MVP_ARCHITECTURE.md`。
+- 历史审计（Task 13，2026-07-20）见 §8，计数为当时快照（104 / active 55 / archive 49），已被本次重构改变。
+
+### 10.3 待人工确认（未执行）
+
+`docs/archive/*` 既有历史文档经评估无独有内容、可批量清空，但为降低风险保留为追溯；如需物理删除需显式确认。

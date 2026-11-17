@@ -340,3 +340,47 @@ P0 不创建 `capability_user_groups`，也不在诊断能力表预留 group 可
 | 执行记录 | 全部可查 | 仅自身记录 |
 | 异常事件 | 全部可查 | 仅自身集群 |
 | 案例库 | 全部可管理 | 仅 verified 案例 |
+
+
+## 8. 密钥与凭证管理（分级 / 轮换 / MCP Token / 模型 Key）
+
+> 本节约来自历史设计归档（`docs/archive/output/安全设计.md` §6），经评审后并入当前安全权威。仅记录目标 schema 与红线，厂商/实例/版本以实际落地为准。
+
+### 8.1 KMS/Vault 私网接入与职责
+
+物理路径：业务 Pod -> Secret CSI / 工作负载身份 / 短期凭证 -> 对应环境运维/安全服务子网的 KMS/Vault 私网端点或企业 Vault 私网接入点。应用身份仅能读取/解密其环境和用途下的 secret/key；无创建主密钥、修改策略、导出 KEK、列举其他业务 Secret 或删除审计的权限。KMS/Vault 管理、应用使用、审计查看三类职责分离。
+
+### 8.2 五类密钥分级、访问和轮换
+
+| 标识 | 类别与对象 | 存储/注入 | 最小访问 | 轮换与吊销 |
+| --- | --- | --- | --- | --- |
+| K1-DB | 当前 SQLite 备份 DEK；未来外部数据库密码 | DEK 由 KMS/Vault KEK 包封；不写 ConfigMap | 备份/恢复作业只获指定 key 的 encrypt/decrypt | DEK 每备份批次或最长 90 天；未来 DB 密码最长 90 天；泄露立即更换 |
+| K2-AKSK | 对象存储、日志、KMS 等潜在云 AKSK | 优先工作负载身份/短期 STS；确需长期密钥则托管凭据服务 | 资源/动作/来源/环境四维最小策略；禁止主账号 | 短期凭证按小时；长期 AKSK 最长 90 天，提前 15 天告警；支持一键禁用 |
+| K3-SVC | Flask Secret、LDAP Bind、SA/kubeconfig、证书私钥 | KMS/Vault + CSI/只读投射；文件 0400/0600 | 应用进程或指定 ServiceAccount；环境/用途隔离 | Flask Secret 180 天且双 key 迁移；LDAP 90 天；SA 短期；证书 90 天或企业基线 |
+| K4-USER | 本地用户密码 | bcrypt 随机盐不可逆哈希 | 认证服务只能 verify；管理员不能读原文 | 泄露/重置立即更换；历史 5 次；特权账号状态每 90 天复核 |
+| K5-API | MCP Token、模型 API Key、第三方 Token | MCP 摘要检索+过渡 AEAD；模型密文；主密钥来自 KMS/Vault | owner 与运行时最小读取；UI/DTO 不回显原文 | 默认 30 天、最长 90 天；新旧短时并行；疑似泄露立即撤销 |
+
+KMS/Vault 不可用时禁止降级为明文环境变量、ConfigMap 或数据库明文。进程内可缓存已取得的 Secret 到其租约/配置的短有效期，最长不超过 15 分钟；续租失败后停止新建高敏操作，已有短任务在安全评估的 grace period 内结束。不得无限使用过期缓存。
+
+### 8.3 MCP Token 迁移、轮换与回滚
+
+目标 schema：`token_digest`、`token_ciphertext`、`key_version`、`token_prefix`、`rotated_from_id`、`revoked_at`、`expires_at`；旧 `token` 明文列最终移除。
+
+- 检索：`HMAC-SHA256(pepper, token)` 固定长度摘要，pepper 存 KMS/Vault；比较使用常量时间。
+- 过渡恢复：仅存量迁移需要可恢复时使用 AES-256-GCM 信封加密，AAD 绑定 token id、user id、scope type；新 Token 默认不提供再次查看。
+- 顺序：加列 -> 新记录双写安全格式且停止生成 URL 配置 -> 批量摘要/密文回填 -> 双读对账 -> 关闭明文写 -> 清空明文列 -> 关闭 URL 路由 -> 删除明文列。
+- 轮换：新 Token 创建后只显示一次；旧 Token 在经中间确认的兼容窗口内与新 Token 并行，之后自动撤销。兼容期禁止扩大 allowed tools/Scope。
+- 回滚：只允许回滚代码读取路径和 key version；不恢复明文写入/明文列。批次前加密备份，记录行数、摘要和失败清单；回滚后仍不得在日志输出 Token。
+
+### 8.4 模型 API Key 轮换
+
+当前代码以 `fernet:v1:` 加密，密钥来自 `MODEL_CONFIG_ENCRYPTION_KEY` 或显式 `SECRET_KEY`，安全 DTO 不返回明文或密文字段。正式改造：
+
+1. schema 增加 `key_version`；解密器按版本从 KMS/Vault 取得对应 KEK/Secret，支持 current + previous 多 key 解密。
+2. 写入只使用 current key；后台按 owner 分批解密再加密，记录行数/hash 和失败项。
+3. Fernet v1 保持只读兼容；新版本优先采用 AES-256-GCM 等支持显式 AAD 的 AEAD，AAD 绑定 config id、user id、provider。
+4. 轮换完成并覆盖最长回滚窗口后禁用前一版本；密钥泄露时立即禁用配置、阻断模型调用、换 key 并全量重加密。
+
+### 8.5 密钥使用红线
+
+密钥不得进入源码、Git、镜像层、前端、URL、命令行参数、普通配置文件、日志、堆栈、Event、Evidence 或报告。禁止跨业务、跨环境共用 AKSK、pepper、Flask Secret 或 Token 加密 key。CI 必须执行 secret scanning；所有密钥元数据包含 owner、用途、环境、权限、创建/到期/轮换日期和应急联系人。

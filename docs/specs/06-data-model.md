@@ -15,7 +15,7 @@ Schema changes must update `models/schema.py` and its contract tests together.
 | Connections and execution | `connections`, `arthas_command_logs`, `profiler_tasks`, `task_logs`, `step_logs`, `task_logs_archive` |
 | Model and agent lifecycle | `model_configs`, `agent_sessions`, `agent_events`, `agent_delegation_tasks`, `diagnosis_reports` |
 | MCP and cases | `mcp_tokens`, `diagnosis_cases`, `case_matches` |
-| Managed assets | `diagnosis_capabilities`, `script_templates`, `tool_packages`, `tool_package_distributions` |
+| Managed assets | `skill_registry`, `diagnosis_capabilities`, `script_templates`, `tool_packages`, `tool_package_distributions` |
 
 ## Connection Ownership
 
@@ -35,6 +35,28 @@ property must explicitly map it from `owner_user_id` at its response boundary.
 The task table references `agent_sessions` and self-references its parent task.
 Its indexes are `idx_agent_delegation_tasks_session_status_created` and
 `idx_agent_delegation_tasks_parent`.
+
+## Skill Publication Mapping
+
+`skill_registry` is the instruction-asset registry; `diagnosis_capabilities` is
+the executable capability authority. Publishing a Skill must persist
+`skill_registry.capability_id -> diagnosis_capabilities.id` and the same
+`evidence_expectations_json` contract on both records. Complete package imports
+persist `package_path`, fixed `entrypoint_path = SKILL.md`,
+`package_manifest_json`, and a deterministic full-directory `package_digest`.
+The path is relative to `data/skills/`; Markdown bodies and package resources
+remain file-authoritative. `published_at` records the publication boundary. A
+published Skill without a valid capability mapping or an intact package is not
+available to AgentScope.
+
+Service-to-Skill binding does not add a `service_skill_bindings` table in P0.
+`PROFILE.yaml.skill_refs` is the file authority; runtime context snapshots only
+the selected Skill card version and `package_digest`.
+
+`diagnosis_capabilities.evidence_expectations_json` declares the Evidence type
+produced by its Task Center adapter. Arthas-backed capabilities default to
+`arthas_output`; MCP tools use `mcp_result`. The runtime must fail closed when
+the declared expectation has no registered Evidence adapter.
 
 ## Session, Reports, and Evidence
 
@@ -61,6 +83,9 @@ or malformed tokens fail closed.
 The schema installer creates only the tables defined in `models/schema.py`.
 No alternate role-task table, owner column, or parallel DDL is part of the
 database contract.
+
+The report JSON field is `participating_roles`; `participating_experts` is not
+part of the current contract.
 
 Schema evolution uses explicit database reset followed by empty-database
 initialization. Application startup does not convert an existing schema.

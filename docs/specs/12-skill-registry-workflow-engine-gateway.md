@@ -39,6 +39,17 @@
 | `POST /api/skills/orchestrator/execute` | compatibility-only 适配器：委托 Capability Gateway → SafetyGate → Task Center，创建 `task_logs.id`（对外 `run_id`）和 shared `run_context`；不是独立 Workflow 执行入口 |
 | `POST /api/capability-gateway/tools/{tool_name}/execute` | 受控执行工具；旧接口仅做兼容适配 |
 
+### 0.3 技能来源：GitHub 开源 + 团队自研
+
+技能既可来源于 **GitHub 开源项目**，也可由 **团队自行开发**，二者经同一套受治理生命周期（导入 / 校验 / 发布 / 版本）进入平台：
+
+| 来源 | 示例 | 入库方式 |
+|------|------|----------|
+| GitHub 开源 | async-profiler、社区 Arthas 诊断脚本与 Playbook、开源巡检/采集工具 | 作为 `tool_package` 或 `diagnosis_capability` 导入，固定版本与 `sha256` |
+| 团队自研 | 内部诊断经验沉淀的 Skill / Workflow DSL / 脚本模板 | 在 Skill Registry 登记、校验、发布，不可变版本 |
+
+MVP 不交付完整 Skill 包市场、自动发布流水线或社区评分/检索；来源治理的权威约束见 `MVP_ARCHITECTURE.md` §2.2 与本文各章节。
+
 ---
 
 ## 目录
@@ -203,38 +214,17 @@ BUILTIN_SKILLS = [
 
 #### 2.4.3 外部导入Skill
 
-```python
-class SkillImporter:
-    """Skill导入器"""
-    
-    def import_from_file(self, file_path: str) -> Skill:
-        """从文件导入"""
-        content = Path(file_path).read_text()
-        return self._parse_skill(content)
-    
-    def import_from_directory(self, dir_path: str) -> List[Skill]:
-        """从目录批量导入"""
-        skills = []
-        for file in Path(dir_path).glob("*.md"):
-            skill = self.import_from_file(str(file))
-            if skill:
-                skills.append(skill)
-        return skills
-    
-    def import_from_git(self, repo_url: str, branch: str = "main") -> List[Skill]:
-        """从Git仓库导入"""
-        # 克隆仓库
-        # 扫描skills目录
-        # 导入所有Skill
-        pass
-    
-    def import_from_zip(self, zip_path: str) -> List[Skill]:
-        """从压缩包导入"""
-        # 解压到临时目录
-        # 扫描skills目录
-        # 导入所有Skill
-        pass
+```text
+完整目录或 ZIP
+  -> 校验根目录 SKILL.md 与 UTF-8 frontmatter
+  -> 拒绝 symlink/junction、绝对路径、.. 与 ZIP path traversal
+  -> 校验文件数、单文件大小与总包大小
+  -> 生成全目录 package_manifest_json / package_digest
+  -> 原子复制到 data/skills/<normalized-name>/<version>/
+  -> skill_registry 仅登记索引
 ```
+
+GitHub 或本地目录导入必须先落入服务端受控临时目录，再复用同一完整包校验器；不得继续用 `glob("*.md")` 把标准 Skill 降级成互不关联的 Markdown 文件。
 
 ### 2.5 Skill管理界面
 
@@ -328,7 +318,7 @@ class SkillImporter:
 
 | 职责 | 说明 |
 |------|------|
-| **导入** | 从Markdown/YAML文件导入Skill定义 |
+| **导入** | 导入根目录含 `SKILL.md` 的标准完整目录/ZIP；JSON/单文件仅保留兼容入口 |
 | **校验** | 验证Skill格式、参数、命令合法性 |
 | **版本化** | 管理Skill版本，支持回滚 |
 | **发布** | 将Skill发布到diagnosis_capabilities表 |
@@ -709,6 +699,37 @@ def _log_to_audit_logs(self, step: SkillStep, result: StepResult):
 
 ## 4. Capability Gateway（能力网关）
 
+Capability Gateway 对 Skill、MCP、平台工具、工具包和脚本模板输出**唯一的 Capability Descriptor**。上游 Registry 可以保存来源特有字段，但 Agent Harness、诊断中心和 Task Center 只能消费以下归一化结构：
+
+```json
+{
+  "capability_key": "mcp_tool:grafana-prod:query_metrics@sha256:...",
+  "source": "mcp_tool",
+  "source_id": "grafana-prod:query_metrics",
+  "reference_type": "mcp_tool",
+  "reference_id": "query_metrics",
+  "version": "1",
+  "revision_digest": "<sha256>",
+  "diagnosis_domains": ["application_performance"],
+  "scope_types": ["service", "workload", "pod"],
+  "symptom_types": ["cpu_high", "slow_request"],
+  "parameters_schema": {},
+  "evidence_expectations": ["metric_snapshot"],
+  "risk_level": "low",
+  "availability": {"ready": true, "reason_code": ""},
+  "authorization": {"allowed": true, "reason_code": ""},
+  "handoff": "task_center"
+}
+```
+
+约束：
+
+- `capability_key` 必须包含不可变来源标识与 revision，禁止用可变显示名做执行主键。
+- `diagnosis_domains/scope_types/symptom_types` 与 `15` 号文档本体枚举对齐，供 OntologyClassifier 和 Planner 过滤。
+- Skill 完整 instruction asset、MCP Server 注册和 Capability Descriptor 是三个对象；Descriptor 只保存安全的执行/证据契约，不复制 Skill 正文或 MCP 凭据。
+- `availability` 与 `authorization` 分离：环境不可用和用户无权限必须返回不同原因。
+- `handoff` 在 P0 固定为 `task_center`；任何来源都不得借 Capability Descriptor 暴露直接 handler。
+
 ### 4.1 职责
 
 | 职责 | 说明 |
@@ -981,8 +1002,14 @@ CREATE TABLE skill_registry (
     dsl TEXT,  -- 执行DSL (YAML/JSON)
     parameters_schema TEXT,  -- 参数schema
     llm_prompt TEXT,  -- 大模型提示词
-    retry_policy TEXT,  -- 重试策略JSON（新增）
     status TEXT DEFAULT 'draft',  -- draft/validated/testing/published/archived
+    capability_id INTEGER,
+    evidence_expectations_json TEXT NOT NULL DEFAULT '["arthas_output"]',
+    package_path TEXT,  -- 相对 data/skills/ 的目录
+    entrypoint_path TEXT,  -- 固定 SKILL.md
+    package_manifest_json TEXT,  -- 文件路径、大小与文件 sha256
+    package_digest TEXT,  -- 覆盖相对路径和文件字节的全目录摘要
+    published_at TIMESTAMP,
     created_by INTEGER,
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
@@ -990,7 +1017,7 @@ CREATE TABLE skill_registry (
 );
 ```
 
-> **新增字段说明**：`retry_policy` 存储重试策略配置，格式如下：
+正文、`references/`、`scripts/` 和资源文件不进入数据库；文件目录是 instruction asset 权威，数据库只保存检索、权限、版本、digest 和 capability 发布映射。
 > ```json
 > {
 >   "mode": "resume",  // resume: 从失败步骤继续 | restart: 重新开始
@@ -1117,7 +1144,10 @@ task_logs (执行日志)
 # 导入Skill
 POST /api/skills/registry/import
 Content-Type: multipart/form-data
-Body: file (Markdown/YAML文件)
+Body: file（标准 Skill ZIP；单文件仅为兼容入口）
+
+# 只读查看 SKILL.md 正文
+GET /api/skills/registry/{id}/viewer
 
 # 校验Skill
 POST /api/skills/registry/{id}/validate
@@ -1234,7 +1264,32 @@ Phase 4: 增强功能（P1/P2）
 
 `agentscope.workspace.LocalWorkspace` 复制完整 Skill 目录，并持久化 `.mcp`、`skills/`、`sessions/`。该实现的 SHA-256 重复检测仅覆盖 `SKILL.md` 内容；平台来源与版本的**全目录 digest**必须覆盖整个 Skill 包，不能复用该去重 hash。
 
-标准/外部 Skill 仍必须保留完整 instruction asset（`SKILL.md`、Markdown 正文、`references/`、`scripts/`、资源、来源、版本、风险与 Evidence metadata）和发布后的 execution capability 两层。当前 Marketplace/Registry 仍是 frontmatter-only：只保存 frontmatter，会丢失正文与目录资源；完整导入尚未实现，不得写成已完成。
+标准/外部 Skill 使用“双表示”：完整 instruction asset（`SKILL.md`、Markdown 正文、`references/`、`scripts/`、资源、来源、版本、风险与 Evidence metadata）与发布后的 execution capability。标准包导入的文件权威目录为 `data/skills/<normalized-name>/<version>/`，数据库只保存索引、全目录 digest 和发布映射，不保存大正文。
+
+完整包导入必须满足以下边界：
+
+- 根目录必须存在 UTF-8 `SKILL.md`，frontmatter 至少包含 `name`、`description`；未声明 `version` 时使用 `1.0.0`。
+- 禁止符号链接、junction/reparse point、绝对路径、`..` 越界和 ZIP path traversal。
+- 单包最多 256 个文件、单文件最多 2 MiB、总包最多 20 MiB。
+- `package_digest` 覆盖排序后的相对路径和文件字节；`package_manifest_json` 记录相对路径、大小和文件 SHA-256。
+- `package_path` 只保存相对 `data/skills/` 的目录，`entrypoint_path` 固定为 `SKILL.md`；重复 name/version/digest 幂等，不同 digest 冲突时拒绝覆盖。
+- SkillViewer 只返回已授权 Skill 的 Markdown 正文，不返回绝对路径，不读取或执行 `scripts/`，也不授予 shell、Kubernetes、Arthas、MCP 或 Task Center 权限。
+- `PROFILE.yaml.skill_refs` 只绑定 Skill 名称；上下文只装载已发布 Skill card，不把完整 Markdown 自动塞入模型上下文。
+- 用户导入统一记为 `source=custom`，不能通过 frontmatter 伪造 `builtin`；校验、发布、修改、归档、恢复和删除均要求 owner/admin 授权。
+
+Phase 3 先补齐可执行发布闭环：发布时必须写入
+`skill_registry.capability_id`、`evidence_expectations_json`、`published_at`，
+并同步创建带相同 Evidence 契约的 `diagnosis_capabilities` 记录。Agent 侧
+只消费映射后的 capability descriptor；未映射、revision 缺失或 Evidence
+adapter 不匹配时必须返回 `need_action`，不得退回占位 shell 脚本。
+
+当前阶段在 Phase 3 发布映射之上补齐完整目录导入、只读 SkillViewer、服务画像绑定和 AgentScope `LocalSkillLoader` 注入。运行时重新读取权威 `PROFILE.yaml`，仅对 `DiagnosisRole.skill_refs` 与画像绑定的交集解析已发布且当前用户可访问的 Skill；digest 校验后只生成包含 `SKILL.md` 的临时只读快照交给 `LocalSkillLoader`，不暴露包内脚本和资源目录。`tools=[]`、`mcps=[]` 和执行权威链保持不变。
+
+`diagnosis_capability` 的真实执行适配器复用诊断中心已有 Arthas/场景/AI
+执行服务，并在每次执行前按稳定服务范围重新解析当前 Pod 和连接。MCP
+继续走独立受控适配器。两者都必须形成 `task_logs.id`，再分别转换为
+`arthas_output` 或 `mcp_result`；原始 stdout/stderr 只进入物理日志，不进入
+Agent 上下文或 Evidence 属性。
 
 AgentScope `Toolkit` 只能获得 instruction cards、纯数据 capability descriptors 与 proposal/delegation 工具，不得获得 Skill handler、shell/kubectl/Arthas executor、`ActionExecutor`、Task Center runner、凭据、数据库对象或 Evidence writer。即使 AgentScope `MCPClient` 能被 Toolkit 直接调用，生产 P0 也不得传入 live MCP client，仍只传递 capability descriptors/proposals。真实动作继续经过 `CapabilityRegistry -> SafetyGate -> ActionExecutor -> Task Center -> task_logs.id（对外 run_id） -> Evidence`。
 
