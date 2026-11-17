@@ -1,0 +1,1278 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Incident Board · MCP App</title>
+<style>
+  :root {
+    --bg: #070a0b;
+    --bg-2: #0a1012;
+    --panel: #0c1315;
+    --panel-2: #101a1d;
+    --panel-3: #142024;
+    --line: #1d2b2f;
+    --line-strong: #2a3d42;
+    --ink: #e7f0ea;
+    --ink-2: #b9c9c2;
+    --muted: #7d918a;
+    --muted-2: #566862;
+    --signal: #7dffb2;
+    --signal-dim: rgba(125, 255, 178, 0.12);
+    --amber: #ffc861;
+    --amber-dim: rgba(255, 200, 97, 0.12);
+    --coral: #ff6b5e;
+    --coral-dim: rgba(255, 107, 94, 0.12);
+    --cyan: #74d8ff;
+    --display: "Bahnschrift", "Segoe UI Variable Display", "Microsoft YaHei", sans-serif;
+    --mono: "Cascadia Mono", "JetBrains Mono", Consolas, monospace;
+    --radius: 3px;
+    color-scheme: dark;
+  }
+
+  [data-theme="light"] {
+    --bg: #f4f1e9;
+    --bg-2: #ece8dd;
+    --panel: #fbf9f3;
+    --panel-2: #f2eee3;
+    --panel-3: #e8e3d5;
+    --line: #d6cfbe;
+    --line-strong: #bdb4a0;
+    --ink: #141a19;
+    --ink-2: #33403c;
+    --muted: #6b7a74;
+    --muted-2: #8b988f;
+    --signal: #0f8a53;
+    --signal-dim: rgba(15, 138, 83, 0.1);
+    --amber: #a46500;
+    --amber-dim: rgba(164, 101, 0, 0.1);
+    --coral: #c2342a;
+    --coral-dim: rgba(194, 52, 42, 0.1);
+    --cyan: #0b6f92;
+    color-scheme: light;
+  }
+
+  * { box-sizing: border-box; }
+
+  html, body {
+    margin: 0;
+    width: 100%;
+    min-height: 100%;
+    background: var(--bg);
+  }
+
+  body {
+    position: relative;
+    color: var(--ink);
+    font-family: var(--display);
+    font-size: 13px;
+    line-height: 1.45;
+    background:
+      radial-gradient(1100px 420px at 8% -12%, rgba(125, 255, 178, 0.07), transparent 62%),
+      radial-gradient(900px 520px at 100% 0%, rgba(116, 216, 255, 0.05), transparent 58%),
+      var(--bg);
+  }
+
+  body::before {
+    content: "";
+    position: fixed;
+    inset: 0;
+    pointer-events: none;
+    z-index: 0;
+    opacity: 0.5;
+    background-image:
+      linear-gradient(rgba(125, 255, 178, 0.028) 1px, transparent 1px),
+      linear-gradient(90deg, rgba(125, 255, 178, 0.028) 1px, transparent 1px);
+    background-size: 34px 34px;
+    mask-image: radial-gradient(circle at 50% 0%, #000 0, transparent 78%);
+  }
+
+  .app {
+    position: relative;
+    z-index: 1;
+    display: flex;
+    flex-direction: column;
+    min-height: 100vh;
+    padding: 14px 16px 10px;
+    gap: 12px;
+  }
+
+  /* ---------- top bar ---------- */
+  .topbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding-bottom: 10px;
+    border-bottom: 1px solid var(--line);
+  }
+
+  .brand { display: flex; align-items: center; gap: 10px; min-width: 0; }
+
+  .brand-mark {
+    width: 26px;
+    height: 26px;
+    flex: none;
+    position: relative;
+    background: var(--signal-dim);
+    border: 1px solid var(--signal);
+  }
+  .brand-mark::before,
+  .brand-mark::after {
+    content: "";
+    position: absolute;
+    background: var(--signal);
+  }
+  .brand-mark::before { left: 6px; right: 6px; top: 12px; height: 1px; }
+  .brand-mark::after { top: 6px; bottom: 6px; left: 12px; width: 1px; }
+
+  .brand h1 {
+    margin: 0;
+    font-family: var(--mono);
+    font-size: 14px;
+    font-weight: 700;
+    letter-spacing: 0.18em;
+    white-space: nowrap;
+  }
+  .brand p {
+    margin: 1px 0 0;
+    font-family: var(--mono);
+    font-size: 10px;
+    letter-spacing: 0.08em;
+    color: var(--muted);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .topbar-right { display: flex; align-items: center; gap: 10px; flex: none; }
+
+  .mode {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 8px;
+    border: 1px solid var(--line-strong);
+    border-radius: 999px;
+    font-family: var(--mono);
+    font-size: 9.5px;
+    letter-spacing: 0.14em;
+    color: var(--muted);
+    background: var(--panel);
+    white-space: nowrap;
+  }
+  .mode i {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--muted-2);
+    box-shadow: 0 0 0 3px rgba(255, 255, 255, 0.03);
+  }
+  .mode[data-state="live"] { color: var(--signal); border-color: rgba(125, 255, 178, 0.4); }
+  .mode[data-state="live"] i { background: var(--signal); animation: pulse 2.4s ease-in-out infinite; }
+  .mode[data-state="preview"] { color: var(--amber); border-color: rgba(255, 200, 97, 0.35); }
+  .mode[data-state="preview"] i { background: var(--amber); }
+  .mode[data-state="boot"] i { animation: pulse 1.1s ease-in-out infinite; }
+
+  @keyframes pulse {
+    0%, 100% { opacity: 1; }
+    50% { opacity: 0.28; }
+  }
+
+  .clock {
+    font-family: var(--mono);
+    font-size: 10px;
+    color: var(--muted-2);
+    letter-spacing: 0.1em;
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* ---------- stats rail ---------- */
+  .stats {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    border: 1px solid var(--line);
+    background: var(--panel);
+  }
+  .stat {
+    padding: 9px 12px 10px;
+    border-right: 1px solid var(--line);
+    position: relative;
+  }
+  .stat:last-child { border-right: 0; }
+  .stat b {
+    display: block;
+    font-family: var(--mono);
+    font-size: 24px;
+    line-height: 1.05;
+    font-variant-numeric: tabular-nums;
+    letter-spacing: -0.02em;
+  }
+  .stat span {
+    display: block;
+    margin-top: 3px;
+    font-family: var(--mono);
+    font-size: 9px;
+    letter-spacing: 0.16em;
+    color: var(--muted);
+    text-transform: uppercase;
+  }
+  .stat[data-tone="critical"] b { color: var(--coral); }
+  .stat[data-tone="warning"] b { color: var(--amber); }
+  .stat[data-tone="signal"] b { color: var(--signal); }
+  .stat::after {
+    content: "";
+    position: absolute;
+    left: 12px;
+    bottom: 0;
+    width: 18px;
+    height: 1px;
+    background: var(--line-strong);
+  }
+
+  /* ---------- main ---------- */
+  .grid {
+    display: grid;
+    grid-template-columns: minmax(230px, 0.82fr) minmax(0, 1.55fr);
+    gap: 12px;
+    flex: 1;
+    min-height: 0;
+  }
+
+  .rail, .detail {
+    position: relative;
+    border: 1px solid var(--line);
+    background: var(--panel);
+    min-height: 0;
+  }
+
+  .rail { display: flex; flex-direction: column; }
+
+  .rail-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 9px 10px;
+    border-bottom: 1px solid var(--line);
+    font-family: var(--mono);
+    font-size: 9.5px;
+    letter-spacing: 0.16em;
+    color: var(--muted);
+  }
+
+  .icon-btn {
+    appearance: none;
+    border: 1px solid var(--line-strong);
+    background: transparent;
+    color: var(--muted);
+    font-family: var(--mono);
+    font-size: 10px;
+    padding: 2px 7px;
+    border-radius: 2px;
+    cursor: pointer;
+    transition: color 0.15s ease, border-color 0.15s ease, background 0.15s ease;
+  }
+  .icon-btn:hover { color: var(--signal); border-color: var(--signal); background: var(--signal-dim); }
+  .icon-btn:active { transform: translateY(1px); }
+
+  .rail-list {
+    flex: 1;
+    overflow: auto;
+    padding: 6px;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    max-height: 460px;
+  }
+
+  .row {
+    appearance: none;
+    text-align: left;
+    width: 100%;
+    display: grid;
+    grid-template-columns: 1fr auto;
+    gap: 2px 8px;
+    padding: 8px 9px 9px 12px;
+    border: 1px solid transparent;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    cursor: pointer;
+    position: relative;
+    border-radius: 2px;
+    transition: background 0.14s ease, border-color 0.14s ease;
+  }
+  .row::before {
+    content: "";
+    position: absolute;
+    left: 0;
+    top: 8px;
+    bottom: 8px;
+    width: 2px;
+    background: var(--sev, var(--muted-2));
+    opacity: 0.7;
+  }
+  .row:hover { background: var(--panel-2); }
+  .row[aria-current="true"] {
+    background: linear-gradient(90deg, var(--sev-dim, rgba(255,255,255,0.05)), transparent 92%), var(--panel-2);
+    border-color: var(--line-strong);
+  }
+  .row[aria-current="true"]::before { top: 4px; bottom: 4px; opacity: 1; box-shadow: 0 0 10px var(--sev); }
+
+  .row-id {
+    font-family: var(--mono);
+    font-size: 9.5px;
+    letter-spacing: 0.08em;
+    color: var(--muted);
+  }
+  .row-sev {
+    font-family: var(--mono);
+    font-size: 8.5px;
+    letter-spacing: 0.12em;
+    text-transform: uppercase;
+    color: var(--sev);
+  }
+  .row-title {
+    grid-column: 1 / -1;
+    font-size: 12.5px;
+    font-weight: 600;
+    line-height: 1.3;
+    letter-spacing: 0.01em;
+  }
+  .row-meta {
+    grid-column: 1 / -1;
+    display: flex;
+    justify-content: space-between;
+    gap: 8px;
+    font-family: var(--mono);
+    font-size: 9px;
+    color: var(--muted-2);
+    letter-spacing: 0.04em;
+  }
+  .row-meta em { font-style: normal; color: var(--muted); }
+
+  .rail-foot {
+    border-top: 1px solid var(--line);
+    padding: 7px 10px;
+    font-family: var(--mono);
+    font-size: 9px;
+    letter-spacing: 0.06em;
+    color: var(--muted-2);
+    display: flex;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  /* ---------- detail ---------- */
+  .detail { overflow: auto; padding: 0; }
+
+  .d-empty {
+    height: 100%;
+    min-height: 220px;
+    display: grid;
+    place-content: center;
+    gap: 6px;
+    text-align: center;
+    color: var(--muted);
+    padding: 24px;
+  }
+  .d-empty strong { font-family: var(--mono); font-size: 11px; letter-spacing: 0.16em; color: var(--ink-2); }
+  .d-empty span { font-size: 11.5px; max-width: 30ch; line-height: 1.6; }
+
+  .d-head {
+    padding: 12px 14px 11px;
+    border-bottom: 1px solid var(--line);
+    background:
+      linear-gradient(90deg, var(--sev-dim, transparent), transparent 55%),
+      var(--panel-2);
+  }
+  .d-kicker {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-family: var(--mono);
+    font-size: 9px;
+    letter-spacing: 0.14em;
+    color: var(--muted);
+  }
+  .chip {
+    padding: 1px 6px;
+    border: 1px solid currentColor;
+    border-radius: 2px;
+    font-size: 8.5px;
+    letter-spacing: 0.12em;
+    text-transform: uppercase;
+    color: var(--sev);
+  }
+  .chip.status { color: var(--muted); }
+  .d-head h2 {
+    margin: 6px 0 3px;
+    font-size: 17px;
+    line-height: 1.25;
+    letter-spacing: 0.005em;
+    font-weight: 650;
+  }
+  .d-sub {
+    font-family: var(--mono);
+    font-size: 9.5px;
+    color: var(--muted);
+    letter-spacing: 0.04em;
+    word-break: break-all;
+  }
+
+  .d-body { padding: 12px 14px 16px; display: flex; flex-direction: column; gap: 13px; }
+
+  .impact {
+    margin: 0;
+    padding: 8px 10px;
+    border-left: 2px solid var(--sev, var(--line-strong));
+    background: var(--panel-2);
+    font-size: 12px;
+    color: var(--ink-2);
+  }
+
+  .signals {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(96px, 1fr));
+    border: 1px solid var(--line);
+  }
+  .signal {
+    padding: 7px 9px;
+    border-right: 1px solid var(--line);
+    background: var(--bg-2);
+  }
+  .signal:last-child { border-right: 0; }
+  .signal span {
+    display: block;
+    font-family: var(--mono);
+    font-size: 8.5px;
+    letter-spacing: 0.12em;
+    color: var(--muted-2);
+    text-transform: uppercase;
+  }
+  .signal b {
+    display: block;
+    margin-top: 2px;
+    font-family: var(--mono);
+    font-size: 14px;
+    font-variant-numeric: tabular-nums;
+    letter-spacing: -0.01em;
+    color: var(--signal);
+  }
+  .signal[data-state="warn"] b { color: var(--amber); }
+  .signal[data-state="bad"] b { color: var(--coral); }
+  .signal i {
+    display: block;
+    margin-top: 2px;
+    font-style: normal;
+    font-family: var(--mono);
+    font-size: 8.5px;
+    color: var(--muted-2);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .block { display: flex; flex-direction: column; gap: 4px; }
+  .block > .label, .checklist > .label {
+    font-family: var(--mono);
+    font-size: 8.5px;
+    letter-spacing: 0.16em;
+    color: var(--muted-2);
+    text-transform: uppercase;
+  }
+  .block p { margin: 0; font-size: 12px; line-height: 1.65; color: var(--ink-2); }
+  .block.reco p { color: var(--ink); }
+  .block.reco {
+    border: 1px dashed var(--line-strong);
+    padding: 8px 10px;
+    background: var(--panel-2);
+  }
+
+  .checklist { display: flex; flex-direction: column; gap: 6px; }
+  .check {
+    appearance: none;
+    display: flex;
+    align-items: flex-start;
+    gap: 9px;
+    width: 100%;
+    padding: 6px 7px;
+    text-align: left;
+    font: inherit;
+    font-size: 11.5px;
+    color: var(--ink-2);
+    background: transparent;
+    border: 1px solid var(--line);
+    border-radius: 2px;
+    cursor: pointer;
+    transition: border-color 0.14s ease, background 0.14s ease;
+  }
+  .check:hover { border-color: var(--line-strong); background: var(--panel-2); }
+  .check .box {
+    width: 13px;
+    height: 13px;
+    flex: none;
+    margin-top: 1px;
+    border: 1px solid var(--line-strong);
+    display: grid;
+    place-items: center;
+    font-family: var(--mono);
+    font-size: 9px;
+    color: transparent;
+    background: var(--bg-2);
+  }
+  .check[data-done="true"] { color: var(--muted); text-decoration: line-through; text-decoration-color: var(--muted-2); }
+  .check[data-done="true"] .box { border-color: var(--signal); background: var(--signal-dim); color: var(--signal); }
+  .check[data-busy="true"] { opacity: 0.55; pointer-events: none; }
+
+  .timeline { display: flex; flex-direction: column; gap: 0; padding-left: 2px; }
+  .tl {
+    display: grid;
+    grid-template-columns: 46px 1fr;
+    gap: 8px;
+    position: relative;
+    padding: 0 0 9px 12px;
+    font-size: 11.5px;
+    color: var(--ink-2);
+  }
+  .tl::before {
+    content: "";
+    position: absolute;
+    left: 0;
+    top: 6px;
+    width: 5px;
+    height: 5px;
+    border-radius: 50%;
+    background: var(--line-strong);
+  }
+  .tl::after {
+    content: "";
+    position: absolute;
+    left: 2px;
+    top: 14px;
+    bottom: 0;
+    width: 1px;
+    background: var(--line);
+  }
+  .tl:last-child { padding-bottom: 0; }
+  .tl:last-child::after { display: none; }
+  .tl time { font-family: var(--mono); font-size: 9.5px; color: var(--muted-2); letter-spacing: 0.04em; }
+
+  /* ---------- footer ---------- */
+  .foot {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    border-top: 1px solid var(--line);
+    padding-top: 8px;
+    font-family: var(--mono);
+    font-size: 9px;
+    letter-spacing: 0.06em;
+    color: var(--muted-2);
+  }
+  .foot span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+  .action {
+    appearance: none;
+    border: 1px solid var(--signal);
+    background: var(--signal-dim);
+    color: var(--signal);
+    font-family: var(--mono);
+    font-size: 9px;
+    letter-spacing: 0.14em;
+    padding: 4px 9px;
+    border-radius: 2px;
+    cursor: pointer;
+    white-space: nowrap;
+    transition: background 0.15s ease, color 0.15s ease;
+  }
+  .action:hover { background: var(--signal); color: #04110a; }
+  .action:active { transform: translateY(1px); }
+
+  .toast {
+    position: fixed;
+    right: 14px;
+    bottom: 14px;
+    max-width: min(320px, calc(100vw - 28px));
+    padding: 7px 10px;
+    border: 1px solid var(--line-strong);
+    border-left: 2px solid var(--signal);
+    background: var(--panel-3);
+    color: var(--ink-2);
+    font-family: var(--mono);
+    font-size: 9.5px;
+    letter-spacing: 0.03em;
+    line-height: 1.5;
+    opacity: 0;
+    transform: translateY(6px);
+    pointer-events: none;
+    transition: opacity 0.18s ease, transform 0.18s ease;
+    z-index: 20;
+  }
+  .toast[data-show="true"] { opacity: 1; transform: translateY(0); }
+  .toast[data-tone="error"] { border-left-color: var(--coral); }
+
+  ::-webkit-scrollbar { width: 7px; height: 7px; }
+  ::-webkit-scrollbar-track { background: transparent; }
+  ::-webkit-scrollbar-thumb { background: var(--line-strong); border-radius: 99px; }
+  ::-webkit-scrollbar-thumb:hover { background: var(--muted-2); }
+
+  @media (max-width: 760px) {
+    .app { padding: 10px 10px 8px; gap: 9px; }
+    .brand p { display: none; }
+    .stat { padding: 7px 8px 8px; }
+    .stat b { font-size: 18px; }
+    .stat span { font-size: 7.5px; letter-spacing: 0.1em; }
+    .grid { grid-template-columns: 1fr; }
+    .rail-list { max-height: 176px; }
+    .d-head h2 { font-size: 15px; }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    * { animation: none !important; transition: none !important; }
+  }
+</style>
+</head>
+<body>
+<div class="app" id="app" data-theme="dark">
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-mark" aria-hidden="true"></span>
+      <div>
+        <h1>INCIDENT BOARD</h1>
+        <p>codex-diagnosis · MCP App surface</p>
+      </div>
+    </div>
+    <div class="topbar-right">
+      <span class="mode" id="mode" data-state="boot"><i></i><b>BOOT</b></span>
+      <span class="clock" id="clock">--:--:--</span>
+    </div>
+  </header>
+
+  <section class="stats" id="stats" aria-label="Incident statistics"></section>
+
+  <main class="grid">
+    <section class="rail" aria-label="Incident queue">
+      <div class="rail-head">
+        <span>OPEN QUEUE</span>
+        <button class="icon-btn" id="refresh" type="button" title="Refresh from MCP tool">REFRESH</button>
+      </div>
+      <div class="rail-list" id="list"></div>
+      <div class="rail-foot">
+        <span id="railFoot">0 rows</span>
+        <span>tool/list_incidents</span>
+      </div>
+    </section>
+
+    <section class="detail" id="detail" aria-label="Incident detail"></section>
+  </main>
+
+  <footer class="foot">
+    <span id="footNote">waiting for host…</span>
+    <button class="action" id="send" type="button">ASK CODEX ↗</button>
+  </footer>
+
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+</div>
+
+<script>
+(function () {
+  "use strict";
+
+  var UI_URI = "ui://codex-diagnosis/incident-board.html";
+  var PROTOCOL_VERSION = "2025-06-18";
+  var OPEN_STATUS = { investigating: 1, observing: 1 };
+
+  var el = {
+    app: document.getElementById("app"),
+    mode: document.getElementById("mode"),
+    clock: document.getElementById("clock"),
+    stats: document.getElementById("stats"),
+    list: document.getElementById("list"),
+    detail: document.getElementById("detail"),
+    railFoot: document.getElementById("railFoot"),
+    footNote: document.getElementById("footNote"),
+    refresh: document.getElementById("refresh"),
+    send: document.getElementById("send"),
+    toast: document.getElementById("toast")
+  };
+
+  var state = {
+    source: "boot",
+    hostReady: false,
+    hostName: "",
+    seq: 1,
+    pending: new Map(),
+    receivedResult: false,
+    incidents: [],
+    details: {},
+    stats: null,
+    focusId: null,
+    previewFull: []
+  };
+
+  /* ---------- helpers ---------- */
+
+  function esc(value) {
+    return String(value === null || value === undefined ? "" : value)
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
+  }
+
+  function sevVars(severity) {
+    if (severity === "critical") return "--sev:var(--coral);--sev-dim:var(--coral-dim)";
+    if (severity === "warning") return "--sev:var(--amber);--sev-dim:var(--amber-dim)";
+    return "--sev:var(--signal);--sev-dim:var(--signal-dim)";
+  }
+
+  function summarize(incident) {
+    var signals = incident.signals || [];
+    var checklist = incident.checklist || [];
+    return {
+      id: incident.id,
+      title: incident.title,
+      service: incident.service,
+      namespace: incident.namespace,
+      pod: incident.pod,
+      severity: incident.severity,
+      status: incident.status,
+      startedAt: incident.startedAt,
+      duration: incident.duration,
+      impact: incident.impact,
+      owner: incident.owner,
+      signalCount: signals.length,
+      checklistTotal: checklist.length,
+      checklistDone: checklist.filter(function (item) { return item.done; }).length
+    };
+  }
+
+  function buildStats(items) {
+    return {
+      total: items.length,
+      critical: items.filter(function (item) { return item.severity === "critical"; }).length,
+      warning: items.filter(function (item) { return item.severity === "warning"; }).length,
+      resolved: items.filter(function (item) { return item.severity === "resolved"; }).length,
+      open: items.filter(function (item) { return OPEN_STATUS[item.status]; }).length,
+      openChecks: items.reduce(function (sum, item) {
+        return sum + Math.max(0, (item.checklistTotal || 0) - (item.checklistDone || 0));
+      }, 0)
+    };
+  }
+
+  function textOf(result) {
+    if (!result || !Array.isArray(result.content)) return "";
+    return result.content
+      .map(function (part) { return part && part.type === "text" ? part.text : ""; })
+      .filter(Boolean)
+      .join(" ");
+  }
+
+  function setMode(kind, label) {
+    el.mode.setAttribute("data-state", kind);
+    el.mode.innerHTML = "<i></i><b>" + esc(label) + "</b>";
+  }
+
+  function foot(text) {
+    el.footNote.textContent = text;
+  }
+
+  var toastTimer = null;
+  function toast(message, tone) {
+    el.toast.textContent = message;
+    el.toast.setAttribute("data-tone", tone || "info");
+    el.toast.setAttribute("data-show", "true");
+    window.clearTimeout(toastTimer);
+    toastTimer = window.setTimeout(function () {
+      el.toast.setAttribute("data-show", "false");
+    }, 3600);
+  }
+
+  function tickClock() {
+    var now = new Date();
+    var pad = function (value) { return value < 10 ? "0" + value : String(value); };
+    el.clock.textContent = pad(now.getHours()) + ":" + pad(now.getMinutes()) + ":" + pad(now.getSeconds());
+  }
+
+  /* ---------- bridge ---------- */
+
+  function rpc(method, params, timeoutMs) {
+    return new Promise(function (resolve, reject) {
+      var id = state.seq++;
+      var timer = window.setTimeout(function () {
+        state.pending.delete(id);
+        reject(new Error("timeout " + method));
+      }, timeoutMs || 15000);
+      state.pending.set(id, {
+        resolve: function (value) { window.clearTimeout(timer); resolve(value); },
+        reject: function (error) { window.clearTimeout(timer); reject(error); }
+      });
+      window.parent.postMessage({ jsonrpc: "2.0", id: id, method: method, params: params || {} }, "*");
+    });
+  }
+
+  function callTool(name, args) {
+    return rpc("tools/call", { name: name, arguments: args || {} }, 15000);
+  }
+
+  window.addEventListener("message", function (event) {
+    if (event.source !== window.parent) return;
+    var message = event.data;
+    if (!message || message.jsonrpc !== "2.0") return;
+
+    if (message.id !== undefined && state.pending.has(message.id)) {
+      var entry = state.pending.get(message.id);
+      state.pending.delete(message.id);
+      if (message.error) entry.reject(new Error(message.error.message || "rpc error"));
+      else entry.resolve(message.result);
+      return;
+    }
+
+    if (message.method === "ui/notifications/tool-result") {
+      handleToolResult(message.params || {});
+      return;
+    }
+
+    if (message.method === "ui/notifications/tool-input") {
+      var input = (message.params && (message.params.arguments || message.params)) || {};
+      if (input.focusId) state.focusId = input.focusId;
+      return;
+    }
+
+    if (message.method === "ui/notifications/host-context-changed") {
+      var ctx = (message.params && message.params.hostContext) || message.params || {};
+      if (ctx.theme) applyTheme(ctx.theme);
+    }
+  }, { passive: true });
+
+  function applyTheme(theme) {
+    document.documentElement.setAttribute("data-theme", theme === "light" ? "light" : "dark");
+    el.app.setAttribute("data-theme", theme === "light" ? "light" : "dark");
+  }
+
+  /* ---------- rendering ---------- */
+
+  function renderStats(stats) {
+    var s = stats || buildStats(state.incidents);
+    var cells = [
+      { label: "CRITICAL", value: s.critical, tone: "critical" },
+      { label: "WARNING", value: s.warning, tone: "warning" },
+      { label: "OPEN CHECKS", value: s.openChecks, tone: "warning" },
+      { label: "RESOLVED", value: s.resolved, tone: "signal" }
+    ];
+    el.stats.innerHTML = cells.map(function (cell) {
+      return '<div class="stat" data-tone="' + cell.tone + '"><b>' + esc(cell.value) +
+        "</b><span>" + esc(cell.label) + "</span></div>";
+    }).join("");
+  }
+
+  function renderList() {
+    if (!state.incidents.length) {
+      var note = state.source === "boot"
+        ? "Waiting for the host tool result."
+        : "No incident matches the current view.";
+      el.list.innerHTML = '<div class="d-empty"><strong>NO INCIDENTS</strong><span>' + esc(note) + "</span></div>";
+      el.railFoot.textContent = "0 rows";
+      return;
+    }
+    el.list.innerHTML = state.incidents.map(function (item) {
+      var done = item.checklistDone || 0;
+      var total = item.checklistTotal || 0;
+      var current = item.id === state.focusId ? "true" : "false";
+      return '<button class="row" type="button" data-id="' + esc(item.id) + '" aria-current="' + current +
+        '" style="' + sevVars(item.severity) + '">' +
+        '<span class="row-id">' + esc(item.id) + "</span>" +
+        '<span class="row-sev">' + esc(item.severity) + "</span>" +
+        '<span class="row-title">' + esc(item.title) + "</span>" +
+        '<span class="row-meta"><em>' + esc(item.service) + "</em><span>" +
+        esc(item.duration || "") + " · " + done + "/" + total + " checks</span></span>" +
+        "</button>";
+    }).join("");
+    el.railFoot.textContent = state.incidents.length + " rows · focus " + (state.focusId || "—");
+  }
+
+  function emptyDetail(title, note) {
+    el.detail.innerHTML = '<div class="d-empty"><strong>' + esc(title) + "</strong><span>" + esc(note) + "</span></div>";
+  }
+
+  function renderDetail(incident) {
+    if (!incident) {
+      emptyDetail("NO SELECTION", "Pick an incident from the queue.");
+      return;
+    }
+    var checklist = incident.checklist || [];
+    var done = checklist.filter(function (item) { return item.done; }).length;
+
+    var signals = (incident.signals || []).map(function (signal) {
+      return '<div class="signal" data-state="' + esc(signal.state || "ok") + '"><span>' +
+        esc(signal.label) + "</span><b>" + esc(signal.value) + "</b><i>" + esc(signal.hint || "") + "</i></div>";
+    }).join("");
+
+    var checks = checklist.map(function (item) {
+      return '<button class="check" type="button" data-check="' + esc(item.id) + '" data-done="' +
+        (item.done ? "true" : "false") + '" aria-pressed="' + (item.done ? "true" : "false") + '">' +
+        '<span class="box" aria-hidden="true">✓</span><span>' + esc(item.label) + "</span></button>";
+    }).join("");
+
+    var timeline = (incident.timeline || []).map(function (item) {
+      return '<div class="tl"><time>' + esc(item.at) + "</time><span>" + esc(item.text) + "</span></div>";
+    }).join("");
+
+    el.detail.innerHTML =
+      '<div class="d-head" style="' + sevVars(incident.severity) + '">' +
+        '<div class="d-kicker"><span class="chip">' + esc(incident.severity) +
+          '</span><span class="chip status">' + esc(incident.status) + "</span><span>" + esc(incident.id) + "</span></div>" +
+        "<h2>" + esc(incident.title) + "</h2>" +
+        '<div class="d-sub">' + esc(incident.namespace) + " / " + esc(incident.pod) + " · " +
+          esc(incident.owner) + " · " + esc(incident.duration) + "</div>" +
+      "</div>" +
+      '<div class="d-body">' +
+        '<p class="impact">' + esc(incident.impact) + "</p>" +
+        '<div class="signals">' + signals + "</div>" +
+        '<div class="block"><div class="label">HYPOTHESIS</div><p>' + esc(incident.hypothesis) + "</p></div>" +
+        '<div class="block reco"><div class="label">RECOMMENDATION</div><p>' + esc(incident.recommendation) + "</p></div>" +
+        '<div class="checklist"><div class="label">REMEDIATION CHECKLIST · ' + done + "/" + checklist.length +
+          "</div>" + checks + "</div>" +
+        '<div class="block"><div class="label">TIMELINE</div><div class="timeline">' + timeline + "</div></div>" +
+      "</div>";
+  }
+
+  /* ---------- data flow ---------- */
+
+  function applySnapshot(payload, focusHint) {
+    var incoming = Array.isArray(payload) ? payload : (payload && payload.incidents) || [];
+    var summaries = incoming.filter(Boolean).map(function (item) {
+      if (item.signals && item.checklist) {
+        state.details[item.id] = item;
+        return summarize(item);
+      }
+      return item;
+    });
+    state.incidents = summaries;
+    state.stats = (payload && payload.stats) || buildStats(summaries);
+    renderStats(state.stats);
+    state.focusId = focusHint || state.focusId || (summaries[0] && summaries[0].id) || null;
+    renderList();
+    var detail = state.focusId ? state.details[state.focusId] : null;
+    if (detail) renderDetail(detail);
+    else if (state.focusId) emptyDetail("LOADING " + state.focusId, "tools/call get_incident");
+    else emptyDetail("NO SELECTION", "Pick an incident from the queue.");
+  }
+
+  function markLive(reason) {
+    state.source = "host";
+    setMode("live", "MCP APP");
+    foot("host bridge · " + reason);
+  }
+
+  function handleToolResult(params) {
+    state.receivedResult = true;
+    var structured = params.structuredContent ||
+      (params.result && params.result.structuredContent) || null;
+    markLive("ui/notifications/tool-result");
+    if (!structured) {
+      toast("tool-result without structuredContent", "error");
+      return;
+    }
+    if (structured.incidents) {
+      applySnapshot(structured, structured.focusId || null);
+      if (state.focusId && !state.details[state.focusId]) loadDetail(state.focusId, true);
+      return;
+    }
+    if (structured.incident) {
+      state.details[structured.incident.id] = structured.incident;
+      state.focusId = structured.incident.id;
+      replaceSummary(structured.incident);
+      if (structured.stats) state.stats = structured.stats;
+      renderStats(state.stats);
+      renderList();
+      renderDetail(structured.incident);
+    }
+  }
+
+  function replaceSummary(incident) {
+    var summary = summarize(incident);
+    var index = -1;
+    state.incidents.forEach(function (item, position) {
+      if (item.id === summary.id) index = position;
+    });
+    if (index >= 0) state.incidents[index] = summary;
+    else state.incidents.push(summary);
+  }
+
+  function loadDetail(id, quiet) {
+    if (state.source === "preview") {
+      var full = state.previewFull.filter(function (item) { return item.id === id; })[0];
+      if (full) {
+        state.details[id] = full;
+        state.focusId = id;
+        renderList();
+        renderDetail(full);
+      }
+      return Promise.resolve(full || null);
+    }
+    if (!quiet) emptyDetail("LOADING " + id, "tools/call get_incident");
+    return callTool("get_incident", { incidentId: id }).then(function (result) {
+      if (result && result.isError) throw new Error(textOf(result) || "get_incident failed");
+      var sc = result && result.structuredContent;
+      if (!sc || !sc.incident) throw new Error("get_incident returned no incident");
+      state.details[sc.incident.id] = sc.incident;
+      state.focusId = sc.incident.id;
+      replaceSummary(sc.incident);
+      state.stats = sc.stats || buildStats(state.incidents);
+      renderStats(state.stats);
+      renderList();
+      renderDetail(sc.incident);
+      return sc.incident;
+    }).catch(function (error) {
+      toast("get_incident failed: " + error.message, "error");
+      emptyDetail("DETAIL UNAVAILABLE", error.message);
+      return null;
+    });
+  }
+
+  function toggleCheck(incidentId, itemId, nextDone) {
+    if (state.source === "preview") {
+      var local = state.details[incidentId];
+      var localItem = local && local.checklist.filter(function (entry) { return entry.id === itemId; })[0];
+      if (!localItem) return;
+      localItem.done = nextDone;
+      replaceSummary(local);
+      state.stats = buildStats(state.incidents);
+      renderStats(state.stats);
+      renderList();
+      renderDetail(local);
+      toast(itemId + " → " + (nextDone ? "done" : "open") + " (local preview)", "info");
+      return;
+    }
+    callTool("toggle_checklist_item", { incidentId: incidentId, itemId: itemId, done: nextDone })
+      .then(function (result) {
+        if (result && result.isError) throw new Error(textOf(result) || "toggle failed");
+        var sc = result && result.structuredContent;
+        if (!sc || !sc.incident) throw new Error("toggle_checklist_item returned no incident");
+        state.details[incidentId] = sc.incident;
+        replaceSummary(sc.incident);
+        state.stats = sc.stats || buildStats(state.incidents);
+        renderStats(state.stats);
+        renderList();
+        renderDetail(sc.incident);
+        toast(textOf(result) || "checklist updated", "info");
+      })
+      .catch(function (error) {
+        toast("toggle failed: " + error.message, "error");
+        var incident = state.details[incidentId];
+        if (incident) renderDetail(incident);
+      });
+  }
+
+  /* ---------- boot paths ---------- */
+
+  function goPreview(reason) {
+    state.source = "preview";
+    setMode("preview", "PREVIEW");
+    foot("local preview · " + reason);
+    loadPreview();
+  }
+
+  function loadPreview() {
+    return fetch("../data/incidents.json", { cache: "no-store" })
+      .then(function (response) {
+        if (!response.ok) throw new Error("HTTP " + response.status);
+        return response.json();
+      })
+      .then(function (data) {
+        state.previewFull = data;
+        data.forEach(function (item) { state.details[item.id] = item; });
+        var summaries = data.map(summarize);
+        state.incidents = summaries;
+        state.stats = buildStats(summaries);
+        state.focusId = summaries[0] ? summaries[0].id : null;
+        renderStats(state.stats);
+        renderList();
+        renderDetail(data[0] || null);
+        toast("preview mode · " + data.length + " incidents from data/incidents.json", "info");
+      })
+      .catch(function (error) {
+        emptyDetail("PREVIEW UNAVAILABLE", "Start the demo server (python server.py) and open /demo.html. " + error.message);
+        foot("preview failed · " + error.message);
+      });
+  }
+
+  function bootstrap() {
+    window.setTimeout(function () {
+      if (state.receivedResult) return;
+      callTool("list_incidents", { limit: 20 })
+        .then(function (result) {
+          if (result && result.isError) throw new Error(textOf(result) || "list_incidents failed");
+          var sc = result && result.structuredContent;
+          if (!sc) throw new Error("list_incidents returned no structuredContent");
+          applySnapshot(sc, (sc.incidents[0] || {}).id || null);
+          if (state.focusId) return loadDetail(state.focusId, true);
+          return null;
+        })
+        .catch(function (error) {
+          toast("list_incidents failed: " + error.message, "error");
+          emptyDetail("NO DATA", "The MCP server returned no incidents. Check the server stderr log.");
+        });
+    }, 1500);
+  }
+
+  function initHost() {
+    var id = state.seq++;
+    var settled = false;
+    var timer = window.setTimeout(function () {
+      if (settled) return;
+      settled = true;
+      state.pending.delete(id);
+      goPreview("no response to ui/initialize");
+    }, 1600);
+
+    state.pending.set(id, {
+      resolve: function (result) {
+        if (settled) return;
+        settled = true;
+        window.clearTimeout(timer);
+        state.hostReady = true;
+        state.hostName = (result && result.hostInfo && result.hostInfo.name) || "mcp-host";
+        window.parent.postMessage(
+          { jsonrpc: "2.0", method: "ui/notifications/initialized", params: {} },
+          "*"
+        );
+        setMode("live", "MCP APP");
+        foot("bridge ready · " + state.hostName);
+        var theme = result && result.hostContext && result.hostContext.theme;
+        if (theme) applyTheme(theme);
+        bootstrap();
+      },
+      reject: function (error) {
+        if (settled) return;
+        settled = true;
+        window.clearTimeout(timer);
+        goPreview("ui/initialize rejected: " + (error && error.message ? error.message : "error"));
+      }
+    });
+
+    window.parent.postMessage(
+      {
+        jsonrpc: "2.0",
+        id: id,
+        method: "ui/initialize",
+        params: {
+          appInfo: { name: "incident-board", version: "0.1.0" },
+          appCapabilities: { tools: { call: true } },
+          protocolVersion: PROTOCOL_VERSION
+        }
+      },
+      "*"
+    );
+  }
+
+  /* ---------- interactions ---------- */
+
+  el.list.addEventListener("click", function (event) {
+    var row = event.target.closest(".row");
+    if (!row) return;
+    var id = row.getAttribute("data-id");
+    if (!id) return;
+    state.focusId = id;
+    renderList();
+    if (state.details[id]) renderDetail(state.details[id]);
+    else loadDetail(id);
+  });
+
+  el.detail.addEventListener("click", function (event) {
+    var button = event.target.closest(".check");
+    if (!button) return;
+    var incidentId = state.focusId;
+    var itemId = button.getAttribute("data-check");
+    if (!incidentId || !itemId) return;
+    button.setAttribute("data-busy", "true");
+    toggleCheck(incidentId, itemId, button.getAttribute("data-done") !== "true");
+  });
+
+  el.refresh.addEventListener("click", function () {
+    el.refresh.disabled = true;
+    var done = function () { el.refresh.disabled = false; };
+
+    if (state.source === "preview") {
+      loadPreview().then(done, done);
+      return;
+    }
+
+    var args = {};
+    if (state.focusId) args.focusId = state.focusId;
+    if (state.incidents.length) {
+      args.incidentIds = state.incidents.map(function (item) { return item.id; });
+    }
+    callTool("render_incident_board", args)
+      .then(function (result) {
+        if (result && result.isError) throw new Error(textOf(result) || "render failed");
+        var sc = result && result.structuredContent;
+        if (!sc) throw new Error("render_incident_board returned no structuredContent");
+        markLive("tools/call render_incident_board");
+        applySnapshot(sc, sc.focusId);
+        toast("board refreshed · " + sc.incidents.length + " rows", "info");
+      })
+      .catch(function (error) {
+        toast("refresh failed: " + error.message, "error");
+      })
+      .then(done, done);
+  });
+
+  el.send.addEventListener("click", function () {
+    var focus = state.focusId ? state.details[state.focusId] : null;
+    var prompt = focus
+      ? "针对 " + focus.id + "（" + focus.title + "）给出下一步诊断计划，优先处理未完成的检查项。"
+      : "列出当前所有 K8s 诊断事件，并按严重程度排序。";
+
+    if (state.source === "preview") {
+      toast("preview mode · open this resource inside Codex to send a message", "info");
+      return;
+    }
+    rpc("ui/message", { role: "user", content: [{ type: "text", text: prompt }] }, 8000)
+      .then(function () { toast("message sent to the model", "info"); })
+      .catch(function (error) { toast("ui/message failed: " + error.message, "error"); });
+  });
+
+  document.addEventListener("keydown", function (event) {
+    if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+    if (!state.incidents.length) return;
+    var index = -1;
+    state.incidents.forEach(function (item, position) {
+      if (item.id === state.focusId) index = position;
+    });
+    var next = event.key === "ArrowDown" ? index + 1 : index - 1;
+    if (next < 0) next = 0;
+    if (next > state.incidents.length - 1) next = state.incidents.length - 1;
+    var target = state.incidents[next];
+    if (!target) return;
+    event.preventDefault();
+    state.focusId = target.id;
+    renderList();
+    if (state.details[target.id]) renderDetail(state.details[target.id]);
+    else loadDetail(target.id);
+  });
+
+  /* ---------- start ---------- */
+
+  tickClock();
+  window.setInterval(tickClock, 1000);
+  renderStats(null);
+  renderList();
+  emptyDetail("WAITING FOR HOST", "This panel renders after render_incident_board returns structuredContent.");
+
+  var forcePreview = /[?&]preview=1/.test(window.location.search);
+  if (forcePreview) {
+    goPreview("preview=1");
+  } else if (window.parent === window) {
+    goPreview("standalone page");
+  } else {
+    initHost();
+  }
+})();
+</script>
+</body>
+</html>
