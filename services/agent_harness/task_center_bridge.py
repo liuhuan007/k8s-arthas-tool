@@ -345,6 +345,7 @@ class AgentTaskCenterBridge:
             "role_key",
             "execution_source",
             "source_name",
+            "evidence_expectation",
             "target",
             "scope",
         }

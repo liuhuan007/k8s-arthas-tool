@@ -13,7 +13,7 @@ import threading
 import time
 from typing import Any
 
-from services.agent_harness.contracts import is_unsafe_declarative_key
+from services.agent_harness.contracts import DiagnosisScope, is_unsafe_declarative_key
 from services.model_gateway.contracts import (
     ConfigAccessError,
     ModelGatewayError,
@@ -49,6 +49,8 @@ class AgentScopeRuntimeAdapter:
         timeout_seconds: int = 90,
         model_config_id: int | None = None,
         config_root: Path | None = None,
+        skill_registry: Any = None,
+        knowledge_loader: Any = None,
     ) -> None:
         if analysis_driver is not None and driver is not None and analysis_driver is not driver:
             raise ValueError("Only one AgentScope analysis driver may be configured")
@@ -74,6 +76,8 @@ class AgentScopeRuntimeAdapter:
         self._agent_factory = agent_factory
         self._timeout_seconds = timeout_seconds
         self._model_config_id = model_config_id
+        self._skill_registry = skill_registry
+        self._knowledge_loader = knowledge_loader
 
     def analyze(
         self,
@@ -147,6 +151,11 @@ class AgentScopeRuntimeAdapter:
                 agent_session_id = ":".join(
                     (platform_session_id, role.role_key, scope_key.strip())
                 )
+                skill_binding = self._resolve_skill_binding(
+                    role,
+                    sanitized_context,
+                    user_id,
+                )
                 session = factory.create_session(
                     role=role,
                     system_prompt=prompt,
@@ -154,6 +163,9 @@ class AgentScopeRuntimeAdapter:
                     config_id=self._model_config_id,
                     session_id=agent_session_id,
                     output_schema=_copy_plain(output_schema, "output_schema"),
+                    skill_directories=skill_binding["directories"],
+                    skill_digests=skill_binding["digests"],
+                    skill_root=skill_binding["root"],
                 )
                 payload = {
                     "problem": sanitized_context.get("problem", ""),
@@ -213,6 +225,75 @@ class AgentScopeRuntimeAdapter:
 
             self._agent_factory = AgentScopeAgentFactory()
         return self._agent_factory
+
+    def _resolve_skill_binding(
+        self,
+        role: DiagnosisRoleDefinition,
+        context: dict[str, Any],
+        user_id: int,
+    ) -> dict[str, Any]:
+        empty = {"directories": [], "digests": {}, "root": None}
+        scope_payload = context.get("scope")
+        if not isinstance(scope_payload, dict):
+            return empty
+        try:
+            scope = DiagnosisScope.from_dict(scope_payload)
+        except (TypeError, ValueError):
+            return empty
+        if scope.scope_type != "service":
+            return empty
+        registry = self._skill_registry
+        if registry is None:
+            from services.skill_registry import get_skill_registry
+
+            registry = get_skill_registry()
+        loader = self._knowledge_loader
+        if loader is None:
+            from services.agent_harness.knowledge_context_loader import KnowledgeContextLoader
+
+            loader = KnowledgeContextLoader(database=getattr(registry, "db", None))
+        bindings = loader.load_skill_bindings(scope, user_id)
+        cards = bindings.get("skill_cards") if isinstance(bindings, dict) else None
+        if not isinstance(cards, list):
+            return empty
+        card_digests = {}
+        for card in cards:
+            if not isinstance(card, dict):
+                continue
+            name = card.get("name")
+            digest = card.get("package_digest")
+            if (
+                isinstance(name, str)
+                and isinstance(digest, str)
+                and len(digest) == 64
+                and all(character in "0123456789abcdef" for character in digest.lower())
+            ):
+                card_digests[name.strip().lower()] = digest.lower()
+        names = [name for name in role.skill_refs if name in card_digests]
+        if not names:
+            return empty
+        is_admin = bool(
+            callable(getattr(registry, "is_admin_user", None))
+            and registry.is_admin_user(user_id)
+        )
+        directories = list(
+            registry.resolve_published_skill_directories(
+                names,
+                user_id=user_id,
+                is_admin=is_admin,
+                expected_digests={name: card_digests[name] for name in names},
+            )
+        )
+        if len(directories) != len(names):
+            raise ValueError("Service profile Skill binding is incomplete")
+        return {
+            "directories": directories,
+            "digests": {
+                str(directory): card_digests[name]
+                for name, directory in zip(names, directories)
+            },
+            "root": getattr(registry, "skill_root", None),
+        }
 
 
 def _is_driver(driver: Any) -> bool:

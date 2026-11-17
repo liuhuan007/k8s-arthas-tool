@@ -7,6 +7,7 @@ from datetime import datetime, timezone
 from typing import Any, Callable, Mapping, Optional
 
 from .contracts import CPU_STEP_EVIDENCE_TYPES, DiagnosisScope, Evidence, normalize_security_key
+from .evidence_adapter_registry import EvidenceAdapterRegistry
 
 
 _SUCCESS_STATUSES = {"success", "succeeded", "completed", "complete", "ok"}
@@ -390,14 +391,11 @@ def _parse_result_json(run_record: Mapping[str, Any]) -> dict[str, Any]:
 def _summary(run_id: str, status: str, run_record: Mapping[str, Any], result: Mapping[str, Any]) -> str:
     for value in (
         result.get("summary"),
-        result.get("message"),
         run_record.get("summary"),
-        run_record.get("message"),
     ):
         if value not in (None, ""):
-            if not isinstance(value, str):
-                raise ValueError("summary must be factual text")
-            return value
+            if isinstance(value, str):
+                return value
     return f"Task Center run {run_id} finished with status {status}"
 
 
@@ -462,9 +460,15 @@ def _artifact_metadata(artifact: Mapping[str, Any]) -> dict[str, Any]:
 
 
 class EvidenceCollector:
-    def __init__(self, owner_id: Optional[int] = None, clock: Optional[Callable[[], datetime]] = None):
+    def __init__(
+        self,
+        owner_id: Optional[int] = None,
+        clock: Optional[Callable[[], datetime]] = None,
+        adapter_registry: Optional[EvidenceAdapterRegistry] = None,
+    ):
         self.owner_id = owner_id
         self._clock = clock
+        self.adapter_registry = adapter_registry or EvidenceAdapterRegistry()
 
     def from_task_run(
         self,
@@ -573,8 +577,12 @@ class EvidenceCollector:
                     )
                 ]
             )
+        base_evidence_type = self.adapter_registry.resolve_base_type(
+            action_data.get("execution_source"),
+            action_data.get("evidence_expectation"),
+        )
         base = Evidence(
-            evidence_type="task_run",
+            evidence_type=base_evidence_type,
             source=source,
             source_ref=f"task-run:{run_id}",
             summary=_summary(run_id, status, run, result),

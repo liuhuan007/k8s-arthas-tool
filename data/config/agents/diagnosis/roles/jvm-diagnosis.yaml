@@ -7,7 +7,7 @@
   "supported_scope_types": ["service", "workload", "pod"],
   "prompt_files": ["diagnosis/roles/jvm-diagnosis.md"],
   "skill_refs": ["jvm-runtime-diagnosis"],
-  "mcp_tool_refs": [],
+  "mcp_tool_refs": ["jvm_info", "jvm_dashboard", "memory_info"],
   "tool_refs": ["jvm.runtime_snapshot", "jvm.thread_snapshot", "jvm.classloader_snapshot"],
   "routing_priority": 90,
   "collaboration_policy": {"mode": "advisory", "parallel_execution": false},

@@ -39,6 +39,7 @@ from .scope_resolver import ScopeResolver
 from .session_store import AgentSessionStore, get_agent_session_store
 from .task_center_bridge import AgentTaskCenterBridge
 from .evidence_collector import EvidenceCollector
+from .evidence_adapter_registry import EvidenceAdapterRegistry
 from .correlation_analyzer import CorrelationAnalyzer
 from .report_context import ReportContext, ReportContextError, ReportContextLoader, ReportContextNotFound
 from .report_writer import (
@@ -51,6 +52,7 @@ from .report_writer import (
 )
 from .case_promoter import CasePromotionError, CasePromoter
 from .memory_candidate_extractor import MemoryCandidateError, MemoryCandidateExtractor
+from .diagnosis_run_orchestrator import DiagnosisRunOrchestrator, DiagnosisRunState
 
 __all__ = [
     "AgentEvent",
@@ -70,11 +72,16 @@ __all__ = [
     "DiagnosisIntent",
     "DiagnosisPlan",
     "DiagnosisReport",
+    "DiagnosisRunOrchestrator",
+    "DiagnosisRunState",
+    "DiagnosisPlanningResult",
+    "DiagnosisPlanningService",
     "DiagnosisStep",
     "DiagnosisPlanner",
     "DeterministicDiagnosisReporter",
     "Evidence",
     "EvidenceCollector",
+    "EvidenceAdapterRegistry",
     "AgentCoordinator",
     "DiagnosisRoleResult",
     "AgentDelegationTask",
@@ -84,6 +91,7 @@ __all__ = [
     "MemoryCandidate",
     "MemoryCandidateError",
     "MemoryCandidateExtractor",
+    "OntologyGraphBuilder",
     "ProblemStatement",
     "ProblemAnalyzer",
     "ReportContext",
@@ -121,6 +129,9 @@ def __getattr__(name):
     if name == "DiagnosisPlanner":
         from .diagnosis_planner import DiagnosisPlanner
         return DiagnosisPlanner
+    if name == "OntologyGraphBuilder":
+        from .ontology_graph import OntologyGraphBuilder
+        return OntologyGraphBuilder
     if name == "AgentCoordinator":
         from .agent_coordinator import AgentCoordinator
         return AgentCoordinator
@@ -129,5 +140,11 @@ def __getattr__(name):
         return {
             "DiagnosisRoleResult": DiagnosisRoleResult,
             "AgentDelegationTask": AgentDelegationTask,
+        }[name]
+    if name in {"DiagnosisPlanningResult", "DiagnosisPlanningService"}:
+        from .diagnosis_planning_service import DiagnosisPlanningResult, DiagnosisPlanningService
+        return {
+            "DiagnosisPlanningResult": DiagnosisPlanningResult,
+            "DiagnosisPlanningService": DiagnosisPlanningService,
         }[name]
     raise AttributeError(name)

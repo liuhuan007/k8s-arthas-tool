@@ -4,6 +4,7 @@ import inspect
 import threading
 from collections import defaultdict
 from copy import deepcopy
+from datetime import datetime
 from typing import Any, Mapping, Optional
 
 from .capability_registry import CapabilityRegistry, get_default_capability_registry
@@ -41,6 +42,7 @@ class ActionExecutor:
         capability_registry: Optional[CapabilityRegistry] = None,
         safety_gate: Optional[SafetyGate] = None,
         bridge: Optional[AgentTaskCenterBridge] = None,
+        claim_stale_seconds: int = 120,
     ) -> None:
         self._session_store = session_store or get_agent_session_store()
         self._scope_resolver = scope_resolver or ScopeResolver()
@@ -60,6 +62,7 @@ class ActionExecutor:
             capability_registry=self._registry,
             safety_gate=self._safety_gate,
         )
+        self._claim_stale_seconds = max(1, int(claim_stale_seconds))
 
     def execute(
         self,
@@ -163,6 +166,115 @@ class ActionExecutor:
             )
         return results
 
+    def advance_current_plan(
+        self,
+        session_id: str,
+        user_id: int,
+        retry_failed: bool = False,
+    ) -> list[AgentEvent]:
+        session_key = str(session_id or "")
+        if not session_key:
+            raise ValueError("session_id is required")
+        events = self._events(session_key, int(user_id))
+        plan, plan_sequence = self._latest_plan(events, session_key)
+        results = []
+        for step in plan.steps:
+            attempt = self._current_attempt(events, step.action_id, plan_sequence)
+            terminal = self._latest_terminal(
+                events,
+                step.action_id,
+                after_sequence=plan_sequence,
+                attempt=attempt,
+            )
+            if retry_failed and terminal is not None and self._is_retryable_terminal(terminal):
+                claim_retry = getattr(self._session_store, "claim_action_retry", None)
+                if not callable(claim_retry):
+                    raise ValueError("durable action retry claim is unavailable")
+                retry_claim = claim_retry(
+                    session_key,
+                    int(user_id),
+                    plan.plan_id,
+                    step.action_id,
+                )
+                if retry_claim.get("status") not in {"claimed", "already_claimed"}:
+                    continue
+                events = self._events(session_key, int(user_id))
+                attempt = self._current_attempt(events, step.action_id, plan_sequence)
+                terminal = self._latest_terminal(
+                    events,
+                    step.action_id,
+                    after_sequence=plan_sequence,
+                    attempt=attempt,
+                )
+            if terminal is not None:
+                continue
+            waiting = self._latest_waiting(
+                events,
+                step.action_id,
+                after_sequence=plan_sequence,
+                attempt=attempt,
+            )
+            if waiting is not None:
+                results.append(self._public_event(waiting))
+                break
+            running = self._latest_running(
+                events,
+                step.action_id,
+                after_sequence=plan_sequence,
+                attempt=attempt,
+            )
+            if running is not None:
+                results.append(
+                    self._running_or_reconciliation(
+                        session_key,
+                        int(user_id),
+                        plan.plan_id,
+                        step.action_id,
+                        running,
+                        attempt,
+                    )
+                )
+                break
+            blocked = self._blocked_step_reason(step)
+            if blocked is not None:
+                reason_code, reason = blocked
+                results.append(
+                    self._persist_auto_skip(
+                        session_key,
+                        int(user_id),
+                        step,
+                        "need_action",
+                        reason_code,
+                        reason,
+                    )
+                )
+                events = self._events(session_key, int(user_id))
+                continue
+            if step.risk_level in {"high", "forbidden"}:
+                results.append(
+                    self._persist_auto_skip(
+                        session_key,
+                        int(user_id),
+                        step,
+                        "deny",
+                        "automatic_risk_denied",
+                        "automatic diagnosis does not execute high or forbidden risk actions",
+                    )
+                )
+                events = self._events(session_key, int(user_id))
+                continue
+            event = self.execute(
+                session_key,
+                step.action_id,
+                confirmed=False,
+                user_id=int(user_id),
+            )
+            results.append(event)
+            events = self._events(session_key, int(user_id))
+            if event.event_type == "need_confirmation" or event.event_type == "tool_start" or event.status == "running":
+                break
+        return results
+
     def has_pending_confirmation(self, session_id: str, action_id: str, user_id: int) -> bool:
         session = self._session_store.get_session(session_id, user_id=user_id)
         if not session or session.get("scope_corrupt"):
@@ -200,15 +312,38 @@ class ActionExecutor:
         if step is None:
             raise ValueError("unknown or stale action_id")
 
-        terminal = self._latest_terminal(events, action_id, after_sequence=plan_sequence)
+        attempt = self._current_attempt(events, action_id, plan_sequence)
+        terminal = self._latest_terminal(
+            events,
+            action_id,
+            after_sequence=plan_sequence,
+            attempt=attempt,
+        )
         if terminal is not None:
             return self._public_event(terminal)
-        waiting = self._latest_waiting(events, action_id, after_sequence=plan_sequence)
+        waiting = self._latest_waiting(
+            events,
+            action_id,
+            after_sequence=plan_sequence,
+            attempt=attempt,
+        )
         if not confirmed and waiting is not None:
             return self._public_event(waiting)
-        running = self._latest_running(events, action_id, after_sequence=plan_sequence)
+        running = self._latest_running(
+            events,
+            action_id,
+            after_sequence=plan_sequence,
+            attempt=attempt,
+        )
         if running is not None:
-            return self._public_event(running)
+            return self._running_or_reconciliation(
+                session_id,
+                user_id,
+                plan.plan_id,
+                action_id,
+                running,
+                attempt,
+            )
         blocked = self._blocked_step_reason(step)
         if blocked is not None:
             reason_code, reason = blocked
@@ -249,8 +384,8 @@ class ActionExecutor:
                 "runtime refresh changed the stable scope",
             )
 
-        expert = self._registry.get_role(step.role_key)
-        if expert is None or not self._role_supports_scope(expert, stable_scope.scope_type):
+        role = self._registry.get_role(step.role_key)
+        if role is None or not self._role_supports_scope(role, stable_scope.scope_type):
             return self._persist_rejection(
                 session_id,
                 user_id,
@@ -262,7 +397,7 @@ class ActionExecutor:
             step.execution_source,
             step.source_id,
             refreshed_scope,
-            expert,
+            role,
             user_id,
         )
         if option is None:
@@ -294,6 +429,7 @@ class ActionExecutor:
             refreshed_scope,
             plan.plan_id,
             validated_params,
+            attempt,
         )
         if confirmed and step.requires_confirmation:
             token = self._confirmation_token(waiting)
@@ -309,11 +445,19 @@ class ActionExecutor:
 
         decision = self._safety_gate.evaluate(action, refreshed_scope, user_id)
         if decision.status != "allow":
-            return self._persist_decision(session_id, user_id, step, action, decision)
+            return self._persist_decision(
+                session_id,
+                user_id,
+                plan.plan_id,
+                step,
+                action,
+                decision,
+                attempt,
+            )
 
         tool_start = AgentEvent(
             "tool_start",
-            {"action": self._public_action(action)},
+            {"action": self._public_action(action), "attempt": attempt},
             session_id=session_id,
             status="running",
             role_key=step.role_key,
@@ -393,6 +537,7 @@ class ActionExecutor:
                     "action_id": step.action_id,
                     "plan_step_id": step.plan_step_id,
                     "hypothesis_id": step.hypothesis_id,
+                    "attempt": attempt,
                 }
             )
             evidence = AgentEvent(
@@ -415,6 +560,7 @@ class ActionExecutor:
                     "reason_code": "execution_failed",
                     "reason": "Task Center execution failed",
                     "action": self._public_action(action),
+                    "attempt": attempt,
                 },
                 session_id=session_id,
                 status="failed",
@@ -443,9 +589,11 @@ class ActionExecutor:
         self,
         session_id: str,
         user_id: int,
+        plan_id: str,
         step: PlanStep,
         action: dict[str, Any],
         decision: SafetyDecision,
+        attempt: int,
     ) -> AgentEvent:
         payload = decision.to_dict()
         confirmation = dict(payload.get("confirmation") or {})
@@ -456,6 +604,7 @@ class ActionExecutor:
         payload["confirmation"] = confirmation
         payload["reason"] = decision.message
         payload["action"] = self._public_action(action)
+        payload["attempt"] = int(attempt)
         if decision.required_action:
             payload["action_required"] = dict(decision.required_action)
         if decision.status == "need_confirmation" and not token:
@@ -473,8 +622,19 @@ class ActionExecutor:
             plan_step_id=step.plan_step_id,
             action_id=step.action_id,
         )
-        self._session_store.append_event(session_id, event, user_id=user_id)
-        return self._public_event(event)
+        claim_action = getattr(self._session_store, "claim_action", None)
+        if not callable(claim_action):
+            raise ValueError("durable action claim is unavailable")
+        claim = claim_action(
+            session_id,
+            user_id,
+            plan_id,
+            step.action_id,
+            event,
+        )
+        if claim.get("status") in {"claimed", "already_claimed"} and claim.get("event"):
+            return self._public_event(claim["event"])
+        raise ValueError("safety decision action claim failed")
 
     def _persist_rejection(
         self,
@@ -571,6 +731,11 @@ class ActionExecutor:
                     "status": event_type,
                     "reason_code": reason_code,
                     "reason": reason,
+                    "attempt": self._current_attempt(
+                        events,
+                        current_step.action_id,
+                        plan_sequence,
+                    ),
                     "action": {
                         "action_id": current_step.action_id,
                         "plan_step_id": current_step.plan_step_id,
@@ -587,6 +752,18 @@ class ActionExecutor:
                 plan_step_id=current_step.plan_step_id,
                 action_id=current_step.action_id,
             )
+            claim_method = getattr(self._session_store, "claim_action", None)
+            if callable(claim_method):
+                claim = claim_method(
+                    session_id,
+                    user_id,
+                    plan.plan_id,
+                    current_step.action_id,
+                    event,
+                )
+                if claim.get("status") in {"claimed", "already_claimed"} and claim.get("event"):
+                    return self._public_event(claim["event"])
+                raise ValueError("automatic action claim failed")
             self._session_store.append_event(session_id, event, user_id=user_id)
             return self._public_event(event)
 
@@ -597,7 +774,40 @@ class ActionExecutor:
         return step.blocking_reason_code, "CPU diagnostic step is blocked by the authoritative plan"
 
     def _events(self, session_id: str, user_id: int) -> list[dict[str, Any]]:
-        return self._session_store.list_events(session_id, user_id=user_id, limit=500)
+        def paged(after_sequence: int = 0) -> list[dict[str, Any]]:
+            events = []
+            cursor = max(0, int(after_sequence))
+            while True:
+                batch = self._session_store.list_events(
+                    session_id,
+                    user_id=user_id,
+                    after_sequence=cursor,
+                    limit=5000,
+                )
+                if not batch:
+                    return events
+                events.extend(batch)
+                next_cursor = int(batch[-1].get("sequence_no") or cursor)
+                if next_cursor <= cursor or len(batch) < 5000:
+                    return events
+                cursor = next_cursor
+
+        current_plan_events = getattr(self._session_store, "list_current_plan_events", None)
+        if callable(current_plan_events):
+            return current_plan_events(session_id, user_id=user_id)
+        recent_events = getattr(self._session_store, "list_recent_events", None)
+        if callable(recent_events):
+            latest_plan = recent_events(
+                session_id,
+                user_id=user_id,
+                limit=1,
+                event_type="plan",
+            )
+            if latest_plan:
+                plan_sequence = int(latest_plan[-1].get("sequence_no") or 0)
+                return paged(max(0, plan_sequence - 1))
+            return paged()
+        return paged()
 
     def _latest_plan(
         self,
@@ -619,16 +829,31 @@ class ActionExecutor:
             raise ValueError("no active persisted plan exists")
         return plan, int(plan_event.get("sequence_no") or 0)
 
-    @staticmethod
+    @classmethod
     def _latest_terminal(
+        cls,
         events: list[dict[str, Any]],
         action_id: str,
         after_sequence: int = 0,
+        attempt: Optional[int] = None,
     ) -> Optional[dict[str, Any]]:
         for event in reversed(events):
             if int(event.get("sequence_no") or 0) <= after_sequence:
                 continue
             if event.get("action_id") != action_id:
+                continue
+            if event.get("type") in {
+                "confirmation",
+                "action_retry",
+                "action_reconciliation_confirmed",
+            }:
+                continue
+            if attempt is not None and cls._event_attempt(
+                events,
+                event,
+                action_id,
+                after_sequence,
+            ) != attempt:
                 continue
             if event.get("type") == "need_confirmation":
                 return None
@@ -643,34 +868,66 @@ class ActionExecutor:
             return None
         return None
 
-    @staticmethod
+    @classmethod
     def _latest_running(
+        cls,
         events: list[dict[str, Any]],
         action_id: str,
         after_sequence: int = 0,
+        attempt: Optional[int] = None,
     ) -> Optional[dict[str, Any]]:
         for event in reversed(events):
             if int(event.get("sequence_no") or 0) <= after_sequence:
                 continue
             if event.get("action_id") != action_id:
                 continue
+            if event.get("type") in {
+                "confirmation",
+                "action_retry",
+                "action_reconciliation_confirmed",
+            }:
+                continue
+            if attempt is not None and cls._event_attempt(
+                events,
+                event,
+                action_id,
+                after_sequence,
+            ) != attempt:
+                continue
             if event.get("type") == "tool_start" and event.get("status") == "running":
                 return event
             return None
         return None
 
-    @staticmethod
+    @classmethod
     def _latest_waiting(
+        cls,
         events: list[dict[str, Any]],
         action_id: str,
         after_sequence: int = 0,
+        attempt: Optional[int] = None,
     ) -> Optional[dict[str, Any]]:
         for event in reversed(events):
             if int(event.get("sequence_no") or 0) <= after_sequence:
                 continue
-            if event.get("action_id") == action_id and event.get("type") == "need_confirmation":
+            if event.get("action_id") != action_id:
+                continue
+            if event.get("type") in {
+                "confirmation",
+                "action_retry",
+                "action_reconciliation_confirmed",
+            }:
+                continue
+            if attempt is not None and cls._event_attempt(
+                events,
+                event,
+                action_id,
+                after_sequence,
+            ) != attempt:
+                continue
+            if event.get("type") == "need_confirmation":
                 return event
-            if event.get("action_id") == action_id and event.get("type") in {
+            if event.get("type") in {
                 "tool_start",
                 "evidence",
                 "deny",
@@ -680,6 +937,105 @@ class ActionExecutor:
             }:
                 return None
         return None
+
+    @classmethod
+    def _current_attempt(
+        cls,
+        events: list[dict[str, Any]],
+        action_id: str,
+        plan_sequence: int,
+    ) -> int:
+        attempt = 1
+        for event in events:
+            if int(event.get("sequence_no") or 0) <= plan_sequence:
+                continue
+            if event.get("action_id") != action_id or event.get("type") != "action_retry":
+                continue
+            payload = event.get("payload") if isinstance(event.get("payload"), dict) else {}
+            try:
+                attempt = max(attempt, int(payload.get("attempt") or 1))
+            except (TypeError, ValueError):
+                continue
+        return attempt
+
+    @classmethod
+    def _event_attempt(
+        cls,
+        events: list[dict[str, Any]],
+        event: dict[str, Any],
+        action_id: str,
+        plan_sequence: int,
+    ) -> int:
+        payload = event.get("payload") if isinstance(event.get("payload"), dict) else {}
+        try:
+            explicit = int(payload.get("attempt") or 0)
+        except (TypeError, ValueError):
+            explicit = 0
+        if explicit > 0:
+            return explicit
+        attempt = 1
+        event_sequence = int(event.get("sequence_no") or 0)
+        for marker in events:
+            sequence_no = int(marker.get("sequence_no") or 0)
+            if sequence_no <= plan_sequence or sequence_no > event_sequence:
+                continue
+            if marker.get("action_id") != action_id or marker.get("type") != "action_retry":
+                continue
+            marker_payload = marker.get("payload") if isinstance(marker.get("payload"), dict) else {}
+            try:
+                attempt = max(attempt, int(marker_payload.get("attempt") or 1))
+            except (TypeError, ValueError):
+                continue
+        return attempt
+
+    @staticmethod
+    def _is_retryable_terminal(event: dict[str, Any]) -> bool:
+        if event.get("type") == "failed":
+            return True
+        if event.get("type") == "need_action":
+            payload = event.get("payload") if isinstance(event.get("payload"), dict) else {}
+            return payload.get("reason_code") == "action_claim_reconciliation_required"
+        if event.get("type") != "evidence":
+            return False
+        failed = {"failed", "cancelled", "corrupt", "error"}
+        if str(event.get("status") or "").lower() in failed:
+            return True
+        payload = event.get("payload") if isinstance(event.get("payload"), dict) else {}
+        if str(payload.get("status") or "").lower() in failed:
+            return True
+        evidence_items = payload.get("evidence_items")
+        return isinstance(evidence_items, list) and any(
+            isinstance(item, dict) and str(item.get("status") or "").lower() in failed
+            for item in evidence_items
+        )
+
+    def _running_or_reconciliation(
+        self,
+        session_id: str,
+        user_id: int,
+        plan_id: str,
+        action_id: str,
+        running: dict[str, Any],
+        attempt: int,
+    ) -> AgentEvent:
+        payload = running.get("payload") if isinstance(running.get("payload"), dict) else {}
+        if str(running.get("run_id") or payload.get("run_id") or ""):
+            return self._public_event(running)
+        marker = getattr(self._session_store, "mark_action_reconciliation_required", None)
+        if not callable(marker):
+            return self._public_event(running)
+        result = marker(
+            session_id,
+            user_id,
+            plan_id,
+            action_id,
+            int(running.get("sequence_no") or 0),
+            int(attempt),
+            stale_after_seconds=self._claim_stale_seconds,
+        )
+        if result.get("status") in {"marked", "existing"} and result.get("event"):
+            return self._public_event(result["event"])
+        return self._public_event(running)
 
     @staticmethod
     def _confirmation_token(event: Optional[dict[str, Any]]) -> str:
@@ -707,11 +1063,11 @@ class ActionExecutor:
         return step.source_id
 
     @staticmethod
-    def _role_supports_scope(expert: Any, scope_type: str) -> bool:
-        supports_scope = getattr(expert, "supports_scope", None)
+    def _role_supports_scope(role: Any, scope_type: str) -> bool:
+        supports_scope = getattr(role, "supports_scope", None)
         if callable(supports_scope):
             return bool(supports_scope(scope_type))
-        return scope_type in tuple(getattr(expert, "supported_scope_types", ()) or ())
+        return scope_type in tuple(getattr(role, "supported_scope_types", ()) or ())
 
     @staticmethod
     def _action_from_step(
@@ -720,6 +1076,7 @@ class ActionExecutor:
         scope: DiagnosisScope,
         plan_id: str,
         params: Optional[dict[str, Any]] = None,
+        attempt: int = 1,
     ) -> dict[str, Any]:
         target = scope.to_dict()
         params = params if params is not None else step.to_dict()["params"]
@@ -727,6 +1084,8 @@ class ActionExecutor:
             "session_id": session_id,
             "plan_id": plan_id,
             "action_id": step.action_id,
+            "attempt": int(attempt),
+            "execution_key": f"{session_id}:{step.plan_step_id}:{int(attempt)}",
             "plan_step_id": step.plan_step_id,
             "hypothesis_id": step.hypothesis_id,
             "role_key": step.role_key,
@@ -755,6 +1114,8 @@ class ActionExecutor:
             "params",
             "timeout_seconds",
             "evidence_expectation",
+            "attempt",
+            "execution_key",
         }
         return {key: deepcopy(value) for key, value in action.items() if key in allowed}
 
@@ -812,4 +1173,4 @@ class ActionExecutor:
     def _action_lock(cls, session_id: str, action_id: str) -> threading.Lock:
         key = (session_id, action_id)
         with cls._locks_guard:
-            return cls._locks[key]
+            return cls._locks.setdefault(key, threading.RLock())

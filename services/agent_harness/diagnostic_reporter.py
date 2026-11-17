@@ -30,11 +30,11 @@ class DeterministicDiagnosisReporter:
         else:
             root_cause = "No authoritative evidence is available to support a root cause."
             summary = "The report remains evidence-limited."
-        recommendations = (
-            ["Collect the missing authoritative evidence before confirming a root cause."]
-            if unresolved
-            else ["Review the correlated evidence window and confirm the supported hypothesis."]
-        )
+        recommendations = self._optimization_recommendations(inferences)
+        if unresolved:
+            recommendations.insert(0, "Collect the missing authoritative evidence before confirming a root cause.")
+        elif not recommendations:
+            recommendations.append("Review the correlated evidence window and confirm the supported hypothesis.")
         next_actions = (
             ["Resolve each unresolved evidence item before taking a high-impact action."]
             if unresolved
@@ -48,6 +48,30 @@ class DeterministicDiagnosisReporter:
             "recommendations": recommendations,
             "next_actions": next_actions,
         }
+
+    @staticmethod
+    def _optimization_recommendations(inferences: List[Any]) -> List[str]:
+        recommendations_by_hypothesis = {
+            "business_thread_hotspot": "优先优化已定位的热点业务方法，检查无界循环、重复计算、序列化和缓存命中率，并用短时 profiler 对比优化前后 CPU 占用。",
+            "lock_spin_or_contention": "检查热点线程共享锁、CAS 自旋和线程池竞争，缩小临界区并降低共享状态写入频率。",
+            "gc_cpu_pressure": "结合 GC 日志和对象分配速率检查堆容量、晋升压力与大对象分配，先降低分配速率再评估 JVM 参数调整。",
+            "traffic_or_queue_growth": "核对流量、队列积压和线程池饱和度，优先限流或削峰，并按实际吞吐校准线程池与下游容量。",
+        }
+        result = []
+        for item in inferences:
+            if not isinstance(item, Mapping):
+                continue
+            if int(item.get("confidence") or 0) <= 0:
+                continue
+            supporting = item.get("supporting_evidence_ids")
+            contradicting = item.get("contradicting_evidence_ids")
+            if contradicting and not supporting:
+                continue
+            hypothesis_id = str(item.get("hypothesis_id") or "").strip()
+            recommendation = recommendations_by_hypothesis.get(hypothesis_id)
+            if recommendation and recommendation not in result:
+                result.append(recommendation)
+        return result
 
     def build_content(self, analysis: Dict[str, Any], reason: str = "") -> str:
         problem = analysis.get("problem") or {}
@@ -102,10 +126,10 @@ class DeterministicDiagnosisReporter:
     def _symptom_label(self, symptom_type: str) -> str:
         return {
             "cpu_high": "CPU 飙高",
-            "slow_request": "接口响应慢",
-            "memory": "内存异常",
-            "gc": "GC 异常",
-            "thread": "线程异常",
+            "application_slow": "接口响应慢",
+            "memory_oom": "内存异常",
+            "gc_pressure": "GC 异常",
+            "thread_deadlock": "线程异常",
             "unknown": "未知症状",
         }.get(symptom_type, symptom_type.replace("_", " "))
 
@@ -122,25 +146,25 @@ class DeterministicDiagnosisReporter:
                 "对热点线程执行 `thread <id>` 查看完整栈，判断是否业务循环、锁竞争或 GC 线程。",
                 "如热点不稳定，再进行短时 profiler 采样并保存火焰图证据。",
             ],
-            "slow_request": [
+            "application_slow": [
                 "先确认 Pod CPU、内存、线程池是否有明显饱和。",
                 "使用 `trace` 缩小慢请求耗时方法，优先选择低流量窗口。",
                 "使用 `watch` 观察关键入参与返回值，验证是否下游依赖或数据量异常。",
                 "沉淀慢调用链路、耗时方法和复现条件，形成诊断案例。",
             ],
-            "memory": [
+            "memory_oom": [
                 "先执行 `dashboard` 和内存概览确认堆、非堆、GC 压力。",
                 "低风险查看对象增长趋势，避免直接在高峰期 heapdump。",
                 "必要时经确认后执行 heapdump，并记录 dump 文件路径与触发条件。",
                 "结合类加载、缓存、集合大小和最近发布变更判断泄漏来源。",
             ],
-            "gc": [
+            "gc_pressure": [
                 "先执行 `dashboard` 观察 GC 次数、耗时和堆使用曲线。",
                 "检查 GC 日志或 JVM 参数，确认收集器与堆大小配置。",
                 "关联流量、对象分配峰值和 Full GC 时间点。",
                 "输出调参建议前先保留 GC 日志与内存快照证据。",
             ],
-            "thread": [
+            "thread_deadlock": [
                 "执行 `thread` 查看线程状态分布。",
                 "执行 `thread --state BLOCKED` 或死锁检测命令定位阻塞链。",
                 "对关键线程抓取完整栈，确认锁对象、等待资源和业务入口。",
@@ -158,9 +182,9 @@ class DeterministicDiagnosisReporter:
     def _default_evidence(self, symptom_type: str) -> List[str]:
         return {
             "cpu_high": ["jvm.dashboard", "thread.top"],
-            "slow_request": ["trace", "watch"],
-            "memory": ["jvm.memory", "heap.summary"],
-            "gc": ["jvm.gc", "dashboard"],
-            "thread": ["thread", "thread.deadlock"],
+            "application_slow": ["trace", "watch"],
+            "memory_oom": ["jvm.memory", "heap.summary"],
+            "gc_pressure": ["jvm.gc", "dashboard"],
+            "thread_deadlock": ["thread", "thread.deadlock"],
             "unknown": ["dashboard", "pod.metrics"],
         }.get(symptom_type, ["dashboard", "pod.metrics"])

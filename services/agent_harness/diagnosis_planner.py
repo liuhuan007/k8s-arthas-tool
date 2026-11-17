@@ -119,10 +119,20 @@ class DiagnosisPlanner:
                     }
                 )
 
+        selection_sources = []
+        if not candidates:
+            hint_candidates, selection_sources = self._build_context_hint_candidates(
+                context,
+                hypotheses,
+                options,
+            )
+            candidates.extend(hint_candidates)
+
         ordered = sorted(
             candidates,
             key=lambda item: (
                 -item["hypothesis_priority"],
+                item.get("selection_priority", 99),
                 item["risk_priority"],
                 item["source_priority"],
                 item["source_id"],
@@ -156,8 +166,157 @@ class DiagnosisPlanner:
             status="active",
             created_at=datetime.now(timezone.utc).isoformat(),
             steps=unique,
-            metadata={"step_count": len(unique)},
+            metadata={
+                "step_count": len(unique),
+                **({"selection_sources": selection_sources} if selection_sources else {}),
+            },
         )
+
+    def _build_context_hint_candidates(
+        self,
+        context: ContextBundle,
+        hypotheses: Mapping[str, Mapping[str, Any]],
+        available_options: Mapping[tuple[str, str, str], CapabilityOption],
+    ) -> tuple[list[dict[str, Any]], list[str]]:
+        analysis = context.problem_analysis if isinstance(context.problem_analysis, Mapping) else {}
+        ontology_hints = analysis.get("capability_refs")
+        if not isinstance(ontology_hints, (list, tuple)):
+            ontology_hints = []
+        retrieved = context.retrieved_context if isinstance(context.retrieved_context, Mapping) else {}
+        ontology_source = "ontology"
+        if not ontology_hints:
+            ontology_hints = self._graph_capability_hints(retrieved.get("ontology_graph"))
+            ontology_source = "ontology_graph"
+        memory_refs = retrieved.get("skill_refs")
+        if not isinstance(memory_refs, (list, tuple)):
+            memory_refs = []
+        memory_refs = [str(item).strip() for item in memory_refs if str(item).strip()]
+        hypothesis_id = next(iter(hypotheses), "h1")
+        candidates = []
+        selection_sources = []
+        seen = set()
+
+        def add_option(option: CapabilityOption, source: str, hint: Mapping[str, Any] | None = None):
+            if option.source_id in seen:
+                return
+            params = hint.get("params", {}) if isinstance(hint, Mapping) else {}
+            try:
+                normalized_params = self._validate_params(params, option.parameters_schema)
+            except ValueError:
+                return
+            role_key = option.role_key or "diagnosis-orchestrator-role"
+            action_seed = {
+                "session_id": context.session_id,
+                "scope_key": context.scope_key,
+                "hypothesis_id": hypothesis_id,
+                "role_key": role_key,
+                "source": option.source,
+                "source_id": option.source_id,
+                "params": normalized_params,
+            }
+            action_id = "act-" + hashlib.sha256(
+                json.dumps(action_seed, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+            ).hexdigest()[:24]
+            step = PlanStep(
+                action_id=action_id,
+                plan_step_id="step-" + action_id[4:],
+                hypothesis_id=hypothesis_id,
+                role_key=role_key,
+                execution_source=option.source,
+                source_id=option.source_id,
+                params=normalized_params,
+                risk_level=option.risk_level,
+                requires_confirmation=option.risk_level in {"medium", "high"},
+                evidence_expectation=self._expectation(
+                    (hint or {}).get("evidence_expectation") or option.evidence_expectation
+                ),
+                timeout_seconds=self._authoritative_timeout(option),
+                display={
+                    "name": option.name,
+                    "description": option.description,
+                    "category": option.category,
+                    "version": option.version,
+                },
+            )
+            seen.add(option.source_id)
+            candidates.append(
+                {
+                    "hypothesis_id": hypothesis_id,
+                    "hypothesis_priority": self._hypothesis_priority(hypotheses[hypothesis_id]),
+                    "selection_priority": 0 if source in {"ontology", "ontology_graph"} else 1,
+                    "risk_priority": _RISK_PRIORITY.get(option.risk_level, 99),
+                    "source_priority": SOURCE_PRIORITY[option.source],
+                    "source_id": option.source_id,
+                    "step": step,
+                }
+            )
+            selection_sources.append(source)
+
+        options = sorted(
+            available_options.values(),
+            key=lambda option: (SOURCE_PRIORITY.get(option.source, 99), option.source_id),
+        )
+        for hint in ontology_hints:
+            if not isinstance(hint, Mapping):
+                continue
+            source = str(hint.get("source") or "").strip().lower()
+            reference_id = str(hint.get("reference_id") or "").strip()
+            if not source or not reference_id:
+                continue
+            for option in options:
+                if option.source != source:
+                    continue
+                if option.reference_id != reference_id and option.source_id != reference_id:
+                    continue
+                add_option(option, ontology_source, hint)
+                break
+
+        for reference_id in memory_refs:
+            for option in options:
+                if option.reference_type != "skill":
+                    continue
+                if option.reference_id != reference_id and option.name != reference_id:
+                    continue
+                add_option(option, "service_memory")
+                break
+        return candidates, selection_sources
+
+    @staticmethod
+    def _graph_capability_hints(graph: Any) -> list[dict[str, Any]]:
+        if not isinstance(graph, Mapping):
+            return []
+        nodes = {
+            str(node.get("id")): node
+            for node in graph.get("nodes", [])
+            if isinstance(node, Mapping) and node.get("id")
+        }
+        hints = []
+        seen = set()
+        edges = graph.get("edges", ())
+        if not isinstance(edges, (list, tuple)):
+            edges = ()
+        for edge in edges:
+            if not isinstance(edge, Mapping) or edge.get("relation") != "can_use":
+                continue
+            target_id = str(edge.get("target") or "")
+            node = nodes.get(target_id)
+            attributes = node.get("attributes") if isinstance(node, Mapping) else {}
+            if not isinstance(attributes, Mapping):
+                continue
+            source = str(attributes.get("source") or "").strip().lower()
+            reference_id = str(attributes.get("reference_id") or "").strip()
+            if not source or not reference_id or (source, reference_id) in seen:
+                continue
+            seen.add((source, reference_id))
+            hint = {
+                "source": source,
+                "reference_id": reference_id,
+            }
+            for key in ("evidence_expectation", "risk_level"):
+                if attributes.get(key):
+                    hint[key] = attributes[key]
+            hints.append(hint)
+        return hints[:50]
 
     def _build_cpu_high_plan(
         self,
@@ -306,7 +465,7 @@ class DiagnosisPlanner:
     def _hypotheses(self, context: ContextBundle, results: list[DiagnosisRoleResult]) -> dict[str, dict[str, Any]]:
         raw = context.problem_analysis.get("hypotheses")
         hypotheses = {}
-        if isinstance(raw, list):
+        if isinstance(raw, (list, tuple)):
             for index, item in enumerate(raw, 1):
                 if not isinstance(item, Mapping):
                     continue

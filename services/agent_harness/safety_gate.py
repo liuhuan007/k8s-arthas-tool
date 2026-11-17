@@ -377,6 +377,36 @@ class AgentEventConfirmationStore:
             ).fetchone()
             if not owner:
                 raise ValueError("confirmation session is not owned by user")
+            action_id = _safe_text(binding.get("action_id")) or None
+            issued_rows = connection.execute(
+                """SELECT id, payload_json FROM agent_events
+                   WHERE session_id = ? AND event_type = 'confirmation'
+                     AND status = 'issued'
+                     AND ((action_id IS NULL AND ? IS NULL) OR action_id = ?)
+                   ORDER BY sequence_no DESC""",
+                (session_id, action_id, action_id),
+            ).fetchall()
+            for row in issued_rows:
+                try:
+                    existing_payload = json.loads(row[1])
+                    existing_expires_at = datetime.fromisoformat(
+                        str(existing_payload.get("expires_at") or "")
+                    )
+                except (TypeError, ValueError, json.JSONDecodeError):
+                    continue
+                if existing_expires_at.tzinfo is None or existing_expires_at.utcoffset() is None:
+                    existing_expires_at = existing_expires_at.replace(tzinfo=timezone.utc)
+                else:
+                    existing_expires_at = existing_expires_at.astimezone(timezone.utc)
+                if (
+                    _safe_text(existing_payload.get("binding_hash")) == binding_hash
+                    and existing_expires_at > now
+                ):
+                    return {
+                        "token": row[0],
+                        "expires_at": existing_expires_at.isoformat(),
+                        "single_use": True,
+                    }
             token = ""
             for _ in range(8):
                 candidate = self._token_factory()
@@ -399,7 +429,7 @@ class AgentEventConfirmationStore:
                             0,
                             "confirmation",
                             "issued",
-                            _safe_text(binding.get("action_id")) or None,
+                            action_id,
                             json.dumps(payload, ensure_ascii=False, sort_keys=True),
                             now.isoformat(),
                         ),
@@ -581,10 +611,10 @@ class SafetyGate:
 
         role_key = _safe_text(action.get("role_key")).strip()
         try:
-            expert = self._registry.get_role(role_key)
+            role = self._registry.get_role(role_key)
         except Exception:
-            expert = None
-        if expert is None:
+            role = None
+        if role is None:
             return self._decision(
                 "deny",
                 "role_not_declared",
@@ -597,7 +627,7 @@ class SafetyGate:
                 source,
                 action.get("source_id") if action.get("source_id") not in (None, "") else action.get("id"),
                 scope,
-                expert,
+                role,
                 user_id,
             )
         except (TypeError, ValueError):

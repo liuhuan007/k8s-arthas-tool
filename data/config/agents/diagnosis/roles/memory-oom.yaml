@@ -7,7 +7,7 @@
   "supported_scope_types": ["service", "workload", "pod"],
   "prompt_files": ["diagnosis/roles/memory-oom.md"],
   "skill_refs": ["memory-leak-analysis"],
-  "mcp_tool_refs": [],
+  "mcp_tool_refs": ["memory_info", "jvm_info", "jvm_dashboard"],
   "tool_refs": ["jvm.memory_snapshot", "profiler.allocation_profile", "workload.memory_snapshot"],
   "routing_priority": 100,
   "collaboration_policy": {"mode": "advisory", "parallel_execution": false},

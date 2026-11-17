@@ -34,7 +34,7 @@ def test_analyze_uses_context_service_when_message_has_no_service():
     )
 
     assert result["problem"]["service_key"]["service_name"] == "payment-service"
-    assert result["symptom"]["type"] == "slow_request"
+    assert result["symptom"]["type"] == "application_slow"
 
 
 def test_analyze_unknown_symptom_stays_low_risk_snapshot_first():
@@ -64,7 +64,7 @@ def test_analyze_cluster_inspection_scope():
         scope=DiagnosisScope(scope_type="cluster", cluster_name="prod"),
     )
 
-    assert result["symptom"]["type"] == "cluster_inspection"
+    assert result["symptom"]["type"] == "inspection"
     assert result["missing_context"] == []
 
 
@@ -79,5 +79,5 @@ def test_analyze_logs_and_pod_symptoms():
     logs = ProblemAnalyzer().analyze("application logs show repeated errors", scope=pod_scope)
     pod = ProblemAnalyzer().analyze("pod is CrashLoopBackOff", scope=pod_scope)
 
-    assert logs["symptom"]["type"] == "logs_error"
-    assert pod["symptom"]["type"] == "k8s_pod"
+    assert logs["symptom"]["type"] == "log_error"
+    assert pod["symptom"]["type"] == "workload_unhealthy"

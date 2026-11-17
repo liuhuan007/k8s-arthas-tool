@@ -2,6 +2,7 @@ import re
 from typing import Any, Dict, Optional
 
 from .contracts import DiagnosisIntent, DiagnosisScope, Hypothesis, ProblemStatement, Symptom
+from .ontology_classifier import OntologyClassifier
 
 
 class ProblemAnalyzer:
@@ -14,6 +15,9 @@ class ProblemAnalyzer:
         "cpu_profile",
     ]
 
+    def __init__(self, ontology_classifier: Optional[OntologyClassifier] = None) -> None:
+        self._ontology_classifier = ontology_classifier or OntologyClassifier()
+
     def analyze(
         self,
         message: str,
@@ -22,9 +26,12 @@ class ProblemAnalyzer:
     ) -> Dict[str, Any]:
         context = context or {}
         diagnosis_scope = self._resolve_scope(message, context, scope)
-        symptom = self._classify_symptom(message, diagnosis_scope)
-        intent = DiagnosisIntent(type="root_cause_analysis")
-        hypotheses = self._default_hypotheses(symptom)
+        classification = self._ontology_classifier.classify(message, diagnosis_scope)
+        symptom = Symptom(**classification["symptom"])
+        intent = DiagnosisIntent(**classification["intent"])
+        hypotheses = [Hypothesis(**item) for item in classification.get("hypotheses") or []]
+        if not hypotheses:
+            hypotheses = self._default_hypotheses(symptom)
         problem = ProblemStatement(raw_text=message, scope=diagnosis_scope)
         result = {
             "problem": problem.to_dict(),
@@ -32,9 +39,14 @@ class ProblemAnalyzer:
             "intent": intent.to_dict(),
             "hypotheses": [hypothesis.to_dict() for hypothesis in hypotheses],
             "missing_context": self._missing_context(diagnosis_scope),
+            "constraints": list(classification.get("constraints") or []),
+            "secondary_intents": list(classification.get("secondary_intents") or []),
+            "capability_refs": list(classification.get("capability_refs") or []),
+            "ontology": dict(classification.get("ontology") or {}),
         }
-        if symptom.type == "cpu_high":
-            result["required_evidence"] = list(self.CPU_HIGH_REQUIRED_EVIDENCE)
+        required_evidence = list(classification.get("required_evidence") or [])
+        if required_evidence:
+            result["required_evidence"] = required_evidence
         return result
 
     def _resolve_scope(
@@ -150,14 +162,14 @@ class ProblemAnalyzer:
                 ),
             ]
         hypotheses = {
-            "slow_request": ("Latency is concentrated in application or dependency calls", 65, ["trace", "watch"]),
-            "memory": ("Object growth or leakage is creating memory pressure", 60, ["jvm.memory", "heap.summary"]),
-            "gc": ("GC frequency or pause time is abnormal", 60, ["jvm.gc", "dashboard"]),
-            "thread": ("Threads are blocked or deadlocked", 60, ["thread", "thread.deadlock"]),
-            "logs_error": ("Application errors identify the failing component", 60, ["pod.logs", "error.summary"]),
-            "k8s_pod": ("Pod lifecycle or scheduling state is unhealthy", 60, ["pod.status", "pod.events"]),
+            "application_slow": ("Latency is concentrated in application or dependency calls", 65, ["trace", "watch"]),
+            "memory_oom": ("Object growth or leakage is creating memory pressure", 60, ["jvm.memory", "heap.summary"]),
+            "gc_pressure": ("GC frequency or pause time is abnormal", 60, ["jvm.gc", "dashboard"]),
+            "thread_deadlock": ("Threads are blocked or deadlocked", 60, ["thread", "thread.deadlock"]),
+            "log_error": ("Application errors identify the failing component", 60, ["pod.logs", "error.summary"]),
+            "workload_unhealthy": ("Pod lifecycle or scheduling state is unhealthy", 60, ["pod.status", "pod.events"]),
             "node_resource": ("Node resource pressure is degrading workloads", 60, ["node.metrics", "node.conditions"]),
-            "cluster_inspection": ("Cluster health has one or more degraded resources", 55, ["cluster.resources", "cluster.events"]),
+            "inspection": ("Cluster health has one or more degraded resources", 55, ["cluster.resources", "cluster.events"]),
         }
         title, confidence, evidence = hypotheses.get(
             symptom.type,

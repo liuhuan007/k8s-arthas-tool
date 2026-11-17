@@ -499,23 +499,23 @@ class CapabilityRegistry:
     def list_available(
         self,
         scope: DiagnosisScope,
-        expert: Any,
+        role: Any,
         user_id: int,
     ) -> list[CapabilityOption]:
         return [
             option
-            for option in self.list_candidates(scope, expert, user_id)
+            for option in self.list_candidates(scope, role, user_id)
             if option.available
         ]
 
     def list_candidates(
         self,
         scope: DiagnosisScope,
-        expert: Any,
+        role: Any,
         user_id: int,
     ) -> list[CapabilityOption]:
         scope = self._validate_scope(scope)
-        expert = self._validate_role(expert)
+        role = self._validate_role(role)
 
         refreshed_scope = self._scope_resolver.resolve(scope, user_id)
         authorized, authorization_message = self._authorization(scope, user_id)
@@ -523,7 +523,7 @@ class CapabilityRegistry:
         candidates.extend(
             self._normalize_task_center_rows(
                 _safe_rows(self._call_provider(self._task_center_provider, user_id, refreshed_scope)),
-                expert,
+                role,
                 refreshed_scope,
                 user_id,
                 authorized,
@@ -533,7 +533,7 @@ class CapabilityRegistry:
         candidates.extend(
             self._normalize_skill_rows(
                 _safe_rows(self._call_provider(self._skill_provider, user_id, refreshed_scope)),
-                expert,
+                role,
                 refreshed_scope,
                 authorized,
                 authorization_message,
@@ -542,7 +542,7 @@ class CapabilityRegistry:
         candidates.extend(
             self._normalize_mcp_rows(
                 _safe_rows(self._call_provider(self._mcp_registration_provider, user_id, refreshed_scope)),
-                expert,
+                role,
                 refreshed_scope,
                 user_id,
                 authorized,
@@ -552,7 +552,7 @@ class CapabilityRegistry:
         candidates.extend(
             self._normalize_platform_rows(
                 _safe_rows(self._call_provider(self._platform_tool_provider, user_id, refreshed_scope)),
-                expert,
+                role,
                 refreshed_scope,
                 authorized,
                 authorization_message,
@@ -565,12 +565,12 @@ class CapabilityRegistry:
         source: str,
         source_id: Any,
         scope: DiagnosisScope,
-        expert: Any,
+        role: Any,
         user_id: int,
     ) -> Optional[CapabilityOption]:
         normalized_source = _safe_text(source).strip().lower()
         normalized_id = _safe_text(source_id).strip()
-        for option in self.list_candidates(scope, expert, user_id):
+        for option in self.list_candidates(scope, role, user_id):
             if option.source == normalized_source and option.source_id == normalized_id:
                 return option
         return None
@@ -591,7 +591,7 @@ class CapabilityRegistry:
     def _normalize_task_center_rows(
         self,
         rows: Iterable[Mapping[str, Any]],
-        expert: Any,
+        role: Any,
         scope: DiagnosisScope,
         user_id: int,
         authorized: bool,
@@ -646,12 +646,7 @@ class CapabilityRegistry:
                     "distribution_required",
                     "tool package is not distributed to the current target",
                 )
-            if not reason_code and source == "diagnosis_capability":
-                reason_code, reason_message = (
-                    "execution_adapter_missing",
-                    "Task Center diagnosis capability executor is not connected",
-                )
-            elif not reason_code and not self._task_center_adapter_id(source_id):
+            if not reason_code and not self._task_center_adapter_id(source_id):
                 reason_code, reason_message = (
                     "execution_adapter_missing",
                     "Task Center has no execution adapter for this source ID",
@@ -663,6 +658,8 @@ class CapabilityRegistry:
                     "source_revision_missing",
                     "authoritative source revision digest is unavailable",
                 )
+            if not reason_code and source == "diagnosis_capability":
+                reason_code, reason_message = self._evidence_adapter_reason(source, row)
 
             reference_type = (
                 "skill" if _safe_text(row.get("reference_type")) == "skill" else "tool"
@@ -673,7 +670,7 @@ class CapabilityRegistry:
                 source_id=source_id,
                 reference_type=reference_type,
                 reference_id=reference_id,
-                expert=expert,
+                role=role,
                 scope=scope,
                 authorized=authorized,
                 authorization_message=authorization_message,
@@ -685,7 +682,7 @@ class CapabilityRegistry:
     def _normalize_skill_rows(
         self,
         rows: Iterable[Mapping[str, Any]],
-        expert: Any,
+        role: Any,
         scope: DiagnosisScope,
         authorized: bool,
         authorization_message: str,
@@ -707,11 +704,13 @@ class CapabilityRegistry:
                     "execution_adapter_missing",
                     "Skill is not mapped to a Task Center diagnosis capability",
                 )
-            else:
+            elif not self._valid_revision_digest(row.get("source_revision_digest")):
                 initial_reason = (
-                    "execution_adapter_missing",
-                    "Task Center diagnosis capability executor is not connected",
+                    "source_revision_missing",
+                    "authoritative diagnosis capability revision is unavailable",
                 )
+            else:
+                initial_reason = self._evidence_adapter_reason("diagnosis_capability", row)
             options.append(
                 self._build_option(
                     row,
@@ -719,7 +718,7 @@ class CapabilityRegistry:
                     source_id=source_id,
                     reference_type="skill",
                     reference_id=_safe_text(row.get("name"), source_id),
-                    expert=expert,
+                    role=role,
                     scope=scope,
                     authorized=authorized,
                     authorization_message=authorization_message,
@@ -731,7 +730,7 @@ class CapabilityRegistry:
     def _normalize_mcp_rows(
         self,
         rows: Iterable[Mapping[str, Any]],
-        expert: Any,
+        role: Any,
         scope: DiagnosisScope,
         user_id: int,
         authorized: bool,
@@ -819,6 +818,8 @@ class CapabilityRegistry:
                         "source_revision_missing",
                         "authoritative MCP source revision digest is unavailable",
                     )
+                if not reason[0]:
+                    reason = self._evidence_adapter_reason("mcp_tool", row)
                 options.append(
                     self._build_option(
                         row,
@@ -826,7 +827,7 @@ class CapabilityRegistry:
                         source_id=f"{registration_id}:{tool_name or 'invalid'}",
                         reference_type="mcp_tool",
                         reference_id=tool_name,
-                        expert=expert,
+                        role=role,
                         scope=scope,
                         authorized=authorized,
                         authorization_message=authorization_message,
@@ -838,7 +839,7 @@ class CapabilityRegistry:
     def _normalize_platform_rows(
         self,
         rows: Iterable[Mapping[str, Any]],
-        expert: Any,
+        role: Any,
         scope: DiagnosisScope,
         authorized: bool,
         authorization_message: str,
@@ -870,7 +871,7 @@ class CapabilityRegistry:
                         row.get("reference_id") or row.get("name"),
                         source_id,
                     ),
-                    expert=expert,
+                    role=role,
                     scope=scope,
                     authorized=authorized,
                     authorization_message=authorization_message,
@@ -887,7 +888,7 @@ class CapabilityRegistry:
         source_id: str,
         reference_type: str,
         reference_id: str,
-        expert: Any,
+        role: Any,
         scope: DiagnosisScope,
         authorized: bool,
         authorization_message: str,
@@ -895,13 +896,13 @@ class CapabilityRegistry:
     ) -> CapabilityOption:
         reason_code, reason_message = initial_reason
         declared = self._role_declares(
-            expert,
+            role,
             source,
             reference_type,
             reference_id,
             source_id,
         )
-        scope_allowed = self._role_supports_scope(expert, scope.scope_type)
+        scope_allowed = self._role_supports_scope(role, scope.scope_type)
         if not authorized:
             reason_code, reason_message = (
                 "unauthorized_scope",
@@ -911,6 +912,7 @@ class CapabilityRegistry:
             "",
             "distribution_required",
             "execution_adapter_missing",
+            "evidence_adapter_missing",
             "mcp_disconnected",
             "source_revision_missing",
             "target_unresolved",
@@ -967,6 +969,7 @@ class CapabilityRegistry:
             evidence_expectation=_sanitize_evidence(
                 _first_public_value(
                     row.get("evidence_expectation"),
+                    _json_list(row.get("evidence_expectations_json")),
                     row.get("evidence_schema"),
                     default=[],
                 )
@@ -980,7 +983,7 @@ class CapabilityRegistry:
             available=not bool(reason_code),
             unavailable_reason=unavailable,
             source_snapshot=snapshot,
-            role_key=_safe_text(getattr(expert, "role_key", "")),
+            role_key=_safe_text(getattr(role, "role_key", "")),
             reference_type=reference_type,
             reference_id=reference_id,
             runtime=_safe_text(row.get("runtime")),
@@ -1092,7 +1095,33 @@ class CapabilityRegistry:
         return get_user_tool_options(user_id=user_id)
 
     def _default_skill_provider(self, user_id: int, **_: Any) -> Iterable[Mapping[str, Any]]:
-        return db.fetch_all("SELECT * FROM skill_registry ORDER BY name, version, id")
+        from api.task_center import get_user_tool_options
+
+        options = get_user_tool_options(
+            user_id=user_id,
+            source_filter="diagnosis_capability",
+        )
+        capabilities = {
+            _safe_text(option.get("source_id") or option.get("capability_id") or option.get("id")): option
+            for option in options
+        }
+        rows = []
+        for skill in db.fetch_all("SELECT * FROM skill_registry ORDER BY name, version, id"):
+            row = dict(skill)
+            capability_id = _safe_text(row.get("capability_id")).strip()
+            option = capabilities.get(capability_id)
+            if option:
+                row.update({
+                    "category": option.get("category") or row.get("category"),
+                    "risk_level": option.get("risk_level") or row.get("risk_level"),
+                    "parameters_schema": option.get("parameters_schema") or row.get("parameters_schema"),
+                    "source_revision_digest": option.get("source_revision_digest") or "",
+                    "runtime": option.get("runtime") or "arthas",
+                })
+                if not row.get("evidence_expectations_json"):
+                    row["evidence_expectation"] = option.get("evidence_expectation") or []
+            rows.append(row)
+        return rows
 
     def _default_mcp_registration_provider(
         self,
@@ -1152,36 +1181,36 @@ class CapabilityRegistry:
             raise ValueError("scope must be a DiagnosisScope")
         return DiagnosisScope.from_dict(scope.to_dict())
 
-    def _validate_role(self, expert: Any) -> Any:
-        if expert is None:
+    def _validate_role(self, role: Any) -> Any:
+        if role is None:
             raise ValueError("role is required")
-        if _safe_text(getattr(expert, "status", "")).strip().lower() != "published":
+        if _safe_text(getattr(role, "status", "")).strip().lower() != "published":
             raise ValueError("role must be published")
-        if not _safe_text(getattr(expert, "role_key", "")).strip():
+        if not _safe_text(getattr(role, "role_key", "")).strip():
             raise ValueError("role_key is required")
-        return expert
+        return role
 
-    def _role_supports_scope(self, expert: Any, scope_type: str) -> bool:
-        if hasattr(expert, "supports_scope"):
-            return bool(expert.supports_scope(scope_type))
-        return scope_type in tuple(getattr(expert, "supported_scope_types", ()) or ())
+    def _role_supports_scope(self, role: Any, scope_type: str) -> bool:
+        if hasattr(role, "supports_scope"):
+            return bool(role.supports_scope(scope_type))
+        return scope_type in tuple(getattr(role, "supported_scope_types", ()) or ())
 
     def _role_declares(
         self,
-        expert: Any,
+        role: Any,
         source: str,
         reference_type: str,
         reference_id: str,
         source_id: str,
     ) -> bool:
         if reference_type == "skill":
-            declared = tuple(getattr(expert, "skill_refs", ()) or ())
+            declared = tuple(getattr(role, "skill_refs", ()) or ())
             return _safe_text(reference_id) in {
                 _safe_text(item) for item in declared if _safe_text(item)
             }
         elif reference_type == "mcp_tool":
-            declared = tuple(getattr(expert, "mcp_tool_refs", ()) or ()) + tuple(
-                getattr(expert, "tool_refs", ()) or ()
+            declared = tuple(getattr(role, "mcp_tool_refs", ()) or ()) + tuple(
+                getattr(role, "tool_refs", ()) or ()
             )
             normalized_reference = _safe_text(reference_id)
             return normalized_reference in {
@@ -1189,7 +1218,7 @@ class CapabilityRegistry:
             } or f"mcp_tool:{normalized_reference}" in {
                 _safe_text(item) for item in declared if _safe_text(item)
             }
-        declared = tuple(getattr(expert, "tool_refs", ()) or ())
+        declared = tuple(getattr(role, "tool_refs", ()) or ())
         immutable_reference = f"{source}:{source_id}"
         return immutable_reference in {
             _safe_text(item) for item in declared if _safe_text(item)
@@ -1219,6 +1248,22 @@ class CapabilityRegistry:
             len(digest) == 64
             and all(character in "0123456789abcdef" for character in digest)
         )
+
+    @staticmethod
+    def _evidence_adapter_reason(
+        source: str,
+        row: Mapping[str, Any],
+    ) -> tuple[str, str]:
+        from .evidence_adapter_registry import EvidenceAdapterRegistry
+
+        expectation = row.get("evidence_expectation")
+        if expectation in (None, ""):
+            expectation = _json_list(row.get("evidence_expectations_json"))
+        try:
+            EvidenceAdapterRegistry().resolve_base_type(source, expectation)
+        except ValueError as exc:
+            return "evidence_adapter_missing", str(exc)
+        return "", ""
 
     def _target_required(self, scope: DiagnosisScope) -> bool:
         return scope.scope_type in {"service", "workload", "pod"}

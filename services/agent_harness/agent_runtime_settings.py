@@ -11,6 +11,14 @@ class AgentRuntimeSettings:
     timeout_seconds: int = 90
     model_config_id: int | None = None
 
+    def safe_summary(self) -> dict[str, int | str | None]:
+        """Return runtime settings without exposing credentials or paths."""
+        return {
+            "runtime_name": self.runtime_name,
+            "timeout_seconds": self.timeout_seconds,
+            "model_config_id": self.model_config_id,
+        }
+
     @classmethod
     def from_env(cls, environ: Mapping[str, str] | None = None):
         values = os.environ if environ is None else environ

@@ -7,7 +7,7 @@
   "supported_scope_types": ["service", "workload", "pod"],
   "prompt_files": ["diagnosis/roles/thread-concurrency.md"],
   "skill_refs": ["thread-concurrency-analysis"],
-  "mcp_tool_refs": [],
+  "mcp_tool_refs": ["deadlock_detect", "thread_stack", "thread_dump"],
   "tool_refs": ["jvm.thread_snapshot", "profiler.lock_profile"],
   "routing_priority": 100,
   "collaboration_policy": {"mode": "advisory", "parallel_execution": false},

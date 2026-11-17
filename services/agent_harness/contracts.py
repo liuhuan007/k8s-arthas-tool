@@ -133,6 +133,7 @@ EVIDENCE_TYPES = frozenset(
     {
         "task_run",
         "arthas_output",
+        "mcp_result",
         "profiler_artifact",
         "jfr",
         "heapdump",
@@ -184,6 +185,7 @@ _EVIDENCE_ATTRIBUTE_FIELDS = {
             "failure_code",
         }
     ),
+    "mcp_result": _CPU_RUN_ATTRIBUTE_FIELDS,
     "profiler_artifact": frozenset(
         {"name", "path", "type", "format", "mime_type", "size", "sha256", "available", "status", "external_ref"}
     ),
@@ -207,7 +209,8 @@ _EVIDENCE_ATTRIBUTE_FIELDS = {
     "kubernetes_event": frozenset(
         {"reason", "event_type", "count", "first_observed_at", "last_observed_at"}
     ),
-    "arthas_output": frozenset({"class_name", "method_name", "event_type", "duration_ms", "count"}),
+    "arthas_output": _CPU_RUN_ATTRIBUTE_FIELDS
+    | frozenset({"class_name", "method_name", "event_type", "duration_ms", "count"}),
     "diagnosis_case": frozenset(),
     "service_memory": frozenset(),
 }
@@ -878,6 +881,7 @@ class ContextBundle:
     previous_plan_summaries: tuple[Mapping[str, Any], ...] = ()
     created_at: str = field(default_factory=lambda: datetime.now().isoformat())
     metadata: Mapping[str, Any] = field(default_factory=dict)
+    retrieved_context: Mapping[str, Any] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         raw_scope = _safe_context_value(dict(self.scope or {}))
@@ -887,8 +891,9 @@ class ContextBundle:
         scope_key = str(self.scope_key or _stable_key_from_payload(raw_scope))
         runtime_target = _safe_context_value(dict(self.runtime_target or {}))
         analysis = _safe_context_value(dict(self.problem_analysis or {}))
+        retrieved_context = _safe_context_value(dict(self.retrieved_context or {}))
         metadata = _safe_context_value(dict(self.metadata or {}))
-        if not all(isinstance(item, dict) for item in (runtime_target, analysis, metadata)):
+        if not all(isinstance(item, dict) for item in (runtime_target, analysis, retrieved_context, metadata)):
             raise ValueError("ContextBundle fields must contain safe objects")
 
         def freeze_summaries(value):
@@ -910,6 +915,7 @@ class ContextBundle:
         object.__setattr__(self, "event_summaries", freeze_summaries(self.event_summaries))
         object.__setattr__(self, "previous_hypotheses", freeze_summaries(self.previous_hypotheses))
         object.__setattr__(self, "previous_plan_summaries", freeze_summaries(self.previous_plan_summaries))
+        object.__setattr__(self, "retrieved_context", _freeze_context_value(retrieved_context))
         object.__setattr__(self, "metadata", _freeze_context_value(metadata))
 
     @staticmethod
@@ -934,6 +940,7 @@ class ContextBundle:
             "event_summaries": _thaw_context_value(self.event_summaries),
             "previous_hypotheses": _thaw_context_value(self.previous_hypotheses),
             "previous_plan_summaries": _thaw_context_value(self.previous_plan_summaries),
+            "retrieved_context": _thaw_context_value(self.retrieved_context),
             "created_at": self.created_at,
             "metadata": _thaw_context_value(self.metadata),
         }

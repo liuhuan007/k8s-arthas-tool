@@ -8,7 +8,7 @@ from services.model_gateway import ModelClient
 
 
 class LLMClient:
-    """Preserve Expert Framework chat/classify signatures without owning transport."""
+    """Preserve Diagnosis Role chat/classify signatures without owning transport."""
 
     def __init__(
         self,

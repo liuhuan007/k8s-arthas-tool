@@ -7,7 +7,7 @@
   "supported_scope_types": ["service", "workload", "pod", "cluster", "incident"],
   "prompt_files": ["diagnosis/roles/k8s-workload.md"],
   "skill_refs": ["workload-health-analysis"],
-  "mcp_tool_refs": [],
+  "mcp_tool_refs": ["pod_status", "pod_metrics"],
   "tool_refs": ["workload.status_snapshot", "workload.event_snapshot", "workload.resource_snapshot"],
   "routing_priority": 100,
   "collaboration_policy": {"mode": "advisory", "parallel_execution": false},

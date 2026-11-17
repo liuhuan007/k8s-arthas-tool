@@ -167,6 +167,17 @@ def load_current_plan(
         persisted_scope = DiagnosisScope.from_dict(session["scope"])
     except (TypeError, ValueError) as exc:
         raise ReportContextError("corrupt_session_scope") from exc
+    current_plan_events = getattr(store, "list_current_plan_events", None)
+    if callable(current_plan_events):
+        events = current_plan_events(session_id, user_id=user_id)
+        plan_event = next(
+            (event for event in events if event.get("type") == "plan"),
+            None,
+        )
+        if plan_event is None:
+            raise ReportContextError("current_plan_missing")
+        plan = _plan_from_event(plan_event, session_id, persisted_scope.stable_key())
+        return session, events, plan_event, plan
     database = getattr(store, "_db", None)
     plan_event = None
     if database is not None and hasattr(database, "fetch_one"):
@@ -180,15 +191,48 @@ def load_current_plan(
         if row:
             plan_event = store._event_from_row(row)
     if plan_event is None:
-        events = store.list_events(session_id, user_id=user_id, limit=5000)
+        events = _list_all_events(store, session_id, user_id)
         plan_event = next((event for event in reversed(events) if event.get("type") == "plan"), None)
     if plan_event is None:
         raise ReportContextError("current_plan_missing")
     plan = _plan_from_event(plan_event, session_id, persisted_scope.stable_key())
     plan_sequence = int(plan_event.get("sequence_no") or 0)
     events = [plan_event]
-    events.extend(store.list_events(session_id, user_id=user_id, after_sequence=plan_sequence, limit=5000))
+    events.extend(
+        _list_all_events(
+            store,
+            session_id,
+            user_id,
+            after_sequence=plan_sequence,
+        )
+    )
     return session, events, plan_event, plan
+
+
+def _list_all_events(
+    store: AgentSessionStore,
+    session_id: str,
+    user_id: int,
+    *,
+    after_sequence: int = 0,
+    page_size: int = 5000,
+) -> list[dict[str, Any]]:
+    events = []
+    cursor = max(0, int(after_sequence))
+    while True:
+        batch = store.list_events(
+            session_id,
+            user_id=user_id,
+            after_sequence=cursor,
+            limit=page_size,
+        )
+        if not batch:
+            return events
+        events.extend(batch)
+        next_cursor = int(batch[-1].get("sequence_no") or cursor)
+        if next_cursor <= cursor or len(batch) < page_size:
+            return events
+        cursor = next_cursor
 
 
 def _events_before_plan(store: AgentSessionStore, session_id: str, user_id: int, plan_sequence: int) -> list[dict[str, Any]]:
@@ -198,11 +242,15 @@ def _events_before_plan(store: AgentSessionStore, session_id: str, user_id: int,
             """SELECT e.* FROM agent_events e
                JOIN agent_sessions s ON s.id = e.session_id
                WHERE e.session_id = ? AND s.user_id = ? AND e.sequence_no <= ?
-               ORDER BY e.sequence_no DESC LIMIT 5000""",
+               ORDER BY e.sequence_no ASC""",
             (session_id, user_id, plan_sequence),
         )
-        return [store._event_from_row(row) for row in reversed(rows)]
-    return store.list_events(session_id, user_id=user_id, limit=5000)
+        return [store._event_from_row(row) for row in rows]
+    return [
+        event
+        for event in _list_all_events(store, session_id, user_id)
+        if int(event.get("sequence_no") or 0) <= plan_sequence
+    ]
 
 
 def load_hypotheses(plan_event: Mapping[str, Any], plan: DiagnosisPlan) -> list[dict[str, Any]]:

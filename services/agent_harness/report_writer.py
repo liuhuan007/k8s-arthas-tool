@@ -88,7 +88,7 @@ _REPORT_JSON_KEYS = {
     "report_created_at",
     "report_finished_at",
     "plan_id",
-    "participating_experts",
+    "participating_roles",
     "facts",
     "inferences",
     "correlation_inferences",
@@ -463,14 +463,14 @@ def _validate_report_projection(
     if severity not in {"low", "medium", "high", "critical"}:
         raise ReportDataCorruptError("report data is corrupt")
     tags = _bounded_ids(payload.get("tags"), allow_empty=False)
-    experts = payload.get("participating_experts")
-    if not isinstance(experts, list) or len(experts) > 50:
+    roles = payload.get("participating_roles")
+    if not isinstance(roles, list) or len(roles) > 50:
         raise ReportDataCorruptError("report data is corrupt")
-    normalized_experts = []
-    for expert in experts:
-        if not isinstance(expert, dict) or set(expert) != {"role_key", "status"}:
+    normalized_roles = []
+    for role in roles:
+        if not isinstance(role, dict) or set(role) != {"role_key", "status"}:
             raise ReportDataCorruptError("report data is corrupt")
-        normalized_experts.append({"role_key": _validate_narrative_text(expert["role_key"], 120), "status": _validate_narrative_text(expert["status"], 40)})
+        normalized_roles.append({"role_key": _validate_narrative_text(role["role_key"], 120), "status": _validate_narrative_text(role["status"], 40)})
     summary = _validate_narrative_text(payload.get("summary"))
     root_cause = _validate_narrative_text(payload.get("root_cause"))
     root_cause_summary = _validate_narrative_text(payload.get("root_cause_summary"))
@@ -505,7 +505,7 @@ def _validate_report_projection(
         "report_created_at": payload["report_created_at"],
         "report_finished_at": payload["report_finished_at"],
         "plan_id": plan_id,
-        "participating_experts": normalized_experts,
+        "participating_roles": normalized_roles,
         "facts": facts,
         "inferences": inferences,
         "correlation_inferences": correlation_inferences,
@@ -665,6 +665,42 @@ class ReportWriter:
         allocation = self._allocate(session_id, user_id, first=False)
         return self._run_generation(allocation, user_id)
 
+    def recover_stale_generation(
+        self,
+        session_id: str,
+        user_id: int,
+        stale_after_seconds: int = 300,
+    ) -> dict[str, Any]:
+        now = datetime.now(timezone.utc)
+        with self.database.connection() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            row = connection.execute(
+                """SELECT r.id, r.created_at, r.status FROM diagnosis_reports r
+                   JOIN agent_sessions s ON s.id = r.session_id
+                   WHERE r.session_id = ? AND s.user_id = ?
+                   ORDER BY r.version DESC LIMIT 1""",
+                (session_id, user_id),
+            ).fetchone()
+            if not row or row["status"] != "generating":
+                raise ReportConflictError("no stale report generation exists")
+            try:
+                created_at = datetime.fromisoformat(str(row["created_at"] or ""))
+            except (TypeError, ValueError) as exc:
+                raise ReportConflictError("report generation timestamp is invalid") from exc
+            if created_at.tzinfo is None or created_at.utcoffset() is None:
+                created_at = created_at.replace(tzinfo=timezone.utc)
+            else:
+                created_at = created_at.astimezone(timezone.utc)
+            if (now - created_at).total_seconds() < max(1, int(stale_after_seconds)):
+                raise ReportConflictError("report generation is still in progress")
+            connection.execute(
+                """UPDATE diagnosis_reports
+                   SET status = 'failed', error_message = ?, finished_at = ?
+                   WHERE id = ? AND status = 'generating'""",
+                ("stale report generation recovered", now.isoformat(), row["id"]),
+            )
+        return self.regenerate(session_id, user_id)
+
     def list_reports(self, session_id: str, user_id: int) -> list[dict[str, Any]]:
         rows = self.database.fetch_all(
             """SELECT r.* FROM diagnosis_reports r
@@ -735,6 +771,7 @@ class ReportWriter:
             "status": projection["status"],
             "finished_at": projection["finished_at"],
             "error_message": projection["error_message"],
+            "created_at": projection["created_at"],
         }
 
     def _allocate(self, session_id: str, user_id: int, first: bool) -> dict[str, Any]:
@@ -869,7 +906,7 @@ class ReportWriter:
             "report_created_at": allocation["created_at"],
             "report_finished_at": None,
             "plan_id": context.plan.plan_id,
-            "participating_experts": self._participating_experts(context),
+            "participating_roles": self._participating_roles(context),
             "facts": facts,
             "inferences": sections["inferences"],
             "correlation_inferences": correlation_inferences,
@@ -945,7 +982,7 @@ class ReportWriter:
         }
 
     @staticmethod
-    def _participating_experts(context: ReportContext) -> list[dict[str, Any]]:
+    def _participating_roles(context: ReportContext) -> list[dict[str, Any]]:
         keys = {str(getattr(step, "role_key", "") or "") for step in context.plan.steps}
         result = []
         for item in context.role_results:
