@@ -27,6 +27,7 @@ from .cpu_profile import (
     parse_collapsed_file,
     parse_collapsed_stacks,
 )
+from .gc_log import GcLogFacts, GcLogParseError, parse_gc_log
 from .thread_dump import (
     DeadlockCycle,
     HotFrame,
@@ -41,6 +42,8 @@ __all__ = [
     "CpuProfileFacts",
     "CpuProfileParseError",
     "DeadlockCycle",
+    "GcLogFacts",
+    "GcLogParseError",
     "HotFrame",
     "LockContention",
     "ThreadDumpFacts",
@@ -49,4 +52,5 @@ __all__ = [
     "analyze_thread_dump",
     "parse_collapsed_file",
     "parse_collapsed_stacks",
+    "parse_gc_log",
 ]
