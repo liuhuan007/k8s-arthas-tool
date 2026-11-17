@@ -6,6 +6,8 @@ This file provides guidance to Codex (Codex.ai/code) when working with code in t
 
 K8s Arthas Tool is a Java performance diagnosis platform for Kubernetes Pods. It combines Alibaba Arthas and async-profiler with kubectl to enable zero-intrusion diagnostics without code changes or service restarts.
 
+**Agent entry point**: `llms.txt` at the repository root (also served at `GET /llms.txt` by the running app) is the curated index for AI agents — access paths (MCP stdio / MCP-over-HTTP / REST), the governed action chain, the diagnosis capability surface, current agent autonomy limits, and the authoritative doc map. Read it before exploring the codebase.
+
 ## Common Commands
 
 ### Development

@@ -4,6 +4,8 @@
 
 K8s Arthas Tool is a Java performance diagnosis platform for Kubernetes Pods, combining Alibaba Arthas + async-profiler with kubectl to enable zero-intrusion diagnostics. It's a Flask-based web application with SQLite storage, supporting multi-user authentication (Flask-Login + bcrypt), RBAC (admin/user roles), audit logging, and per-user cluster isolation.
 
+**Agent entry point**: `llms.txt` at the repository root (also served at `GET /llms.txt` by the running app) is the curated index for AI agents — access paths (MCP stdio / MCP-over-HTTP / REST), the governed action chain, the diagnosis capability surface, current agent autonomy limits, and the authoritative doc map. Read it before exploring the codebase.
+
 ## Common Commands
 
 ### Development

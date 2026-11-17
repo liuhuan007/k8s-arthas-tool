@@ -161,6 +161,23 @@ def serve_external_links():
         return {'error': str(e)}, 500, {'Content-Type': 'application/json'}
 
 
+@app.route('/llms.txt')
+def serve_llms_txt():
+    """Agent-facing system index following the llms.txt convention.
+
+    Served without authentication, like /api/health: it documents the access
+    contract and must be readable before an agent can authenticate. It contains
+    no credentials, cluster names or connection identifiers by construction.
+    """
+    path = Path(Config.BASE_DIR) / 'llms.txt'
+    try:
+        text = path.read_text(encoding='utf-8')
+    except OSError:
+        return Response('llms.txt is not available\n', status=404,
+                        mimetype='text/plain; charset=utf-8')
+    return Response(text, mimetype='text/plain; charset=utf-8')
+
+
 @app.route('/external_proxy/<link_id>/')
 @login_required
 def external_proxy(link_id):

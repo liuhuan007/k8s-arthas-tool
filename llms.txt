@@ -1,0 +1,233 @@
+# K8s Arthas 智能诊断平台
+
+> 面向 Kubernetes 的 Java/JVM 性能诊断平台。通过 kubectl 把 Alibaba Arthas 与 async-profiler 送进目标 Pod，实现零侵入诊断——不改代码、不重启服务。所有真实动作都经统一治理链执行并留痕，可被外部 Agent 通过 MCP 或 REST 驱动。
+
+本文件是给 **AI Agent 读的入口索引**。它回答两个问题：这个系统是什么、以及怎么安全地访问它。
+链接分两类，已在每条标注：`[HTTP]` 是运行中实例的端点，`[repo]` 是仓库内文档路径（不通过 HTTP 提供）。
+
+---
+
+## 30 秒速览
+
+| 项 | 值 |
+|---|---|
+| 技术栈 | Python 3.11+ / Flask / SQLite（单文件 WAL）/ 原生 JavaScript（无框架）/ kubectl / Arthas / async-profiler |
+| 默认监听 | `127.0.0.1:5005`（环境变量 `HOST` / `PORT` 覆盖；容器内以 `--host 0.0.0.0 --port 5005` 启动） |
+| 部署形态 | **单实例、单控制进程**。不支持多副本 / HA / 共享 SQLite |
+| 数据库 | **仅支持空库重建**。检测到旧库或不兼容库时 fail closed，不做原位 `ALTER TABLE` 升级 |
+| Agent 运行时 | 默认 `builtin`（确定性单编排器）；`agentscope==2.0.4.post1` 为同进程可选项，须精确锁版，缺失或错版即 fail closed，不静默回退 |
+| 健康检查 | `[HTTP] GET /api/health` —— 无需认证；仅在启动预检与全部运行时服务就绪后返回 ready |
+| 认证 | 会话 Cookie。`[HTTP] POST /api/auth/login`，body `{username, password, auth_type}`；`auth_type` 支持本地与 LDAP |
+
+**给 Agent 的第一条建议**：先 `GET /api/health` 确认 ready，再走下面的访问路径。不要假设服务已就绪。
+
+---
+
+## Agent 访问方式（三条路径，按推荐度排序）
+
+### 1. MCP over stdio —— 本地 Agent 客户端首选
+
+`[repo] services/mcp_server.py`，MCP Server 名为 `arthas-diagnosis`。
+
+```bash
+python services/mcp_server.py     # 需先 pip install mcp
+```
+
+供 Claude Desktop / Cursor / Codex 等本地客户端以 stdio 方式接入。
+
+### 2. MCP over HTTP —— 远端 Agent 首选
+
+`[repo] api/mcp_proxy.py`。令牌直接置于路径中，支持 Streamable HTTP 与 SSE：
+
+```
+[HTTP] /mcp/<token>            GET|POST|PUT|DELETE|OPTIONS
+[HTTP] /mcp/<token>/sse        GET|OPTIONS          # SSE 流
+[HTTP] /mcp/<token>/message    POST|OPTIONS         # 单数与复数两种路径均可
+[HTTP] /mcp/<token>/messages   POST|OPTIONS
+```
+
+令牌生命周期管理（需登录会话）：
+
+```
+[HTTP] GET|POST   /api/mcp/tokens                 # 列出 / 创建
+[HTTP] DELETE     /api/mcp/tokens/<token_id>
+[HTTP] POST       /api/mcp/tokens/<token_id>/toggle   # 启用 / 停用
+[HTTP] POST       /api/mcp/tokens/<token_id>/bind     # 绑定作用域
+[HTTP] GET        /api/mcp/config/<token_id>          # 取客户端配置
+```
+
+令牌是**稳定作用域**的：过期、停用或空 allowlist 的令牌会被拒绝，不会降级为全量权限。
+
+### 3. REST 形式的 MCP 工具调用
+
+`[repo] api/mcp_standard.py`。**同时需要**登录会话**和**一个自有稳定作用域令牌（`token_id` 查询参数）；只返回该令牌 allowlist 内的工具。
+
+```
+[HTTP] GET  /api/mcp/v1/tools?token_id=<id>              # 列出可用工具
+[HTTP] POST /api/mcp/v1/tools/<tool_name>/call           # 调用单个工具
+[HTTP] POST /api/mcp/v1/execute                          # 执行
+```
+
+### 4. 完整 REST API（人工工作台与深度集成）
+
+304 条路由，分布在下列蓝图。除非需要 MCP 未覆盖的能力，Agent 应优先用上面三条路径。
+
+| 前缀 | 蓝图 | 职责 |
+|---|---|---|
+| `/api/auth` | auth | 登录 / 登出 / 改密 / 当前用户 / 认证配置 |
+| `/api/clusters`、`/api/users`、`/api/audit-logs` | clusters, users, audit | 集群 CRUD 与连通性测试、用户与集群授权、审计日志查询 |
+| `/api/diagnosis` | diagnosis | 人工诊断工作台：快速诊断、场景执行、结果与产物 |
+| `/api/tasks` | task_center + task_batch | **治理链终点**：任务定义、执行、run 记录；批量远程操作 |
+| `/api/toolbox` | toolbox | 工具箱分发与版本管理 |
+| `/api/skills` | skills | Skill 导入 / 校验 / 发布 / 版本 |
+| `/api/hotfix` | hotfix | 热更新：jad → 编辑/上传 → mc → redefine → 验证 |
+| `/api/knowledge` | knowledge | 知识与记忆候选 |
+| `/api/cli` | cli | 结构化 CLI 适配层 |
+| `/api/agent` | agent | Agent 会话与诊断 run（见下） |
+
+Agent 会话与诊断推进：
+
+```
+[HTTP] POST /api/agent/sessions/<session_id>/run    # 推进一次诊断 run
+```
+
+触发词为 `start` / `resume` / `retry_failed` / `confirmation_granted` / `task_run_updated`。
+
+---
+
+## 安全边界：受治理动作链（**Agent 必读**）
+
+任何入口——诊断中心页面、Agent 计划、MCP 受控调用——的真实执行都**必须**收敛到这一条链，不存在旁路：
+
+```
+CapabilityRegistry → SafetyGate → ActionExecutor → Task Center → task_logs.id（对外 run_id）→ Evidence
+```
+
+含义与后果：
+
+- **每个真实动作都有唯一 `run_id`**，且满足 `task_logs.id == API 对外 run_id == Evidence 的 source run ref`。无法给出 `run_id` 的"执行结果"不是真实执行。
+- **SafetyGate fail closed**。风险分级为 `low` / `medium` / `high` / `forbidden`。
+  - 低风险自动执行集：`jvm_dashboard`、`thread_top`、`thread_stack`、`jvm_info`
+  - `profiler_cpu` 属中风险，**必须经用户显式确认**，Agent 不得自主执行
+  - 确认卡由服务端下发 `action_id`；客户端只能提交确认，**不得改写参数或目标**
+- **幂等**：同一已持久化 `action_id` 的并发、重复确认或页面重试，最多产生一个真实 run；重放已完成请求返回原终态，不再次执行。
+- **模型输出不是事实**。报告强制分层为 `facts` / `inferences` / `unresolved_items`；模型或角色产生的文本只能作为 `inference`，不能独立成为事实。
+- **不得泄露**：公共 API、AgentEvent、Evidence 与报告中都不允许出现 MCP token、模型密钥、`connection_id`、原始敏感命令输出或 provider 错误详情。
+
+### Agent 能力边界的现实约束
+
+平台**采集**的工件远多于它**理解**的工件。当前已被解析为结构化事实的只有线程 dump（按状态计数、结构化栈帧、`thread -b` 阻塞检测）。CPU 火焰图、JFR、GC 日志、heap dump 目前主要是**产出并下载**，后端不解析其内容。
+
+因此 Agent 可以自主完成：低风险快照采集与编排、线程状态分布统计、阈值型异常检测、跨 Pod 横向对比、证据归集与报告骨架生成。
+Agent **不应**声称能自主完成：火焰图热点归因、GC 调优决策、内存泄漏定位、锁竞争因果判断——这些当前缺少结构化事实支撑，需人工判读工件。给出这类结论时必须注明证据缺口。
+
+---
+
+## 诊断能力面
+
+### MCP 工具（17 个）
+
+`[repo] services/mcp_server.py`
+
+- **JVM 概览与线程**：`jvm_dashboard`、`jvm_info`、`memory_info`、`thread_top`、`thread_stack`、`thread_dump`、`deadlock_detect`、`stack_trace`
+- **方法级观测**：`trace_method`（调用链耗时）、`watch_method`（入参/返回/异常）、`monitor_method`（方法统计）、`jad_class`（反编译）、`search_class`
+- **采样**：`profiler_cpu`（async-profiler CPU 采样，生成火焰图；**需确认**）
+- **Kubernetes**：`pod_metrics`、`pod_status`
+- **兜底**：`execute_arthas`
+
+### 诊断能力（`diagnosis_capabilities`，14 条）
+
+按 `category` 分四类，各带 `risk_level`、`parameters_schema`、`confirm_required`：
+
+- `quick`：JVM Dashboard、线程清单、死锁检测、查看 VM 参数、查看类信息
+- `tool`：Trace 调用链分析、Watch 方法观测、Stack 调用栈定位、Jad 反编译、Monitor 方法统计
+- `scenario`：接口响应慢诊断、CPU 100% 排查、OOM 内存泄漏排查（high）
+- `ai`：一键性能诊断
+
+### 确定性诊断计划（当前唯一端到端打通的场景）
+
+`cpu_high` 固定顺序：
+
+```
+jvm_dashboard → thread_top → thread_stack → jvm_info → profiler_cpu
+```
+
+前四步低风险自动执行，`profiler_cpu` 中风险需确认。若 Profiler 被拒绝或不可用，仍会产出**降级报告**，但必须标记 `cpu_profile` 缺失、降低置信度并列出下一步。
+
+### 诊断角色（13 个，`published`）
+
+`[repo] data/config/agents/diagnosis/roles/`：diagnosis-orchestrator、cpu-performance、memory-oom、gc、thread-concurrency、jvm-diagnosis、k8s-workload、log-analysis、system-resource、inspection、report-correlation、knowledge-memory、application-performance。
+
+**注意**：角色声明的能力引用与能力网关的 source 命名空间尚未完全对齐，因此除 `cpu_high` 的确定性路径外，通用角色路径的能力绑定不完整。把角色数量当作可用诊断域数量会高估系统能力。症状分类由 `[repo] data/config/agents/diagnosis/ontology.json` 驱动（19 实体类型 / 13 关系类型 / 5 意图 / 9 症状）。
+
+---
+
+## 批量远程操作
+
+`[repo] services/batch_orchestrator.py`、`[repo] api/task_batch.py`。三级模型：批次（父 `task_logs` 行）→ 目标 → 子任务（子行 `id` 即 `run_id`）。
+
+- 并发度 **8**，唯一闸门是 `[repo] backend/core/kubectl.py` 的全局 `BoundedSemaphore`（`K8S_ARTHAS_KUBECTL_MAX_PARALLEL`）。编排器只提供线程载体，不自建配额。
+- **零 DDL**：批次语义编码在既有 `target_json` / `params_json` / `result_json` 的独立命名空间键 `batch` 下，不新增表或列，schema fingerprint 不变。
+- 父记录由**单一写入者**串行更新；子线程只写自己的子 run 行。
+- 落库前统一脱敏，唯一入口是 `[repo] services/batch_redaction.py`。
+- `resource_type='node'` 仅作执行目标时**只预留枚举**，返回 `failure_code=unsupported` 且 `retryable=false`，不静默降级为筛选条件。
+
+---
+
+## 权威文档
+
+阅读顺序即权威顺序。冲突时按"唯一权威范围"判断归属，**不以编号大小或更新时间代替职责边界**。
+
+| 顺序 | 文档 | 唯一权威范围 |
+|---:|---|---|
+| 0 | `[repo] docs/MVP_ARCHITECTURE.md` | **当前阶段（Phase 6.5 MVP）总入口与决策权威**：核心闭环、单/多智能体决策、最小范围、暂不实施能力 |
+| — | `[repo] docs/specs/2026-08-01-phase65-release-baseline.md` | 交付门禁与真实验收的唯一权威基线 |
+| 1 | `[repo] docs/README.md` | 文档索引、阅读顺序、权威关系与冲突处理 |
+| 2 | `[repo] docs/specs/01-system-overview.md` | 平台定位、目标用户、总体架构、模块边界、阶段范围 |
+| 3 | `[repo] docs/specs/15-intelligent-diagnosis-agent-platform.md` | 产品级 Agent 平台：DiagnosisScope、Harness、Role Framework、Model Gateway、Evidence、版本化报告、记忆候选 |
+| 4 | `[repo] docs/specs/03-diagnosis-center.md` | 高级人工诊断工作台与 Agent 失败回退 |
+| 5 | `[repo] docs/specs/12-skill-registry-workflow-engine-gateway.md` | Skill 导入/校验/发布、Workflow DSL、能力注册、Capability Gateway、SafetyGate、审计、Task Center 交接 |
+
+专项权威：`06-data-model`（数据模型与迁移原则）、`07-api-design`（REST 契约与错误码）、`08-frontend-design`（前端交互原则）、`09-security-audit`（权限、安全、审计、密钥分级与轮换）、`13-maintainability-design`、`14-performance-design`、`16b-tunnel-portforward-conflict-resolution`。
+
+参考：`docs/references/arthas-commands.md`、`database-schema.md`、`database-migration-guide.md`、`deployment-guide.md`、`external-mcp-integration.md`、`agentscope-2.0.4.post1-runtime-contract.md`。
+
+发布与验收：`docs/release/phase65-release-runbook.md`、`phase65-cpu-e2e-runbook.md`、`phase65-evidence-bundle-schema.md`（证据包 schema 标识固定为 `phase65-evidence-v1`，权威实现 `tools/collect_release_evidence.py`）。
+
+---
+
+## 硬约束与禁止事项
+
+Agent 在本系统上工作时必须遵守：
+
+1. **不要绕过治理链**。任何"直接执行 kubectl / Arthas 命令"的路径都不产生 `run_id` 与 Evidence，等同不可追溯运行，禁止。
+2. **不要自主执行中高风险动作**。`profiler_cpu` 及任何 `confirm_required` 的能力必须等用户确认。
+3. **不要把模型文本当事实**。结论必须能指向 Evidence；缺证据就写进 `unresolved_items`，不要编造。
+4. **不要在输出中回显凭据**：MCP token、模型密钥、`connection_id`、kubeconfig 路径或内容、命令内嵌 `--token=`。
+5. **不要假设支持多实例或旧库升级**。这两项是明确的非目标，不是待修的缺陷。
+6. **方向性架构决策须先问人**：框架大版本、Python 最低版本、同进程 vs 隔离部署、数据库权威、兼容与迁移策略。见 `[repo] AGENTS.md` 的门禁章节。
+
+### 当前明确的非目标（Phase 6.5）
+
+多智能体并行委派与协作组、RAG / 向量检索知识库、完整 Skill 包市场与自动发布流水线、旧库原位升级、多实例 / 多 worker 控制面 / 分布式锁、live 外部 MCP 默认启用、Model Gateway 多模型路由与自动降级、记忆自动晋升后台任务。
+
+---
+
+## 本地运行
+
+```bash
+pip install -r requirements.txt
+python server.py                      # 127.0.0.1:5005
+python server.py --host 0.0.0.0 --port 8080
+
+# 发布前自检：Python 版本、数据库状态、运行时选择、AgentScope 精确版本、
+# kubectl、配置目录、写权限；任一 P0 条件不满足则退出非 0
+python tools/release_preflight.py --json
+
+# 测试
+pip install -r requirements-test.txt
+make test                             # 或 python -m pytest -q
+make test-release-contracts           # 发布契约子集
+```
+
+目标 Pod 前置条件：Java 8+、具备 exec 权限、Arthas JAR 3.7+。kubectl 所需最小 RBAC 见 `[repo] rbac.yaml`（pods get/list、pods/exec create、pods/portforward create、pods/log get、namespaces list）。
