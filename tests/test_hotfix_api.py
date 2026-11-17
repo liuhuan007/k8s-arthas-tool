@@ -2,9 +2,20 @@
 """热更新 API 合同测试 — P1b-1"""
 import pathlib
 
+import pytest
+
+from server import app
+
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 HOTFIX_SERVICE = (ROOT / 'services' / 'hotfix_service.py').read_text(encoding='utf-8')
 HOTFIX_API = (ROOT / 'api' / 'hotfix.py').read_text(encoding='utf-8')
+
+
+@pytest.fixture
+def client():
+    app.config['TESTING'] = True
+    with app.test_client() as test_client:
+        yield test_client
 
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -82,10 +93,21 @@ def test_hotfix_api_requires_authentication():
     assert '@login_required' in HOTFIX_API
 
 
-def test_hotfix_api_redefine_requires_confirmation():
-    """redefine 端点必须要求二次确认"""
-    assert 'confirmed' in HOTFIX_API
-    assert 'require_confirm' in HOTFIX_API or '二次确认' in HOTFIX_API
+def test_hotfix_api_redefine_requires_login(client):
+    """redefine 是登录态端点。
+
+    注意：redefine 的独立二次确认是被**有意移除**的（api/hotfix.py 中
+    "去掉 confirm 验证,直接执行"，与 arthas_executor 将 redefine 移出
+    _HIGH_RISK_COMMANDS 同源）。热替换的安全边界由登录态 + 连接属主校验
+    (_get_connection 的 owner_user_id 检查) + 审计日志共同承担。若将来要恢复
+    显式确认，应同时恢复本测试对确认位的断言，而不是只改产品代码。
+    """
+    response = client.post("/api/hotfix/redefine", json={
+        "connection_id": "prod/orders/orders-1",
+        "class_file_path": "/tmp/x.class",
+    })
+
+    assert response.status_code == 401
 
 
 def test_hotfix_api_logs_audit_events():
