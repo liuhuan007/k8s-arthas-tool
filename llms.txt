@@ -120,8 +120,8 @@ CapabilityRegistry → SafetyGate → ActionExecutor → Task Center → task_lo
 
 - **已解析为结构化事实**（`services/evidence_parsers/`）：
   - collapsed 栈：top-N self/total 热点方法、最热调用路径、按线程归因、未解析符号占比
-  - 线程 dump：基于等待图的真实死锁环、按锁对象的阻塞排名、跨多次 dump 的热点栈聚合
-  - GC 日志：JDK 8 旧格式（`-Xloggc` + `PrintGCDetails`）与 JDK 9+ 统一日志（`-Xlog:gc*`）均可；暂停分布 p50/p95/max、cause 排名、吞吐率（有 timestamps 时）、晋升估计（仅旧格式）。**取数入口**：`[HTTP] POST /api/gc/analyze`（登录态）从 Pod 取日志、解析、返回事实后即删临时文件；`[HTTP] POST /api/gc/download` 仍提供原始下载；`[HTTP] POST /api/gc/info` 探测 JVM 的 GC 日志配置
+  - 线程 dump：基于等待图的真实死锁环、按锁对象的阻塞排名、跨多次 dump 的热点栈聚合；`unresolved_wait_edges` 只在「本应有持锁者却对不上号」时计数，条件队列 / park 等待（JMX `lockOwnerId=-1`，如 Reference Handler、Finalizer）不算解析失败，因此健康 JVM 应为 0
+  - GC 日志：JDK 8 旧格式（`-Xloggc` + `PrintGCDetails`）与 JDK 9+ 统一日志（`-Xlog:gc*`）均可（统一日志不依赖装饰器个数与顺序：默认的 `[uptime][level][tags]` 与推荐的 `time,uptime,level,tags` 四段都支持；G1 的 Remark/Cleanup 属 STW 停顿，一并计入）；暂停分布 p50/p95/max、cause 排名、吞吐率（有 timestamps 时）、晋升估计（仅旧格式）。**取数入口**：`[HTTP] POST /api/gc/analyze`（登录态）从 Pod 取日志、解析、返回事实后即删临时文件；`[HTTP] POST /api/gc/download` 仍提供原始下载；`[HTTP] POST /api/gc/info` 探测 JVM 的 GC 日志配置
   - heap dump（HPROF 二进制）：按类的浅层大小排名、对象/根计数，以及基于支配树的 retained size top-N；不可达对象不计入 retained；对象数超过上限时 retained 显式报不可用而非用浅层冒充
 - **不解析**：火焰图 HTML、JFR。要热点结论请请求 `collapsed` 格式而非 `html`。
 - **解析失败会显式声明**：无法解析的输入产出 `status=corrupt` 的 sidecar 并计入 `unresolved`，不会返回全零冒充"采样后无热点"。
