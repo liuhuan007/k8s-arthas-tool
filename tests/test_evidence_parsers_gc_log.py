@@ -134,3 +134,92 @@ def test_to_dict_shape_is_stable():
         "heap_total_min_kb", "throughput_percent", "promotion_kb_per_gc",
         "unparsed_pause_lines",
     }
+
+
+# 以下两段逐字取自真实 JVM 输出（JDK 11.0.26 `-Xlog:gc*:...:time,uptime,level,tags`
+# 与 JDK 1.8.0_172 `-XX:+PrintGCDetails -XX:+PrintGCDateStamps`）。上面的 UNIFIED/LEGACY
+# 是按想象拼的行形态，曾让「只认三个装饰器」的解析器在真实日志上直接 unsupported_format，
+# 而测试全绿——真实样本就是用来钉住这类偏差的。
+REAL_UNIFIED_JDK11 = """\
+[2026-11-18T21:47:45.643+0800][0.092s][info][gc,heap] Heap region size: 1M
+[2026-11-18T21:47:45.827+0800][0.276s][info][gc,start     ] GC(0) Pause Young (Concurrent Start) (G1 Humongous Allocation)
+[2026-11-18T21:47:45.836+0800][0.284s][info][gc            ] GC(0) Pause Young (Concurrent Start) (G1 Humongous Allocation) 29M->1M(64M) 8.295ms
+[2026-11-18T21:47:45.831+0800][0.280s][info][gc,phases    ] GC(0)   Pre Evacuate Collection Set: 0.0ms
+[2026-11-18T21:47:45.832+0800][0.281s][info][gc,phases    ] GC(0)   Evacuate Collection Set: 1.8ms
+[2026-11-18T21:47:45.845+0800][0.294s][info][gc,start     ] GC(1) Pause Remark
+[2026-11-18T21:47:45.846+0800][0.295s][info][gc            ] GC(1) Pause Remark 45M->45M(64M) 1.119ms
+[2026-11-18T21:47:45.848+0800][0.297s][info][gc,start      ] GC(1) Pause Cleanup
+[2026-11-18T21:47:45.849+0800][0.298s][info][gc            ] GC(1) Pause Cleanup 48M->48M(64M) 1.126ms
+"""
+
+REAL_LEGACY_JDK8 = """\
+Java HotSpot(TM) 64-Bit Server VM (25.172-b11) for linux-amd64 JRE (1.8.0_172-b11)
+CommandLine flags: -XX:InitialHeapSize=67108864 -XX:+PrintGCDetails -XX:+UseParallelGC
+2026-11-18T21:47:41.177+0800: 0.093: [GC (Allocation Failure) [PSYoungGen: 16384K->944K(18944K)] 16384K->952K(62976K), 0.0081413 secs] [Times: user=0.07 sys=0.01, real=0.01 secs]
+"""
+
+
+def test_parses_real_jdk11_unified_output_with_four_decorators():
+    facts = parse_gc_log(REAL_UNIFIED_JDK11)
+
+    assert facts.log_format == "unified"
+    assert facts.pause_count == 3
+    # gc,start 行也含 "Pause"，但没有耗时，属预期噪声，不得计入未解析
+    assert facts.unparsed_pause_lines == 0
+    assert facts.pause_ms_total == pytest.approx(10.54)
+    assert facts.pause_ms_max == pytest.approx(8.295)
+    assert facts.heap_total_min_kb == 64 * 1024
+    assert facts.heap_after_max_kb == 48 * 1024
+    assert facts.full_gc_count == 0
+    assert dict(facts.cause_counts) == {
+        "(unspecified)": 2,
+        "Concurrent Start": 1,
+        "G1 Humongous Allocation": 1,
+    }
+    assert facts.throughput_percent is not None
+
+
+def test_parses_real_jdk8_legacy_output():
+    facts = parse_gc_log(REAL_LEGACY_JDK8)
+
+    assert facts.log_format == "legacy"
+    assert facts.pause_count == 1
+    assert facts.unparsed_pause_lines == 0
+    # 真实值 8.1413ms，事实层按 3 位小数（微秒）收敛
+    assert facts.pause_ms_total == pytest.approx(8.1413, abs=1e-3)
+    assert dict(facts.cause_counts) == {"Allocation Failure": 1}
+    assert facts.heap_total_min_kb == 62976
+    # (16384-944) - (16384-952) = 8KB 晋升
+    assert facts.promotion_kb_per_gc == pytest.approx(8.0)
+
+
+@pytest.mark.parametrize("line", [
+    # JDK 9+ 默认装饰器：uptime/level/tags，没有绝对时间戳
+    "[0.284s][info][gc] GC(0) Pause Young (Normal) (G1 Evacuation Pause) 29M->1M(64M) 8.295ms",
+    # 关闭装饰器（-Xlog:gc*::none）
+    "GC(0) Pause Young (Normal) (G1 Evacuation Pause) 29M->1M(64M) 8.295ms",
+])
+def test_unified_parses_regardless_of_decorator_configuration(line):
+    facts = parse_gc_log(line + "\n")
+
+    assert facts.log_format == "unified"
+    assert facts.pause_count == 1
+    assert facts.pause_ms_total == pytest.approx(8.295)
+    # 没有绝对时间戳时不得编造吞吐量
+    assert facts.throughput_percent is None
+
+
+def test_remark_and_cleanup_count_as_pauses():
+    """G1 并发标记的 Remark/Cleanup 也是 STW 停顿，漏掉会低估暂停时间。"""
+    log = (
+        "[0.100s][info][gc,start     ] GC(1) Pause Remark\n"
+        "[0.101s][info][gc           ] GC(1) Pause Remark 45M->45M(64M) 1.119ms\n"
+        "[0.102s][info][gc,start     ] GC(1) Pause Cleanup\n"
+        "[0.103s][info][gc           ] GC(1) Pause Cleanup 48M->48M(64M) 1.126ms\n"
+    )
+
+    facts = parse_gc_log(log)
+
+    assert facts.pause_count == 2
+    assert facts.unparsed_pause_lines == 0
+    assert facts.pause_ms_total == pytest.approx(2.245)

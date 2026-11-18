@@ -17,8 +17,8 @@ from backend.core import profiler as profiler_module
 
 COLLAPSED = (
     "java/lang/Thread.run;com/seeyon/udc/service/OrderService.calcTotal;"
-    "com/seeyon/udc/util/Money.round;620\n"
-    "java/lang/Thread.run;com/seeyon/udc/repo/OrderDao.findByUser;180\n"
+    "com/seeyon/udc/util/Money.round 620\n"
+    "java/lang/Thread.run;com/seeyon/udc/repo/OrderDao.findByUser 180\n"
 )
 
 

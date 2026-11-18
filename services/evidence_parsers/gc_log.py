@@ -35,14 +35,20 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
+# 统一日志（JDK 9+）的装饰器数量与顺序由 -Xlog 配置决定：默认是
+# [uptime][level][tags]，而 Oracle 文档推荐的 time,uptime,level,tags 会多出一个
+# [time]。因此这里不锚定装饰器个数，只要求「若干 [..] 前缀 + GC(n) Pause ... ms」。
 _UNIFIED_PAUSE = re.compile(
-    r"^\[(?P<ts>[^\]]+)\]\[info\]\[gc[^\]]*\]\s+GC\((?P<id>\d+)\)\s+"
-    r"Pause\s+(?P<kind>Young|Full|Concurrent)"
+    r"^(?:\[[^\]]*\])*\s*GC\((?P<id>\d+)\)\s+"
+    r"Pause\s+(?P<kind>Young|Full|Concurrent|Remark|Cleanup)"
     r"(?P<causes>(?:\s*\([^)]*\))*)"
     r"\s*(?:(?P<before>\d+)(?P<bu>[KMG])->(?P<after>\d+)(?P<au>[KMG])"
     r"\((?P<total>\d+)(?P<tu>[KMG])\))?"
     r"\s*(?P<ms>[\d.]+)ms"
 )
+
+# 只有带 time 装饰器时才有绝对时间戳；否则吞吐量无法计算，保持 None。
+_UNIFIED_TIMESTAMP = re.compile(r"\[(?P<ts>\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}[^\]]*)\]")
 
 _LEGACY_PAUSE = re.compile(
     r"^(?P<ts>\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d+[+-]\d{4}):\s+"
@@ -169,9 +175,17 @@ def _detect_format(lines: Sequence[str]) -> str:
     raise GcLogParseError("no recognisable GC pause lines found", reason="unsupported_format")
 
 
+def _unified_timestamp(line: str) -> Optional[datetime]:
+    match = _UNIFIED_TIMESTAMP.search(line)
+    return _parse_timestamp(match.group("ts")) if match else None
+
+
 def _parse_unified(line: str, order: int) -> Optional[GcPause]:
     match = _UNIFIED_PAUSE.match(line)
     if not match:
+        return None
+    if match.group("before") is None:
+        # 缺少堆占用信息的 Pause 行给不出事实，按未解析计数，而不是在 int(None) 上崩掉
         return None
     return GcPause(
         order=order,
@@ -182,7 +196,7 @@ def _parse_unified(line: str, order: int) -> Optional[GcPause]:
         heap_after_kb=_to_kb(int(match.group("after")), match.group("au")),
         heap_total_kb=_to_kb(int(match.group("total")), match.group("tu")),
         pause_ms=float(match.group("ms")),
-        timestamp=_parse_timestamp(match.group("ts")),
+        timestamp=_unified_timestamp(line),
         young_before_kb=None,
         young_after_kb=None,
         log_format="unified",
@@ -228,17 +242,18 @@ def parse_gc_log(text: str, *, max_causes: int = 10) -> GcLogFacts:
     pauses: List[GcPause] = []
     unparsed = 0
     for order, line in enumerate(lines):
-        if log_format == "unified" and not line.startswith("["):
-            continue
         if log_format == "legacy" and not re.match(r"^\d{4}-", line):
             continue
         pause = parser(line, order)
         if pause is None:
             # Only lines that look like pause events count as unparsed; phase
-            # detail lines are expected noise in both formats.
-            if ("Pause" in line and log_format == "unified") or (
-                re.search(r"\[(?:Full\s+)?GC", line) and log_format == "legacy"
-            ):
+            # detail lines are expected noise in both formats. In unified logs a
+            # `gc,start` line says "Pause" but has no duration, and a `gc,phases`
+            # line has a duration but is not a pause, so require both.
+            if log_format == "unified":
+                if "Pause" in line and re.search(r"[\d.]+ms\s*$", line):
+                    unparsed += 1
+            elif re.search(r"\[(?:Full\s+)?GC", line):
                 unparsed += 1
             continue
         pauses.append(pause)

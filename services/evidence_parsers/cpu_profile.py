@@ -105,14 +105,20 @@ def _percent(part: int, whole: int) -> float:
 
 
 def _parse_line(line: str, line_number: int, thread_column: bool) -> Tuple[str, Tuple[str, ...], int]:
-    """Split one collapsed line into (thread, frames, samples)."""
-    parts = line.split(";")
-    if len(parts) < 2:
+    """Split one collapsed line into (thread, frames, samples).
+
+    async-profiler writes ``frame;frame;... <count>``: the sample count is the
+    last whitespace-separated token, and a line may carry a single frame with no
+    separator at all. Frames themselves may contain spaces (``I2C/C2I adapters``),
+    so only the final whitespace run splits the count.
+    """
+    pieces = line.strip().rsplit(None, 1)
+    if len(pieces) < 2:
         raise CpuProfileParseError(
-            f"line {line_number}: expected '<frame>;...;<count>', got {len(parts)} field(s)"
+            f"line {line_number}: expected '<frame>[;<frame>...] <count>', got {line.strip()[:60]!r}"
         )
 
-    count_text = parts[-1].strip()
+    body, count_text = pieces
     try:
         samples = int(count_text)
     except ValueError:
@@ -122,8 +128,8 @@ def _parse_line(line: str, line_number: int, thread_column: bool) -> Tuple[str, 
     if samples < 0:
         raise CpuProfileParseError(f"line {line_number}: negative sample count {samples}")
 
-    elements = [part for part in parts[:-1]]
-    if not elements or not any(element.strip() for element in elements):
+    elements = body.split(";")
+    if not any(element.strip() for element in elements):
         raise CpuProfileParseError(f"line {line_number}: no frames preceding the sample count")
 
     thread = ""

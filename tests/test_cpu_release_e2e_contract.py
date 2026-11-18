@@ -190,7 +190,7 @@ class FakeApi:
         assert path == "/api/profile/profiler-task-1/download"
         destination.parent.mkdir(parents=True, exist_ok=True)
         destination.write_text(
-            "java/lang/Thread.run;com/example/phase65/HotCpuApplication.spinCpu;100\n",
+            "java/lang/Thread.run;com/example/phase65/HotCpuApplication.spinCpu 100\n",
             encoding="utf-8",
         )
 
@@ -300,7 +300,7 @@ def test_evidence_writer_can_record_file_already_in_bundle(tmp_path: Path) -> No
     writer = EvidenceBundleWriter(tmp_path / "bundle")
     artifact = writer.root / "artifacts" / "cpu-profile.collapsed"
     artifact.parent.mkdir(parents=True, exist_ok=True)
-    artifact.write_text("java/lang/Thread.run;com/example/Hot.spinCpu;100\n", encoding="utf-8")
+    artifact.write_text("java/lang/Thread.run;com/example/Hot.spinCpu 100\n", encoding="utf-8")
 
     destination = writer.add_file("artifacts/cpu-profile.collapsed", artifact, "public-api-artifact")
     manifest = writer.write_manifest({"status": PASS})

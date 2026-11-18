@@ -2,9 +2,16 @@
 # -*- coding: utf-8 -*-
 """async-profiler collapsed-stack parser 契约测试。
 
-样本按 async-profiler ``collapsed`` 真实输出格式构造（``frame;frame;count``，
-``-t`` 时线程名作为额外首列），并使用真实 Java 栈形态。注意：这些是按格式手工
-构造的样本，不是从真实 Pod 采样落盘的工件——没有可用集群时无法取得后者。
+collapsed 的真实格式是 ``frame;frame;... <count>``：帧之间用 ``;`` 分隔，样本数用
+**空格**分隔在行尾；允许只有一帧的行；帧名自身也可能含空格（``I2C/C2I adapters``）。
+``-t`` 时线程名作为额外的首个 ``;`` 段。
+
+REAL_ASYNC_PROFILER_OUTPUT 是用仓库内 vendored 的 async-profiler 2.10
+（``tools/tool-packages/catalog/async-profiler/linux-x64``）对
+``e2e/release/cpu-hotspot/HotCpuApplication.java`` 真实采样 20s 落盘的原文，逐字保留。
+它存在的意义是防止「按想象格式写的解析器」和「按同一想象写的测试」一起跑绿——
+这个文件此前的手工样本把计数写成 ``;count``，与真实工具输出不符，解析器因此
+在真实工件上直接抛错，而测试全绿。
 """
 from __future__ import annotations
 
@@ -22,11 +29,19 @@ from services.evidence_parsers.cpu_profile import parse_collapsed_file
 
 # 一个典型的「热点在业务循环、调度层 inclusive 高但 self 低」的 CPU profile。
 SAMPLE = """\
-java/lang/Thread.run;com/seeyon/udc/dispatch/RequestDispatcher.handle;com/seeyon/udc/service/OrderService.calcTotal;com/seeyon/udc/util/Money.round;620
-java/lang/Thread.run;com/seeyon/udc/dispatch/RequestDispatcher.handle;com/seeyon/udc/service/OrderService.calcTotal;240
-java/lang/Thread.run;com/seeyon/udc/dispatch/RequestDispatcher.handle;com/seeyon/udc/repo/OrderDao.findByUser;java/sql/PreparedStatement.executeQuery;90
-java/lang/Thread.run;com/seeyon/udc/dispatch/RequestDispatcher.handle;[unknown_Java];30
-java/lang/Thread.run;org/apache/tomcat/util/threads/ThreadPoolExecutor.runWorker;20
+java/lang/Thread.run;com/seeyon/udc/dispatch/RequestDispatcher.handle;com/seeyon/udc/service/OrderService.calcTotal;com/seeyon/udc/util/Money.round 620
+java/lang/Thread.run;com/seeyon/udc/dispatch/RequestDispatcher.handle;com/seeyon/udc/service/OrderService.calcTotal 240
+java/lang/Thread.run;com/seeyon/udc/dispatch/RequestDispatcher.handle;com/seeyon/udc/repo/OrderDao.findByUser;java/sql/PreparedStatement.executeQuery 90
+java/lang/Thread.run;com/seeyon/udc/dispatch/RequestDispatcher.handle;[unknown_Java] 30
+java/lang/Thread.run;org/apache/tomcat/util/threads/ThreadPoolExecutor.runWorker 20
+"""
+
+# 真实 async-profiler 2.10 输出（itimer，20s，HotCpuApplication）。
+REAL_ASYNC_PROFILER_OUTPUT = """\
+com/example/phase65/HotCpuApplication.main 4
+start_thread;java_start(Thread*);JavaThread::run();JavaThread::thread_main_inner();attach_listener_thread_entry(JavaThread*, Thread*);AttachListener::dequeue();LinuxAttachListener::dequeue() 1
+[unknown_Java];I2C/C2I adapters 1
+com/example/phase65/HotCpuApplication.main;com/example/phase65/HotCpuApplication.spinCpu 1997
 """
 
 
@@ -73,7 +88,7 @@ def test_percentages_are_relative_to_total_samples():
 
 
 def test_ranking_is_deterministic_and_ties_break_by_name():
-    tied = "a.A;leafB;10\na.A;leafA;10\n"
+    tied = "a.A;leafB 10\na.A;leafA 10\n"
 
     first = parse_collapsed_stacks(tied)
     second = parse_collapsed_stacks(tied)
@@ -83,7 +98,7 @@ def test_ranking_is_deterministic_and_ties_break_by_name():
 
 
 def test_top_n_bounds_the_result_and_is_clamped():
-    many = "".join(f"root;leaf{i};{i + 1}\n" for i in range(50))
+    many = "".join(f"root;leaf{i} {i + 1}\n" for i in range(50))
 
     assert len(parse_collapsed_stacks(many, top_n=5).top_self_methods) == 5
     assert len(parse_collapsed_stacks(many, top_n=0).top_self_methods) == 10
@@ -111,9 +126,9 @@ def test_unresolved_frames_are_counted_not_dropped():
 
 def test_thread_column_attributes_samples_per_thread():
     threaded = (
-        "http-nio-5005-exec-1;com/foo/A.hot;600\n"
-        "http-nio-5005-exec-2;com/foo/B.warm;300\n"
-        "http-nio-5005-exec-1;com/foo/C.cold;100\n"
+        "http-nio-5005-exec-1;com/foo/A.hot 600\n"
+        "http-nio-5005-exec-2;com/foo/B.warm 300\n"
+        "http-nio-5005-exec-1;com/foo/C.cold 100\n"
     )
 
     facts = parse_collapsed_stacks(threaded, thread_column=True)
@@ -154,20 +169,63 @@ def test_to_dict_is_json_serialisable():
 
 
 def test_blank_lines_are_skipped_without_inflating_stack_count():
-    facts = parse_collapsed_stacks("\n\na;b;10\n\n   \nc;d;5\n")
+    facts = parse_collapsed_stacks("\n\na;b 10\n\n   \nc;d 5\n")
 
     assert facts.stack_count == 2
     assert facts.total_samples == 15
 
 
+def test_parses_real_async_profiler_output_verbatim():
+    """真实工具输出必须原样解析——这是本文件其余手工样本无法替代的锚点。"""
+    facts = parse_collapsed_stacks(REAL_ASYNC_PROFILER_OUTPUT, event="itimer")
+
+    assert facts.total_samples == 2003
+    assert facts.stack_count == 4
+    assert facts.deepest_stack == 7
+    top_self = facts.top_self_methods[0]
+    assert top_self.method == "com/example/phase65/HotCpuApplication.spinCpu"
+    assert top_self.samples == 1997
+    assert top_self.percent == 99.7
+    # 内核/VM 帧同样入榜，不被静默丢弃
+    assert "I2C/C2I adapters" in {item.method for item in facts.top_self_methods}
+
+
+def test_release_gate_hot_method_regex_matches_real_output():
+    """发布门的 E2E_EXPECTED_HOT_METHOD_REGEX 必须在真实 collapsed 输出上命中。"""
+    from tools.run_cpu_release_e2e import _hot_method_in_facts
+
+    facts = parse_collapsed_stacks(REAL_ASYNC_PROFILER_OUTPUT).to_dict()
+
+    assert _hot_method_in_facts(
+        facts, r"com\.example\.phase65\.HotCpuApplication\.spinCpu"
+    ) is True
+
+
+def test_single_frame_line_is_not_rejected():
+    """真实输出含只有一帧的行；要求 >=2 帧会让整份工件解析失败。"""
+    facts = parse_collapsed_stacks("com/example/Foo.bar 42\n")
+
+    assert facts.stack_count == 1
+    assert facts.total_samples == 42
+    assert facts.top_self_methods[0].method == "com/example/Foo.bar"
+
+
+def test_frame_names_may_contain_spaces():
+    """只有最后一个空白分隔样本数，帧名内部空格必须原样保留。"""
+    facts = parse_collapsed_stacks("[unknown_Java];I2C/C2I adapters 7\n")
+
+    assert facts.top_self_methods[0].method == "I2C/C2I adapters"
+    assert facts.top_self_methods[0].samples == 7
+
+
 @pytest.mark.parametrize("bad", [
-    "",                       # 空
-    "   \n\n  ",               # 仅空白
-    "a;b;c\n",                 # 缺少样本数列
-    "a;b;notanumber\n",        # 样本数非整数
-    "a;b;-5\n",                # 负样本数
-    ";10\n",                   # 只有计数没有帧
-    "10\n",                    # 单字段
+    "",                        # 空
+    "   \n\n  ",                # 仅空白
+    "a;b;c\n",                  # 没有样本数列
+    "a;b notanumber\n",         # 样本数非整数
+    "a;b -5\n",                 # 负样本数
+    "; 10\n",                   # 只有计数没有帧
+    "10\n",                     # 只有计数、无帧
 ])
 def test_malformed_input_fails_closed(bad):
     with pytest.raises(CpuProfileParseError):
@@ -177,22 +235,22 @@ def test_malformed_input_fails_closed(bad):
 def test_zero_sample_profile_fails_closed_rather_than_reporting_no_hotspot():
     # 零样本不等于「采样后未发现热点」，返回全零会被下游误读为后者
     with pytest.raises(CpuProfileParseError, match="zero samples"):
-        parse_collapsed_stacks("a;b;0\nc;d;0\n")
+        parse_collapsed_stacks("a;b 0\nc;d 0\n")
 
 
 def test_non_text_input_fails_closed():
     with pytest.raises(CpuProfileParseError):
-        parse_collapsed_stacks(b"a;b;10")
+        parse_collapsed_stacks(b"a;b 10")
 
 
 def test_thread_column_requires_a_frame_after_the_thread_name():
     with pytest.raises(CpuProfileParseError, match="thread_column"):
-        parse_collapsed_stacks("only-thread-name;10\n", thread_column=True)
+        parse_collapsed_stacks("only-thread-name 10\n", thread_column=True)
 
 
 def test_error_message_carries_the_offending_line_number():
     with pytest.raises(CpuProfileParseError, match=r"line 2"):
-        parse_collapsed_stacks("a;b;10\nc;d;bogus\n")
+        parse_collapsed_stacks("a;b 10\nc;d bogus\n")
 
 
 def test_parse_collapsed_file_reads_utf8_and_fails_closed_on_binary(tmp_path):

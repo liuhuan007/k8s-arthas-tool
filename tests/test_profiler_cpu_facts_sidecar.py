@@ -21,10 +21,10 @@ RUN_ID = "a" * 32
 
 COLLAPSED = (
     "java/lang/Thread.run;com/seeyon/udc/service/OrderService.calcTotal;"
-    "com/seeyon/udc/util/Money.round;620\n"
+    "com/seeyon/udc/util/Money.round 620\n"
     "java/lang/Thread.run;com/seeyon/udc/dispatch/RequestDispatcher.handle;"
-    "com/seeyon/udc/repo/OrderDao.findByUser;240\n"
-    "java/lang/Thread.run;[unknown_Java];40\n"
+    "com/seeyon/udc/repo/OrderDao.findByUser 240\n"
+    "java/lang/Thread.run;[unknown_Java] 40\n"
 )
 
 
@@ -118,7 +118,7 @@ def test_unparseable_collapsed_records_corrupt_instead_of_vanishing(service):
 
 def test_zero_sample_profile_is_corrupt_not_an_empty_hotspot_list(service):
     task = _task()
-    source = _write_source(service, task, "in.collapsed", "a;b;0\n")
+    source = _write_source(service, task, "in.collapsed", "a;b 0\n")
     _, artifacts = service._normalize_bound_artifact(task, {"local_file": str(source)})
 
     facts_artifacts = service._profile_facts_artifact(task, artifacts, "cpu")
@@ -164,7 +164,7 @@ def test_headline_facts_ride_on_the_artifact_for_correlation(service):
 
 def test_corrupt_sidecar_carries_no_headline_facts(service):
     task = _task()
-    source = _write_source(service, task, "in.collapsed", "a;b;0\n")
+    source = _write_source(service, task, "in.collapsed", "a;b 0\n")
     _, artifacts = service._normalize_bound_artifact(task, {"local_file": str(source)})
 
     entry = service._profile_facts_artifact(task, artifacts, "cpu")[0]
