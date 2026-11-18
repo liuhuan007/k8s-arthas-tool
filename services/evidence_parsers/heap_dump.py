@@ -54,6 +54,18 @@ _SUB_PRIMITIVE_ARRAY_DUMP = 0x23
 # HPROF basic type codes; 2 is "object" and uses the file's identifier size.
 _TYPE_SIZES = {4: 1, 5: 2, 6: 4, 7: 8, 8: 1, 9: 2, 10: 4, 11: 8}
 
+# Primitive array records carry an element type instead of a class object id, so
+# the JVM array class name has to be derived from it. Verified against real
+# `jmap -histo` output: the element type uses the JVM atype codes (4=boolean ...
+# 11=long), and per-type array counts then match jmap exactly.
+_PRIMITIVE_ARRAY_CLASS_NAMES = {
+    4: "[Z", 5: "[C", 6: "[F", 7: "[D", 8: "[B", 9: "[S", 10: "[I", 11: "[J",
+}
+
+# Synthetic class ids for primitive arrays; real class object ids are unsigned.
+def _primitive_class_id(element_type: int) -> int:
+    return -element_type
+
 DEFAULT_MAX_OBJECTS_FOR_RETAINED = 200_000
 DEFAULT_TOP_N = 10
 
@@ -335,6 +347,10 @@ def parse_hprof_bytes(
     total = sum(shallow.values())
 
     def _class_name(class_id: int) -> str:
+        if class_id < 0:
+            return _PRIMITIVE_ARRAY_CLASS_NAMES.get(
+                -class_id, f"<primitive array type {-class_id}>"
+            )
         return strings.get(class_name_id.get(class_id, 0), f"<class {class_id:#x}>").replace("/", ".")
 
     ranked = sorted(per_class.items(), key=lambda kv: (-kv[1][1], kv[0]))[:limit]
@@ -465,7 +481,7 @@ def _parse_heap_segment(
             element_size = _type_size(element_type, identifier_size)
             sub.skip(count * element_size)
             shallow[object_id] = count * element_size
-            class_of[object_id] = 0
+            class_of[object_id] = _primitive_class_id(element_type)
         else:
             raise HprofParseError(
                 f"unknown heap dump sub-record 0x{tag:02x} at offset {sub.pos}",
