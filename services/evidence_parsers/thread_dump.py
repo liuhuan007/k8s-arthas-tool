@@ -182,12 +182,20 @@ def _build_wait_edges(
         lock_name = thread.get("lockName")
         if not lock_name:
             continue
+        owner_id = thread.get("lockOwnerId")
+        owner_name = thread.get("lockOwnerName")
+        owner_hint = "" if owner_id is None else str(owner_id).strip()
+        # 条件队列 / LockSupport.park 之类的等待本来就没有持锁者：JMX 报
+        # lockOwnerId=-1 且不给 lockOwnerName。这类等待永远解析不出 holder，计入
+        # unresolved 会让每一份正常 dump 都告警「死锁检测可能漏报」。真正需要告警的
+        # 是 BLOCKED（必然有人持锁却对不上号）或给了 owner 线索却找不到的情况。
+        if not owner_name and owner_hint in ("", "-1") and state != "BLOCKED":
+            continue
+
         waiter = _thread_id(thread)
         lock_label = str(lock_name)
         locks[waiter] = lock_label
 
-        owner_id = thread.get("lockOwnerId")
-        owner_name = thread.get("lockOwnerName")
         resolved = ""
         if owner_id is not None and str(owner_id) in by_id and str(owner_id) != waiter:
             resolved = str(owner_id)

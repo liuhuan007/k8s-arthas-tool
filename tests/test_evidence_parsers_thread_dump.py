@@ -2,9 +2,10 @@
 # -*- coding: utf-8 -*-
 """线程 dump 分析契约测试（Phase B / B3）。
 
-样本按 Arthas ``thread -n 9999`` 的结构化字段构造（id/name/state/lockName/
-lockOwnerId/lockedMonitors/stackTrace）。这些是按真实字段形态构造的样本，不是
-从线上抓取的 dump。
+上半部分样本按 Arthas ``thread -n 9999`` 的结构化字段构造（id/name/state/lockName/
+lockOwnerId/lockedMonitors/stackTrace）；文件末尾的 REAL_* 样本则逐字取自真实
+Arthas 4.3.5 输出（本机 attach 到 JDK 1.8.0_172 进程采集），一份健康 JVM、一份
+人为构造的真死锁，用来钉住「构造样本与解析器共享同一个想象」这类偏差。
 """
 from __future__ import annotations
 
@@ -194,3 +195,71 @@ def test_hot_frames_min_dumps_floor_is_two():
 
     # min_dumps=1 会被下限夹到 2，单份 dump 不应产出任何热点帧
     assert aggregate_hot_frames(dumps, min_dumps=1) == []
+
+
+# ── 真实 Arthas 4.3.5 输出（本机 attach JDK 1.8.0_172 采集，字段逐字保留）──────────
+# 注意：健康 JVM 的等待线程**没有 lockOwnerName 这个键**，这正是修复前误判的来源。
+REAL_HEALTHY_WAITERS = [
+    {"id": 2, "name": "Reference Handler", "state": "WAITING", "daemon": True,
+     "priority": 10, "group": "system",
+     "lockName": "java.lang.ref.Reference$Lock@5615647c", "lockOwnerId": -1,
+     "lockedMonitors": [],
+     "stackTrace": [{"fileName": "Object.java", "lineNumber": -2,
+                     "className": "java.lang.Object", "methodName": "wait"}]},
+    {"id": 3, "name": "Finalizer", "state": "WAITING", "daemon": True,
+     "priority": 8, "group": "system",
+     "lockName": "java.lang.ref.ReferenceQueue$Lock@32cca06c", "lockOwnerId": -1,
+     "lockedMonitors": [],
+     "stackTrace": [{"fileName": "Object.java", "lineNumber": -2,
+                     "className": "java.lang.Object", "methodName": "wait"}]},
+    {"id": 20, "name": "arthas-timer", "state": "WAITING", "daemon": True,
+     "priority": 5, "group": "system",
+     "lockName": "java.util.TaskQueue@43de8509", "lockOwnerId": -1,
+     "lockedMonitors": [],
+     "stackTrace": [{"fileName": "Object.java", "lineNumber": -2,
+                     "className": "java.lang.Object", "methodName": "wait"}]},
+    {"id": 1, "name": "main", "state": "RUNNABLE", "daemon": False,
+     "priority": 5, "group": "main", "lockOwnerId": -1, "lockedMonitors": [],
+     "stackTrace": [{"fileName": "HotCpuApplication.java", "lineNumber": 11,
+                     "className": "com.example.phase65.HotCpuApplication",
+                     "methodName": "main"}]},
+]
+
+# 真死锁：两个线程互持对方所需监视器（堆栈帧已省略，其余字段逐字保留）
+REAL_DEADLOCK = [
+    {"id": 19, "name": "deadlock-thread-1", "state": "BLOCKED", "daemon": False,
+     "priority": 5, "group": "main",
+     "lockName": "java.lang.Object@190080c7", "lockOwnerId": 20,
+     "lockOwnerName": "deadlock-thread-2", "lockedMonitors": []},
+    {"id": 20, "name": "deadlock-thread-2", "state": "BLOCKED", "daemon": False,
+     "priority": 5, "group": "main",
+     "lockName": "java.lang.Object@652a4a4c", "lockOwnerId": 19,
+     "lockOwnerName": "deadlock-thread-1", "lockedMonitors": []},
+]
+
+
+def test_real_parked_daemons_are_not_unresolved_wait_edges():
+    """每份真实 dump 都有 Reference Handler / Finalizer 这类等待：它们在条件队列上
+    park，本来就没有持锁者（lockOwnerId=-1 且无 lockOwnerName）。修复前这份健康 dump
+    会报 7 条未解析等待边，产品层随即打印「死锁检测可能存在漏报」——等于每份正常
+    dump 都告警，真出问题时反而没人信。"""
+    facts = analyze_thread_dump(REAL_HEALTHY_WAITERS)
+
+    assert facts.unresolved_wait_edges == 0
+    assert facts.deadlock_count == 0
+    assert facts.lock_contention == ()
+    assert facts.waiting_thread_count == 3
+
+
+def test_real_arthas_deadlock_is_detected_with_holders():
+    facts = analyze_thread_dump(REAL_DEADLOCK)
+
+    assert facts.deadlock_count == 1
+    assert set(facts.deadlock_cycles[0].thread_names) == {
+        "deadlock-thread-1", "deadlock-thread-2",
+    }
+    assert facts.unresolved_wait_edges == 0
+    assert {item.lock: item.holder for item in facts.lock_contention} == {
+        "java.lang.Object@190080c7": "deadlock-thread-2",
+        "java.lang.Object@652a4a4c": "deadlock-thread-1",
+    }
