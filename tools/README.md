@@ -167,6 +167,44 @@ async for message in query(
 
 ---
 
+## 4. 本地模型配置工具（configure_model.py）
+
+在没有 UI 会话的情况下，为智能诊断 Agent 写入一条 `model_configs` 记录。API Key **不作为命令行参数传入**，因此不会进入 shell 历史或 `ps` 输出。
+
+```bash
+# 1) 使用与运行中服务一致的加密密钥
+export MODEL_CONFIG_ENCRYPTION_KEY='<与服务端一致>'
+
+# 2) Key 只从文件 / 环境变量 / 交互输入读取
+printf 'sk-...' > /tmp/model.key && chmod 600 /tmp/model.key
+
+python tools/configure_model.py \
+  --provider-key qwen \
+  --model-name qwen-flash \
+  --base-url https://dashscope.aliyuncs.com/compatible-mode/v1 \
+  --api-key-file /tmp/model.key
+
+# 查看已配置项（只输出安全字段，不含 Key）
+python tools/configure_model.py --list
+```
+
+Key 来源优先级：`--api-key-file` → `MODEL_API_KEY` → 交互式隐藏输入。写入后自检三件事：密文以 `fernet:` 开头、库内不含明文、解密结果与输入一致。
+
+失败一律输出结构化 JSON + 非零退出码，且失败发生在写入之前：
+
+| reason | 退出码 | 含义 |
+|--------|--------|------|
+| `provider_key_unsupported` | 2 | provider 别名未注册，detail 列出可用别名 |
+| `api_key_required` | 2 | 该 provider 需要 Key 但未提供 |
+| `base_url_rejected` | 2 | URL 策略拒绝，detail 提示 `MODEL_GATEWAY_ALLOWED_HOSTS` / `MODEL_GATEWAY_ALLOW_LOCAL_OLLAMA` |
+| `default_must_be_enabled` | 2 | `--disabled` 不能同时作为默认配置，否则 Agent 取不到默认模型 |
+| `model_name_required` | 2 | 未给 `--model-name`（或应使用 `--list`） |
+| `encryption_secret_required` | 3 | 未设置 `MODEL_CONFIG_ENCRYPTION_KEY` / `SECRET_KEY` |
+| `database_unavailable` | 4 | 数据库文件缺失或没有 `model_configs` 表 |
+| `database_contract_refused` | 4 | schema 漂移；按 P0-02 平台只重建空库，需先处理漂移 |
+
+---
+
 ## 版本信息
 
 | 工具 | 版本 | 说明 |
