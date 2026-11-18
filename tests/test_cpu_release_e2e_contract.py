@@ -22,11 +22,21 @@ from tools.run_cpu_release_e2e import (
     HarnessConfig,
 )
 
+from tools.run_cpu_release_e2e import _has_enabled_model_config
+
 
 class FakeApi:
     """Deterministic public-API transport for harness contract tests."""
 
-    def __init__(self, *, plan_order: tuple[str, ...] | None = None) -> None:
+    def __init__(
+        self,
+        *,
+        plan_order: tuple[str, ...] | None = None,
+        model_configs: list[dict] | None = None,
+    ) -> None:
+        self.model_configs = (
+            [{"id": 1, "is_enabled": 1}] if model_configs is None else model_configs
+        )
         names = plan_order or (
             "jvm_dashboard",
             "thread_top",
@@ -52,6 +62,8 @@ class FakeApi:
             return {"ok": True, "status": "ready"}
         if path == "/api/auth/login":
             return {"success": True}
+        if path == "/api/models/configs":
+            return {"configs": self.model_configs}
         if path == "/api/agent/sessions":
             return {"success": True, "session": {"session_id": "session-1"}}
         if path.endswith("/analyze"):
@@ -321,3 +333,36 @@ def test_invalid_runtime_is_blocked(tmp_path: Path, runtime: str) -> None:
     assert result.status == BLOCKED
     assert result.exit_code == 2
     assert "runtime" in result.missing_prerequisites
+
+
+def test_missing_model_config_is_blocked_before_any_session_is_created(tmp_path: Path) -> None:
+    """没有可用模型配置时必须 fail fast，而不是建会话后静默卡在 analysis。"""
+    api = FakeApi(model_configs=[])
+
+    result = CpuReleaseHarness(_config(tmp_path), api_client=api, kubectl=FakeKubectl()).run()
+
+    assert result.status == BLOCKED
+    assert result.reason_code == "model_gateway_not_configured"
+    assert "model_configs" in result.missing_prerequisites
+    assert not any(
+        path == "/api/agent/sessions" for _, path, _ in api.requests
+    ), "must not create a diagnosis session without a usable model"
+
+
+def test_disabled_model_config_does_not_satisfy_the_probe(tmp_path: Path) -> None:
+    api = FakeApi(model_configs=[{"id": 1, "is_enabled": 0}])
+
+    result = CpuReleaseHarness(_config(tmp_path), api_client=api, kubectl=FakeKubectl()).run()
+
+    assert result.status == BLOCKED
+    assert result.reason_code == "model_gateway_not_configured"
+
+
+def test_has_enabled_model_config_helper_shapes() -> None:
+    assert _has_enabled_model_config({"configs": [{"id": 1}]}) is True
+    assert _has_enabled_model_config({"configs": [{"id": 1, "is_enabled": 1}]}) is True
+    assert _has_enabled_model_config({"configs": []}) is False
+    assert _has_enabled_model_config({"configs": [{"id": 1, "is_enabled": False}]}) is False
+    assert _has_enabled_model_config({"configs": "not-a-list"}) is False
+    assert _has_enabled_model_config({}) is False
+    assert _has_enabled_model_config(None) is False

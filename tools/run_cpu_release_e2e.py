@@ -244,6 +244,13 @@ class CpuReleaseHarness:
                 "/api/auth/login",
                 {"username": self.config.username, "password": self.config.password},
             )
+            model_configs = self.api.request("GET", "/api/models/configs")
+            if not _has_enabled_model_config(model_configs):
+                return self._finish(
+                    BLOCKED,
+                    "model_gateway_not_configured",
+                    missing=["model_configs"],
+                )
             session = self.api.request(
                 "POST",
                 "/api/agent/sessions",
@@ -634,6 +641,26 @@ def _profiler_task_id(response: Any) -> str:
     event = response.get("event") if isinstance(response.get("event"), dict) else {}
     payload = event.get("payload") if isinstance(event.get("payload"), dict) else {}
     return str(response.get("profiler_task_id") or payload.get("profiler_task_id") or "")
+
+
+def _has_enabled_model_config(response: Any) -> bool:
+    """True when at least one model config is present and not explicitly disabled.
+
+    Without this the harness would create a session and stall at the analysis
+    stage -- the historical failure mode, where the builtin role runtime fails
+    closed with "Model Gateway is not configured" and produces no report.
+    """
+    configs = response.get("configs") if isinstance(response, dict) else None
+    if not isinstance(configs, list):
+        return False
+    for item in configs:
+        if not isinstance(item, dict):
+            continue
+        enabled = item.get("is_enabled", item.get("enabled", 1))
+        if str(enabled).lower() in {"0", "false", "disabled", "inactive"}:
+            continue
+        return True
+    return False
 
 
 def _profiler_artifact_is_bound(evidence: dict[str, Any]) -> bool:
