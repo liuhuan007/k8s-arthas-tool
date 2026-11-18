@@ -2,7 +2,7 @@
 
 ## 1. 目的与证据等级
 
-本手册用于执行 Phase 6.5 的真实 G5：外部 Kubernetes 上运行可预测 Java CPU 热点，通过已部署平台的公共 HTTP API 完成 session、analyze、固定五步 plan、四个低风险 run、Profiler 确认、Evidence、报告和 HTML artifact 验证。
+本手册用于执行 Phase 6.5 的真实 G5：外部 Kubernetes 上运行可预测 Java CPU 热点，通过已部署平台的公共 HTTP API 完成 session、analyze、固定五步 plan、四个低风险 run、Profiler 确认、Evidence、报告和 collapsed 产物验证。
 
 `tests/test_cpu_release_e2e_contract.py` 使用 fake transport，只验证 harness 状态机、退出码、脱敏和 manifest 校验，不能作为 G5 PASS 证据。进程内 Task Center integration 也不能冒充外部 Kubernetes/Arthas 验收。
 
@@ -45,7 +45,8 @@ Protected release workflow 对 `1` 和 `2` 都必须失败。只有 manifest 中
 构建并推送：
 
 ```bash
-docker build -t "$CPU_E2E_WORKLOAD_IMAGE" e2e/release/cpu-hotspot
+# 构建上下文必须是仓库根：镜像要 COPY 仓库内 vendored 的 tools/arthas/arthas-boot.jar
+docker build -t "$CPU_E2E_WORKLOAD_IMAGE" -f e2e/release/cpu-hotspot/Dockerfile .
 docker push "$CPU_E2E_WORKLOAD_IMAGE"
 ```
 
@@ -58,6 +59,14 @@ kubectl --context "$E2E_KUBE_CONTEXT" -n "$E2E_NAMESPACE" rollout status deploym
 ```
 
 workload 固定单副本、`Recreate`、非 root、只读根文件系统。发布前确认 service label 与 `E2E_SERVICE_NAME` 一致，并且恰好一个 Pod 为 Ready。
+
+三个容易踩的耦合（都由 `tests/test_release_manifest_contract.py` 守住）：
+
+- **ENTRYPOINT 必须用 `-cp <jar> <主类>` 启动，不能用 `-jar`**：readiness 探针 grep 的是主类名，而 `java -jar` 不会把主类写进 argv，Pod 会永远 NotReady，harness 停在 `ready_java_pod_not_unique`。
+- **镜像必须自带 `/app/arthas/arthas-boot.jar`**：只读根文件系统下平台无法在运行时投递 Arthas，缺了就 attach 失败。构建时从仓库内 `tools/arthas/arthas-boot.jar` COPY 进去，因此构建上下文必须是仓库根。
+- **`/tmp` 必须是 emptyDir 且 `HOME=/tmp`**：Arthas attach 日志、JVM hsperfdata 与 profiler 产物（`/tmp/arthas-profiler-*`）全写在 `/tmp`，只读根下不给挂载点就会失败。
+
+探针与 harness 都 exec `ps`，镜像已显式安装 `procps`，不依赖基础镜像是否恰好自带。
 
 ## 5. Arthas 与平台前置
 
@@ -74,7 +83,7 @@ workload 固定单副本、`Recreate`、非 root、只读根文件系统。发�
    - `jvm_info`
    - `profiler_cpu`
 6. Task Center 能真实执行 Arthas 命令。
-7. Profiler 能生成可通过公共 API 下载的 HTML artifact。
+7. Profiler 能生成可通过公共 API 下载的 collapsed 产物与解析事实 sidecar。
 
 缺少任一项时，不得注入 mock runner；harness 应生成 `BLOCKED` manifest 并退出 `2`。
 
@@ -89,7 +98,7 @@ harness 只允许：
 
 - 使用 `kubectl` 检查目标快照；
 - 使用公共 HTTP API 登录和操作 Agent session；
-- 通过公共 artifact endpoint 下载 HTML。
+- 通过公共 artifact endpoint 下载 collapsed 产物。
 
 不得导入产品数据库层、直接查询 `task_logs`、monkeypatch 执行器或替换 fake transport。
 
@@ -108,7 +117,7 @@ jvm_dashboard -> thread_top -> thread_stack -> jvm_info -> profiler_cpu
 - 确认请求 body 为空对象；服务端重读 persisted action。
 - 重复确认返回同一 Profiler `run_id`，不创建第二个 run。
 - `task_logs.id == API run_id == Evidence.run_id/source run ref`。
-- Profiler 产生非空、可打开的 HTML artifact；harness 从确认响应取得 `profiler_task_id`，并通过公共 `/api/profile/<profiler_task_id>/download` 下载，禁止把 Evidence 内部 `data/profiler/...` 路径当作 URL。
+- Profiler 产生非空、可解析的 collapsed 产物；harness 从确认响应取得 `profiler_task_id`，并通过公共 `/api/profile/<profiler_task_id>/download` 下载，禁止把 Evidence 内部 `data/profiler/...` 路径当作 URL。harness 用 `services/evidence_parsers` 解析该产物，并要求 top self 方法命中 `E2E_EXPECTED_HOT_METHOD_REGEX`，解析事实以 `artifacts/cpu-profile-facts.json` 入 bundle。
 - thread stack、Evidence 或报告中命中固定热点方法。
 - 报告响应必须从 `report.report_json` 解包，并分离 `facts`、`inferences`、`unresolved_items`；每个 fact 有 Evidence source。
 - stable service scope 下，harness 调用 `/memory-candidates` 两次验证候选始终为 `pending_review`、同一 candidate ID 且第二次不重复追加；不得自动 confirmed。
@@ -127,7 +136,7 @@ $E2E_EVIDENCE_DIR/<UTC timestamp>/
 - Kubernetes Pod snapshot
 - session / analysis / plan
 - events / Evidence / report
-- Profiler HTML artifact
+- Profiler collapsed 产物与解析事实 sidecar
 - `manifest.json`
 
 复核哈希：

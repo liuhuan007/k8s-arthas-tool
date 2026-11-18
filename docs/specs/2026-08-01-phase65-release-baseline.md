@@ -186,7 +186,7 @@ Phase 6.5 不重做页面，沿用 Session-backed Agent Workbench，重点补齐
 ### 8.3 通过标准
 
 - 五步顺序、风险策略和参数符合固定契约。
-- 至少四个低风险动作产生真实 run；Profiler 确认后产生独立真实 run 和 HTML artifact。
+- 至少四个低风险动作产生真实 run；Profiler 确认后产生独立真实 run 和 collapsed 产物。
 - 每条事实均可追溯到 Evidence/source ref/run；报告中不存在无引用的确定根因。
 - 实际热点线程和测试负载的热点方法能够在 thread stack 或 profiler 证据中命中。
 - 重复刷新页面或重复提交确认不会产生第二个 Profiler run。

@@ -20,6 +20,14 @@ spec:
         - name: cpu-hotspot
           image: ${CPU_E2E_WORKLOAD_IMAGE}
           imagePullPolicy: IfNotPresent
+          # Arthas writes its attach log and the JVM writes hsperfdata under /tmp and
+          # $HOME/logs, so with a read-only root both must land on the mount below.
+          env:
+            - name: HOME
+              value: /tmp
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
           readinessProbe:
             exec:
               command:
@@ -44,6 +52,9 @@ spec:
                 - ALL
             readOnlyRootFilesystem: true
             runAsNonRoot: true
+      volumes:
+        - name: tmp
+          emptyDir: {}
 ---
 apiVersion: v1
 kind: Service
