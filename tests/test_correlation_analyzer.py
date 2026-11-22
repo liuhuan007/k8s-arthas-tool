@@ -269,3 +269,26 @@ def test_hypothesis_aliases_require_exact_matching_values_and_types():
         [evidence],
     )
     assert result.supported_hypotheses == ("h1",)
+
+
+def test_all_parser_facts_headline_attributes_stay_facts():
+    """B6 验收：四个 *_facts 证据类型的 headline 属性必须进入关联的 facts，
+    不得被 _is_non_fact_attribute 误判排除。非事实词表今后若扩张，必须先在此变红。
+    反向钉住：path / external_ref 是文件定位与外部指针，刻意不作为事实。"""
+    from services.agent_harness.contracts import _EVIDENCE_ATTRIBUTE_FIELDS
+
+    facts_types = sorted(t for t in _EVIDENCE_ATTRIBUTE_FIELDS if t.endswith("_facts"))
+    assert facts_types == ["cpu_profile_facts", "gc_log_facts", "heap_facts", "thread_dump_facts"]
+
+    headline_total = 0
+    for facts_type in facts_types:
+        for field in _EVIDENCE_ATTRIBUTE_FIELDS[facts_type]:
+            if field.startswith("headline_"):
+                headline_total += 1
+                assert CorrelationAnalyzer._is_non_fact_attribute(field) is False, (
+                    f"{facts_type}.{field} was misclassified as a non-fact attribute"
+                )
+    assert headline_total >= 20
+
+    assert CorrelationAnalyzer._is_non_fact_attribute("path") is True
+    assert CorrelationAnalyzer._is_non_fact_attribute("external_ref") is True
