@@ -61,9 +61,13 @@ def call_tool(tool_name):
     arguments = {
         key: value
         for key, value in d.items()
-        if key not in {'token_id', 'connection_id'}
+        if key not in {'token_id', 'connection_id', 'user_id'}
     }
-    arguments['connection_id'] = resolution['connection_id']
+    from services.mcp_server import _EVIDENCE_HUB_TOOLS
+    if tool_name in _EVIDENCE_HUB_TOOLS:
+        arguments['user_id'] = int(current_user.id)
+    else:
+        arguments['connection_id'] = resolution['connection_id']
 
     try:
         result = asyncio.run(execute_tool(tool_name, arguments))

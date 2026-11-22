@@ -2300,7 +2300,23 @@ def gc_analyze():
                 "reason": getattr(exc, "reason", "malformed"),
                 "error": str(exc)[:200],
             }), 200
-        return jsonify({"status": "success", "facts": facts.to_dict()}), 200
+        facts_dict = facts.to_dict()
+        resp_payload = {"status": "success", "facts": facts_dict}
+        session_id = str(d.get('session_id') or '').strip()
+        if session_id:
+            try:
+                from services.agent_harness.evidence_hub import get_evidence_hub
+                recorded = get_evidence_hub(database=db).record_gc_facts(
+                    session_id,
+                    int(current_user.id),
+                    facts_dict,
+                    log_path=str(d.get('log_path') or ''),
+                )
+                resp_payload["evidence_id"] = recorded["evidence_id"]
+                resp_payload["run_id"] = recorded["run_id"]
+            except Exception as rec_exc:
+                resp_payload["evidence_record_warning"] = str(rec_exc)
+        return jsonify(resp_payload), 200
     finally:
         shutil.rmtree(str(tmp_dir), ignore_errors=True)
 

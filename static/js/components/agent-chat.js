@@ -100,8 +100,32 @@
     deletingSessionId: null,
     pendingDeleteSessionId: null,
     sessionListGeneration: 0,
-    sessionsExpanded: false
+    sessionsExpanded: false,
+    proactiveBriefs: []
   };
+
+  function handleProactiveBrief(brief) {
+    if (!brief || !brief.session_id) return;
+    var exists = state.proactiveBriefs.some(function (item) { return item.session_id === brief.session_id; });
+    if (!exists) {
+      state.proactiveBriefs = [brief].concat(state.proactiveBriefs).slice(0, 8);
+      notify();
+    }
+  }
+
+  try {
+    window.addEventListener('proactive_diagnosis_brief', function (evt) {
+      handleProactiveBrief(evt && evt.detail);
+    });
+    if (typeof BroadcastChannel === 'function') {
+      var _proactiveBc = new BroadcastChannel('arthas-proactive-diagnosis');
+      _proactiveBc.onmessage = function (evt) {
+        if (evt && evt.data && evt.data.type === 'proactive_diagnosis_brief') {
+          handleProactiveBrief(evt.data);
+        }
+      };
+    }
+  } catch (_) {}
 
   function safeText(value) {
     return value === null || value === undefined ? '' : String(value);
@@ -1457,6 +1481,48 @@
     container.appendChild(heading);
   }
 
+  function renderProactiveInbox(container) {
+    var seen = {};
+    var items = [];
+    (state.proactiveBriefs || []).forEach(function (brief) {
+      var sid = brief && brief.session_id;
+      if (sid && !seen[sid]) {
+        seen[sid] = true;
+        items.push({
+          session_id: sid,
+          title: (brief.rule_name || '异常自动预检') + ' · ' + [brief.cluster, brief.namespace, brief.pod].filter(Boolean).join('/'),
+          state: brief.state || 'ready',
+          severity: brief.severity || 'warning'
+        });
+      }
+    });
+    (state.sessions || []).forEach(function (sess) {
+      var sid = sessionIdOf(sess);
+      var prob = safeText(sess && sess.problem);
+      if (sid && !seen[sid] && prob.indexOf('[主动异常预检]') === 0) {
+        seen[sid] = true;
+        items.push({
+          session_id: sid,
+          title: prob,
+          state: sessionStatus(sess),
+          severity: 'info'
+        });
+      }
+    });
+    if (!items.length) return;
+    var box = el('section', 'diagnosis-agent-context-banner');
+    box.setAttribute('aria-label', '系统主动发现的异常诊断');
+    var copy = el('div', 'diagnosis-agent-context-main');
+    var latest = items[0];
+    copy.appendChild(el('strong', '', '系统主动发现异常并完成低风险预检 (' + items.length + ')'));
+    copy.appendChild(el('span', 'diagnosis-agent-context-path', latest.title + ' · 状态 ' + latest.state));
+    box.appendChild(copy);
+    var actions = el('div', 'diagnosis-agent-context-badges');
+    actions.appendChild(button('查看预检与确认', function () { switchSession(latest.session_id); }, 'diagnosis-agent-primary'));
+    box.appendChild(actions);
+    container.appendChild(box);
+  }
+
   function renderContextBanner(container) {
     var banner = el('section', 'diagnosis-agent-context-banner');
     var main = el('div', 'diagnosis-agent-context-main');
@@ -1625,6 +1691,17 @@
       if (event.type === 'analysis' && Array.isArray(payload.hypotheses) && payload.hypotheses.length) {
         card.appendChild(el('p', 'diagnosis-agent-event-detail', '假设：' + payload.hypotheses.map(function (item) { return item.title || item.summary || item; }).join('；')));
       }
+      if (event.type === 'external_analysis') {
+        var sourceLabel = payload.agent_name || payload.agent_source || 'external_mcp';
+        var detailText = '来源 ' + sourceLabel + (payload.root_cause ? ' · 根因：' + payload.root_cause : '');
+        card.appendChild(el('p', 'diagnosis-agent-event-detail', detailText));
+        if (Array.isArray(payload.supporting_evidence_ids) && payload.supporting_evidence_ids.length) {
+          renderCorrelationEvidenceRefs(card, payload.supporting_evidence_ids);
+        }
+        if (payload.requires_human_decision) {
+          card.appendChild(el('small', 'diagnosis-agent-event-detail', '需人工结合业务确认最终归因或执行建议'));
+        }
+      }
       if (event.type === 'role_result') card.appendChild(el('p', 'diagnosis-agent-event-detail', '诊断角色：' + (payload.role_name || payload.role_key || event.role_key || '已完成')));
       if (event.type === 'evidence') card.appendChild(el('p', 'diagnosis-agent-event-detail', '运行锚点：' + (event.run_id || payload.run_id || '外部证据')));
       if (event.type === 'need_action') {
@@ -1671,6 +1748,15 @@
       card.appendChild(meta);
       if (needsAction) {
         card.appendChild(el('span', 'diagnosis-agent-step-state diagnosis-agent-step-state-blocked', '需要处理 · ' + blockingReasonText(step, pending)));
+        var reqAction = pending && pending.payload && pending.payload.required_action;
+        if (reqAction && reqAction.type === 'toolbox_distribution') {
+          if (typeof window.switchTab === 'function') {
+            card.appendChild(button('前往工具箱分发', function () { window.switchTab('toolbox'); }, 'diagnosis-agent-button'));
+          }
+          if (state.sessionId) {
+            card.appendChild(button('分发后重试继续', function () { execute(step.action_id); }, 'diagnosis-agent-primary'));
+          }
+        }
       } else if (evidence) {
         card.appendChild(el('span', 'diagnosis-agent-step-state diagnosis-agent-step-state-complete', '已生成证据 ' + evidence.evidence_id));
         card.appendChild(button('查看证据', function () { selectEvidence(evidence.evidence_id); }, 'diagnosis-agent-button'));

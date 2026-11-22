@@ -1646,6 +1646,24 @@ def _proxy_post(target_url: str, original_request, token_entry=None):
                 content_type='application/json',
             )
 
+        from services.mcp_server import _EVIDENCE_HUB_TOOLS, _execute_evidence_hub_tool
+        if tool_name in _EVIDENCE_HUB_TOOLS:
+            try:
+                safe_args = dict(arguments)
+                safe_args['user_id'] = int(token_entry.get('user_id') or 1)
+                text_result = _execute_evidence_hub_tool(tool_name, safe_args)
+            except Exception as exc:
+                return _tool_denied_response(rpc_id, f"{tool_name}: {exc}")
+            return Response(
+                _json.dumps({
+                    "jsonrpc": "2.0",
+                    "result": {"content": [{"type": "text", "text": text_result}]},
+                    "id": rpc_id,
+                }, ensure_ascii=False),
+                status=200,
+                content_type='application/json',
+            )
+
         native_tool_names = {
             tool.get('name')
             for tool in _fetch_native_tool_definitions(target_url, original_request)
@@ -1655,16 +1673,66 @@ def _proxy_post(target_url: str, original_request, token_entry=None):
             return _tool_denied_response(rpc_id, tool_name)
 
     if canonical_method == 'tools/list':
+        from services.mcp_server import TOOLS as MCP_SERVER_TOOLS, _EVIDENCE_HUB_TOOLS
+        hub_tool_defs = [t for t in MCP_SERVER_TOOLS if t.get('name') in _EVIDENCE_HUB_TOOLS]
         token_entry = token_entry or _proxy_token_entry(original_request)
         native_tools = _fetch_native_tool_definitions(target_url, original_request) if token_entry else []
         filtered_tools = _filter_tool_definitions(
-            native_tools + PERF_MCP_TOOLS,
+            native_tools + PERF_MCP_TOOLS + hub_tool_defs,
             token_entry or {},
         )
         return Response(
             _json.dumps({
                 "jsonrpc": "2.0",
                 "result": {"tools": filtered_tools},
+                "id": rpc_id,
+            }, ensure_ascii=False),
+            status=200,
+            content_type='application/json',
+        )
+
+    if method == 'resources/list':
+        from services.agent_harness.evidence_hub import get_evidence_hub
+        token_entry = token_entry or _proxy_token_entry(original_request)
+        if not token_entry:
+            return _tool_denied_response(rpc_id, 'resources/list')
+        uid = int(token_entry.get('user_id') or 1)
+        sessions = get_evidence_hub().list_sessions_summary(uid, limit=20)
+        resources = [
+            {
+                "uri": f"diagnosis://sessions/{s['session_id']}/evidence-bundle",
+                "name": f"Evidence Bundle ({s['session_id']})",
+                "mimeType": "application/json",
+                "description": s.get("problem") or "Diagnosis session evidence bundle",
+            }
+            for s in sessions if s.get("session_id")
+        ]
+        return Response(
+            _json.dumps({"jsonrpc": "2.0", "result": {"resources": resources}, "id": rpc_id}, ensure_ascii=False),
+            status=200,
+            content_type='application/json',
+        )
+
+    if method == 'resources/read':
+        from services.agent_harness.evidence_hub import get_evidence_hub
+        token_entry = token_entry or _proxy_token_entry(original_request)
+        if not token_entry:
+            return _tool_denied_response(rpc_id, 'resources/read')
+        uid = int(token_entry.get('user_id') or 1)
+        uri = str((rpc_req.get('params') or {}).get('uri') or '').strip()
+        prefix = "diagnosis://sessions/"
+        suffix = "/evidence-bundle"
+        if not (uri.startswith(prefix) and uri.endswith(suffix)):
+            return _tool_denied_response(rpc_id, uri or 'resources/read')
+        sid = uri[len(prefix):-len(suffix)]
+        try:
+            bundle = get_evidence_hub().get_evidence_bundle(sid, uid)
+        except Exception:
+            return _tool_denied_response(rpc_id, uri)
+        return Response(
+            _json.dumps({
+                "jsonrpc": "2.0",
+                "result": {"contents": [{"uri": uri, "mimeType": "application/json", "text": _json.dumps(bundle, ensure_ascii=False, default=str)}]},
                 "id": rpc_id,
             }, ensure_ascii=False),
             status=200,
