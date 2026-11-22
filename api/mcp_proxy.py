@@ -323,7 +323,11 @@ def mcp_scopes_match(left_scope, right_scope):
         right_binding = canonical_mcp_scope_binding(right_scope)
     except (TypeError, ValueError):
         return False
-    return secrets.compare_digest(left_binding, right_binding)
+    # canonical binding 用 ensure_ascii=False，集群/服务名可以是中文；
+    # compare_digest 对含非 ASCII 的 str 会抛 TypeError，必须比较 UTF-8 字节。
+    return secrets.compare_digest(
+        left_binding.encode("utf-8"), right_binding.encode("utf-8")
+    )
 
 
 def _stable_scope_payload(scope):

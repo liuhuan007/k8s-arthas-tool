@@ -934,9 +934,10 @@ def _mcp_source_parts(metadata: Dict[str, Any]) -> tuple[int, str, str]:
     snapshot = metadata.get('source_snapshot') if isinstance(metadata.get('source_snapshot'), dict) else {}
     metadata_source_id = str(metadata.get('source_id') or '').strip()
     snapshot_source_id = str(snapshot.get('source_id') or '').strip()
+    # 外部 MCP 的 tool_name 可能含非 ASCII；compare_digest 只接受纯 ASCII str 或 bytes
     if metadata_source_id and snapshot_source_id and not secrets.compare_digest(
-        metadata_source_id,
-        snapshot_source_id,
+        metadata_source_id.encode("utf-8"),
+        snapshot_source_id.encode("utf-8"),
     ):
         raise _TaskSourceError('source_invalid', 'MCP source binding metadata is inconsistent')
     source_id = metadata_source_id or snapshot_source_id
@@ -958,8 +959,8 @@ def _mcp_source_parts(metadata: Dict[str, Any]) -> tuple[int, str, str]:
     metadata_tool_name = str(metadata.get('tool_name') or '').strip()
     snapshot_tool_name = str(snapshot.get('tool_name') or '').strip()
     if metadata_tool_name and snapshot_tool_name and not secrets.compare_digest(
-        metadata_tool_name,
-        snapshot_tool_name,
+        metadata_tool_name.encode("utf-8"),
+        snapshot_tool_name.encode("utf-8"),
     ):
         raise _TaskSourceError('source_invalid', 'MCP source binding metadata is inconsistent')
     tool_name = metadata_tool_name or snapshot_tool_name
@@ -975,7 +976,9 @@ def _mcp_source_parts(metadata: Dict[str, Any]) -> tuple[int, str, str]:
             'mcp_tool source_id must use registration_id:tool_name',
         )
     canonical_source_id = f'{registration_id}:{tool_name}'
-    if source_id and not secrets.compare_digest(source_id, canonical_source_id):
+    if source_id and not secrets.compare_digest(
+        source_id.encode("utf-8"), canonical_source_id.encode("utf-8")
+    ):
         raise _TaskSourceError('source_invalid', 'MCP source_id does not match registration and tool')
     return registration_id, tool_name, canonical_source_id
 

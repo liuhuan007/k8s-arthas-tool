@@ -154,6 +154,22 @@ def test_canonical_mcp_scope_binding_includes_container_but_not_replacement_pod(
     assert "order-new" not in app_binding
 
 
+def test_mcp_scopes_match_supports_non_ascii_cluster_names():
+    """真实部署的集群名可以是中文。canonical binding 用 ensure_ascii=False，
+    若把含非 ASCII 的 str 直接交给 secrets.compare_digest 会抛 TypeError，
+    连带整个能力候选列表崩溃（实测：中文集群名下 list_available 直接 500）。
+    匹配必须在 UTF-8 字节上做，且不改变 constant-time 语义。"""
+    import api.mcp_proxy as mcp_proxy
+    from services.agent_harness.contracts import DiagnosisScope
+
+    left = DiagnosisScope.from_dict({**_service_scope(), "cluster_name": "智慧集群"})
+    right = DiagnosisScope.from_dict({**_service_scope(), "cluster_name": "智慧集群"})
+    other = DiagnosisScope.from_dict({**_service_scope(), "cluster_name": "内部集群"})
+
+    assert mcp_proxy.mcp_scopes_match(left, right) is True
+    assert mcp_proxy.mcp_scopes_match(left, other) is False
+
+
 def test_connection_id_scope_binding_preserves_container_name(monkeypatch):
     import api.mcp_proxy as mcp_proxy
 
