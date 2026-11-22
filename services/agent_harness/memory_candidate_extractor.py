@@ -646,3 +646,81 @@ class MemoryCandidateExtractor:
                     os.close(descriptor)
                     if os.path.lexists(lock_path):
                         _confined_unlink(lock_path, lexical_root, real_root)
+
+    def list_candidates(
+        self,
+        *,
+        cluster_name: str = "",
+        namespace: str = "",
+        service_name: str = "",
+        status: str = "pending_review",
+    ) -> list[dict[str, Any]]:
+        """列出服务记忆候选（支持按 Scope 与状态过滤）。"""
+        lexical_root, real_root = _prepare_safe_root(self.memory_root)
+        results: list[dict[str, Any]] = []
+        pattern = "candidates.json"
+        for json_path in lexical_root.rglob(pattern):
+            try:
+                _validate_confined_path(json_path, lexical_root, real_root, allow_missing=False)
+                raw = json.loads(json_path.read_text(encoding="utf-8"))
+            except Exception:
+                continue
+            items = raw.get("candidates") if isinstance(raw, dict) else (raw if isinstance(raw, list) else [])
+            for item in items or []:
+                if not isinstance(item, dict):
+                    continue
+                if status and str(item.get("status") or "") != status:
+                    continue
+                scope = item.get("scope") if isinstance(item.get("scope"), dict) else {}
+                if cluster_name and scope.get("cluster_name") != cluster_name:
+                    continue
+                if namespace and scope.get("namespace") != namespace:
+                    continue
+                if service_name and scope.get("service_name") != service_name:
+                    continue
+                results.append(item)
+        return results
+
+    def promote_candidate(
+        self,
+        candidate_id: str,
+        *,
+        target_doc: str = "MEMORY.md",
+        reviewer: str = "",
+        edited_content: str = "",
+    ) -> dict[str, Any]:
+        """人工审核后将 pending_review 候选晋升写入稳定 MEMORY.md 或 PLAYBOOKS.md。"""
+        doc_name = "PLAYBOOKS.md" if str(target_doc).upper().startswith("PLAYBOOK") else "MEMORY.md"
+        lexical_root, real_root = _prepare_safe_root(self.memory_root)
+        lock_root, lock_real = _prepare_lock_root(self.memory_root)
+        for json_path in lexical_root.rglob("candidates.json"):
+            try:
+                _validate_confined_path(json_path, lexical_root, real_root, allow_missing=False)
+                raw = json.loads(json_path.read_text(encoding="utf-8"))
+            except Exception:
+                continue
+            items = raw.get("candidates") if isinstance(raw, dict) else (raw if isinstance(raw, list) else [])
+            target = next((c for c in (items or []) if isinstance(c, dict) and c.get("candidate_id") == candidate_id), None)
+            if target is None:
+                continue
+            service_dir = json_path.parent
+            lock_path = lock_root / f".promote-{_safe_segment(candidate_id, 'cand')}.lock"
+            with self._file_lock(lock_path, lock_root, lock_real):
+                content_text = edited_content.strip() if edited_content.strip() else str(target.get("content") or "")
+                safe_text = _safe_text(content_text, 4000, required=True)
+                doc_path = service_dir / doc_name
+                _validate_confined_path(doc_path, lexical_root, real_root)
+                existing = doc_path.read_text(encoding="utf-8") if doc_path.exists() else f"# {doc_name[:-3]}\n"
+                entry = (
+                    f"\n\n## [{target.get('title') or candidate_id}] ({target.get('symptom_type') or 'general'})\n"
+                    f"- 来源报告: `{target.get('source_report_id') or ''}` | 审核人: `{reviewer or 'admin'}`\n\n"
+                    f"{safe_text}\n"
+                )
+                self._atomic_replace(doc_path, existing.rstrip() + entry, lexical_root, real_root)
+                target["status"] = "promoted"
+                target["promoted_to"] = doc_name
+                target["reviewed_by"] = reviewer or "admin"
+                serialized = json.dumps(raw, ensure_ascii=False, indent=2)
+                self._atomic_replace(json_path, serialized, lexical_root, real_root)
+                return {"ok": True, "candidate_id": candidate_id, "promoted_to": doc_name}
+        raise MemoryCandidateError("memory candidate not found")

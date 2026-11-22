@@ -5,7 +5,7 @@
 **Project Name**：`k8s_remote_operations_enhancement`
 **Language**：中文
 **Programming Language / Stack**：Python 3.11+、Flask、SQLite、原生 JavaScript、Kubernetes/kubectl、Arthas（**沿用现有栈，不新增框架/中间件/运行时**）
-**文档定位**：增量 PRD。遵循 `docs/README.md:5` 的权威关系（当前阶段总入口 `docs/MVP_ARCHITECTURE.md`、实现基线 `docs/specs/2026-08-01-phase65-release-baseline.md`）；不覆盖四份架构权威与专项权威，仅描述增量需求、规格与验收口径。本文事实均来自团队已完成的只读代码底数研究，不重复探查、不虚构文件行号。`docs/plans/`、`docs/archive/` 已删除，本文不引用。
+**文档定位**：增量 PRD。遵循 `docs/README.md:5` 的权威关系（当前阶段总入口 `docs/MVP_ARCHITECTURE.md`、实现基线 `docs/specs/phase65-release-baseline.md`）；不覆盖四份架构权威与专项权威，仅描述增量需求、规格与验收口径。本文事实均来自团队已完成的只读代码底数研究，不重复探查、不虚构文件行号。`docs/plans/`、`docs/archive/` 已删除，本文不引用。
 
 ---
 
@@ -83,11 +83,11 @@ flowchart TB
 
 | # | 非目标 | 依据 / 说明 |
 |---|---|---|
-| N1 | **不改变整体架构** | 真实动作唯一链路仍为 `CapabilityRegistry → SafetyGate → ActionExecutor → Task Center → task_logs.id（对外 run_id）→ Evidence`（`docs/specs/2026-08-01-phase65-release-baseline.md:20-29`）；本增量只在该链路的服务层补编排器 |
+| N1 | **不改变整体架构** | 真实动作唯一链路仍为 `CapabilityRegistry → SafetyGate → ActionExecutor → Task Center → task_logs.id（对外 run_id）→ Evidence`（`docs/specs/phase65-release-baseline.md:20-29`）；本增量只在该链路的服务层补编排器 |
 | N2 | **维持单机单实例** | `deploy/k8s/phase65-single-instance.yaml:19-21` 为 `replicas:1` + `strategy: Recreate`；SQLite 单文件 WAL、10+ 处进程内全局字典/锁；不引入多副本、HPA、独立 Worker、共享 SQLite |
 | N3 | **不引入分布式锁 / 消息队列 / 多 Worker** | 并发仅使用进程内 `KubectlExecutor` 的 `BoundedSemaphore=8`（`backend/core/kubectl.py:17-272`）与进程内状态；批次状态落 SQLite |
 | N4 | **8 条既有契约零破坏 + C1 经授权显式变更** | 逐条清单见 §1.4；C2–C9 的响应字段、状态码、错误结构只允许「新增」，不允许「改名/删除/改语义」；**C1 由用户显式授权（Q-06）调整 `GET /api/clusters` 响应体，本迭代 P0 对 `kubeconfig` 字段脱敏/裁剪，是本次唯一被授权的破坏性变更**，须配套前端集群管理页全链路回归（TC-22/TC-23） |
-| N5 | **不做旧库迁移 / 原位升级 / 数据回填** | `docs/specs/2026-08-01-phase65-release-baseline.md:15`、`docs/release/phase65-release-runbook.md:131,147`：fingerprint mismatch 必须 fail closed，禁止 `ALTER TABLE`、reconcile、backfill |
+| N5 | **不做旧库迁移 / 原位升级 / 数据回填** | `docs/specs/phase65-release-baseline.md:15`、`docs/release/phase65-release-runbook.md:131,147`：fingerprint mismatch 必须 fail closed，禁止 `ALTER TABLE`、reconcile、backfill |
 | N6 | 不改 Python 最低版本、AgentScope 版本与运行时选择 | 沿用 Python 3.11+ 与 `AGENT_ROLE_RUNTIME=builtin` 默认；属方向性门禁范围 |
 | N7 | 不启用 WebSocket 实时推送 | `static/js/core/websocket-client.js:16-27` 已禁用；**Q-04 已决策**：本迭代维持 2 秒轮询（`static/js/components/execution-progress.js:17-280`）、150 次上限；实时推送不在本迭代范围（P2-01） |
 | N8 | **不放开 / 不复用 MCP 批量通道** | `POST /api/mcp/v1/execute`（`api/mcp_standard.py:76-84`）函数名虽为 `execute_batch`，函数体却只返回 `{"error":"batch MCP execution is not supported"}, 400`，是**设计上刻意禁止批量**的安全模型（token / stable scope / allowlist / target resolution / tool identity 只经单工具路由求值一次）；新增多目标批量**不得复用或放开此通道**，须走新增独立端点/新网关（§1.5） |
@@ -108,7 +108,7 @@ flowchart TB
 | C4 | `POST /api/tasks/batch-distribute` → `{batch_id,total,expanded_pods,results[],summary:{success,failed,skipped}}` | `api/task_center.py:5333-5443,5428-5443`；前端 `static/js/components/toolbox.js:2055-2068,2058-2060` 直接消费 `summary` | **响应体不得改动**；`summary` 为响应内实时计数**不落库**、三键语义不变；该端点已被工具批量分发占用且底层为串行 for 循环（`tool_distribution_gateway.py:602-631`），只作**契约形状参考**，**不可作新批量承载体**；批次历史另走新增端点 + 新载体（§1.5） |
 | C5 | `GET /api/tasks/overview`、`/api/tasks/runs`（`{runs,total,limit,offset}`）、`/runs/<run_id>/logs`（`{run}`） | `api/task_center.py:4317,5906,5931` | 分页参数与返回结构不变 |
 | C6 | 统一 `@login_required` + `credentials:'include'` + 401 跳 `/login.html`；错误 `{"error":...}`/`{"ok":false,...}`；成功 `{"ok":true}` | `static/js/core/api.js:21-191` | 认证与错误包装不变 |
-| C7 | 真实动作唯一链路与 `task_logs.id == run_id`；模型文本只能是 inference | `docs/specs/2026-08-01-phase65-release-baseline.md:20-29,70` | 批量子任务同样每条产生唯一 `run_id`，不得用模拟输出 |
+| C7 | 真实动作唯一链路与 `task_logs.id == run_id`；模型文本只能是 inference | `docs/specs/phase65-release-baseline.md:20-29,70` | 批量子任务同样每条产生唯一 `run_id`，不得用模拟输出 |
 | C8 | MCP token / 稳定 scope / allowlist；`POST /api/mcp/v1/execute` 固定 400 拒绝批量 | `api/mcp_proxy.py:523-536`、`api/mcp_standard.py:76-84` | **刻意禁止批量，保持不变且不得复用或放开**（N8、§1.5） |
 | C9 | `GET /api/health` ready 语义 `{ok,status:"ready",version:"phase65",runtime,database}` 200 / 未就绪 503 | `server.py:545-558`；探针 `Dockerfile:45-46`、`Makefile:65,85`、`deploy/k8s/phase65-single-instance.yaml:58-72` | 字段与状态码不变；**新增启动检查不得破坏 ready 语义**；Q-01 已决策方案 B **零 DDL**，canonical fingerprint 与 PRAGMA contract 不变，fingerprint 行为符合基线 |
 
@@ -548,7 +548,7 @@ stateDiagram-v2
 
 - `docs/release/phase65-release-runbook.md:119-131` 规定正常重启必须同时满足 `schema_metadata.schema_version == phase65-1`、**marker fingerprint 等于当前 canonical fingerprint**、实际 PRAGMA contract 完全一致；旧库 / 部分库 / **fingerprint mismatch** / PRAGMA mismatch 必须 **fail closed**，`/api/health` 返回 503。
 - `docs/release/phase65-release-runbook.md:147` 明确**不得**手工对旧库执行 `ALTER TABLE`、复制新 marker、reconcile 或 backfill。
-- `docs/specs/2026-08-01-phase65-release-baseline.md:15,41` 与 `docs/MVP_ARCHITECTURE.md:123,199` 锁定「**仅空库重建、无迁移策略、单实例**」。
+- `docs/specs/phase65-release-baseline.md:15,41` 与 `docs/MVP_ARCHITECTURE.md:123,199` 锁定「**仅空库重建、无迁移策略、单实例**」。
 - 因此**任何新增表或新增列都会改变 canonical fingerprint**；「数据库权威、兼容与迁移策略」属于 `AGENTS.md:203-205` / `CODEBUDDY.md:133-135` / `CLAUDE.md:194-196` 规定的**方向性架构决策门禁**，需用户决策。**方案 B 零改 Schema 正是绕开该冲突的选定路径：不触碰 fingerprint，也无需迁移。**
 
 **未采纳方案（保留追溯，均标注未采纳原因）**
@@ -637,7 +637,7 @@ stateDiagram-v2
 | R-09 | 连接状态机（12 态、`VALID_TRANSITIONS`、内存/DB 双层、TTL、REINSTALL 重试） | `backend/core/connection.py:89-476`、`backend/core/connection_state.py:17-351` | `interrupted` 语义与恢复参考 |
 | R-10 | 前端：`api.js`、`toolbox.js` 批量结果组件、`execution-progress.js`、`diagnosis-progress.js`、`error-notification.js`、全选/indeterminate 模式 | `static/js/core/api.js:21-191`、`static/js/components/*` | 反馈 UI 复用，不重构 |
 
-### 9.2.1 明确排除的既有实现（不得复用）
+#### 9.2.1 明确排除的既有实现（不得复用）
 
 | 组件 | 出处 | 排除理由 |
 |---|---|---|
@@ -704,13 +704,13 @@ stateDiagram-v2
 
 ---
 
-## 附：本文引用的真实出处索引
+## 附录 A：本文引用的真实出处索引
 
 > 全部来自团队已完成的只读代码底数研究与本文编写时的只读核对，未虚构行号。
 
 - 代码：`backend/core/kubectl.py:17-272`、`backend/pod_monitor.py:32-215`、`backend/app_context.py:164-189`、`services/tool_distribution_gateway.py:173-378,521-600,602-631`、`backend/core/arthas_executor.py:170-211,214-223,234-601,892`、`services/task_execution_gateway.py:15-207`、`api/task_center.py:3372-3402,3964-4005,5333-5443,4317,5906,5931`、`services/run_log_store.py:13-235`、`backend/core/connection.py:89-476`、`backend/core/connection_state.py:17-351`、`services/authorization_service.py:14-149`、`services/safety_service.py:65-113`、`services/audit_service.py:8-466`、`backend/exceptions.py:21-320`、`backend/cli/error_mapper.py:6-74`、`models/schema.py:77-95,381-404,406-432,434-455,502-522`、`services/workflow_engine.py:218-242`、`services/skill_workflow.py:18`、`api/clusters.py:72-95,266,305`、`api/pod_apis.py:36-41,109-178`、`server.py:2373-2424,545-558`、`api/mcp_proxy.py:523-536`、`api/mcp_standard.py:76-84`、`deploy/k8s/phase65-single-instance.yaml:19-21`
 - 前端：`static/js/core/api.js:21-191`、`static/js/components/toolbox.js:1823-2261,2055-2068`、`connections.js:298-324`、`sampling-history.js:259-270,360-405`、`execution-progress.js:17-280`、`diagnosis-progress.js:17-79`、`error-notification.js:10-345`、`multi-conn-selector.js:15-210`、`static/js/core/websocket-client.js:16-27`
-- 文档：`docs/README.md:5`、`docs/MVP_ARCHITECTURE.md:123,199`、`docs/specs/2026-08-01-phase65-release-baseline.md:15,20-29,41,70`、`docs/release/phase65-release-runbook.md:119-131,147`、`docs/specs/09-security-audit.md:254`、`docs/specs/08-frontend-design.md`（前端权威）
+- 文档：`docs/README.md:5`、`docs/MVP_ARCHITECTURE.md:123,199`、`docs/specs/phase65-release-baseline.md:15,20-29,41,70`、`docs/release/phase65-release-runbook.md:119-131,147`、`docs/specs/09-security-audit.md:254`、`docs/specs/08-frontend-design.md`（前端权威）
 - 门禁：`AGENTS.md:203-205`、`CODEBUDDY.md:133-135`、`CLAUDE.md:194-196`（方向性架构决策门禁）
 - 补充复核（后端只读 + 前端契约二次交叉核实，由主理人转达）：`api/cleanup.py:19`、`api/__init__.py:90-136`、`api/diagnosis.py:466-566`、`api/task_center.py:52,5428-5443`、`api/clusters.py:72-95`、`api/pod_apis.py`（经 `server.py:828-829` 的 `register_pod_apis` 闭包注册）、`server.py:2241,2279,2304,2340,2373,2427,545-558,699`、`services/tool_distribution_gateway.py:234-304,435-444,480-518,617-618,640`、`backend/core/kubectl.py:13-14`、`Dockerfile:45-46`、`Makefile:65,85`、`deploy/k8s/phase65-single-instance.yaml:58-72`、`static/js/components/toolbox.js:2058-2060`、`api/arthas/exec:1114`、`api/toolbox/capabilities/<id>/execute`、`static/js/app-ui.js:6819,6892,6906,7030`（前端集群管理页全链路回归，Q-06 配套）
 - 决策记录：§8.1/§8.2 依据用户门禁决策回灌（主理人转达）；Q-09 为主理人裁定；本文未新增虚构文件行号。

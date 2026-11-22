@@ -15,8 +15,9 @@
 4. [知识库 API](#4-知识库-api)
 5. [连接中心 API](#5-连接中心-api)
 6. [工具箱 API](#6-工具箱-api)
-7. [外部链接 API](#7-外部链接-api)
-8. [Agent 工作台 API](#8-agent-工作台-api)
+   - 6.5 [外部链接 API](#65-外部链接-api)
+7. [Skill Package API](#7-skill-package-api)
+8. [Agent Session API（P0 目标契约）](#8-agent-session-apip0-目标契约)
 9. [WebSocket 演进](#9-websocket-演进)
 10. [统一错误码体系](#10-统一错误码体系)
 
@@ -262,7 +263,7 @@ GET  /api/hotfix/artifacts                 # 查看产物
 
 ---
 
-## 7. 外部链接 API
+### 6.5 外部链接 API
 
 ```
 GET  /api/external-menu/groups             # 查询启用的外部链接菜单
@@ -274,7 +275,7 @@ POST /api/admin/external-menu/links/{id}/toggle  # 启停
 
 ---
 
-## Skill Package API
+## 7. Skill Package API
 
 | API | 说明 |
 |---|---|
@@ -288,7 +289,7 @@ Skill 校验、发布、修改和删除接口同样执行 owner/admin 授权；�
 
 ---
 
-## Agent Session API（P0 目标契约）
+## 8. Agent Session API（P0 目标契约）
 
 > 产品 Agent 语义以 `docs/specs/15-intelligent-diagnosis-agent-platform.md` 为权威；本节是 07 的 canonical `/api/agent/*` REST 契约。Skill/MCP/Capability Gateway 治理以 12 号文档为准。
 

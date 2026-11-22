@@ -13,9 +13,20 @@ class EvidenceAdapterRegistry:
         "mcp_tool": "mcp_result",
     }
 
+    _STRUCTURED_FACTS_TYPES = frozenset({
+        "cpu_profile_facts",
+        "gc_log_facts",
+        "heap_facts",
+        "thread_dump_facts",
+        "kubernetes_event",
+        "container_log",
+        "metric_snapshot",
+    })
+
     _SOURCE_ALLOWED = {
-        "diagnosis_capability": frozenset({"arthas_output"}),
-        "mcp_tool": frozenset({"mcp_result"}),
+        "diagnosis_capability": frozenset({"arthas_output"}) | _STRUCTURED_FACTS_TYPES,
+        "mcp_tool": frozenset({"mcp_result"}) | _STRUCTURED_FACTS_TYPES,
+        "platform_tool": frozenset({"task_run"}) | _STRUCTURED_FACTS_TYPES,
     }
 
     def resolve_base_type(self, execution_source: Any, expectations: Any) -> str:

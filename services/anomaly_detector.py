@@ -94,6 +94,10 @@ class AnomalyDetector:
         self._duration_lock = threading.Lock()
         # 事件去重窗口（秒）：同一 pod + 同一规则在此窗口内不重复告警
         self._dedup_window: int = 300
+        # 主动预检冷却窗口（秒）：同一 pod + 同一规则默认 15 分钟内只触发一次自动预检
+        self._auto_triage_cooldown: int = 900
+        self._auto_triage_history: Dict[str, float] = {}
+        self._auto_triage_lock = threading.Lock()
 
     def _get_db(self):
         """延迟获取数据库实例。"""
@@ -667,6 +671,63 @@ class AnomalyDetector:
             severity=severity,
             message=message,
         )
+
+        # 主动触发低风险自动预检（Auto-Triage）
+        self._schedule_proactive_triage(
+            event_id=event_id,
+            cluster=cluster,
+            namespace=namespace,
+            pod=pod,
+            rule_name=rule_name,
+            severity=severity,
+            message=message,
+        )
+
+    def _schedule_proactive_triage(
+        self,
+        *,
+        event_id: int,
+        cluster: str,
+        namespace: str,
+        pod: str,
+        rule_name: str,
+        severity: str,
+        message: str,
+    ) -> None:
+        """在冷却窗口外异步委托 EvidenceHub 执行低风险自动预检。"""
+        if severity not in (SEVERITY_WARNING, SEVERITY_CRITICAL, SEVERITY_EMERGENCY):
+            return
+        if not (cluster and namespace and pod):
+            return
+        cooldown_key = f"{cluster}/{namespace}/{pod}:{rule_name}"
+        now_ts = time.time()
+        with self._auto_triage_lock:
+            if now_ts - self._auto_triage_history.get(cooldown_key, 0.0) < self._auto_triage_cooldown:
+                return
+            self._auto_triage_history[cooldown_key] = now_ts
+
+        def _worker() -> None:
+            try:
+                from services.agent_harness.evidence_hub import get_evidence_hub
+                database = self._get_db()
+                row = database.fetch_one(
+                    "SELECT id FROM users WHERE role = 'admin' AND status = 'active' ORDER BY id ASC LIMIT 1"
+                )
+                uid = int(row["id"]) if row else 1
+                get_evidence_hub(database=database).trigger_proactive_triage(
+                    event_id=event_id,
+                    cluster=cluster,
+                    namespace=namespace,
+                    pod=pod,
+                    rule_name=rule_name,
+                    severity=severity,
+                    message=message,
+                    user_id=uid,
+                )
+            except Exception as exc:
+                log.debug("主动异常预检跳过 (%s/%s/%s): %s", cluster, namespace, pod, exc)
+
+        threading.Thread(target=_worker, daemon=True, name=f"auto-triage-{event_id}").start()
 
     def _create_notification(
         self,

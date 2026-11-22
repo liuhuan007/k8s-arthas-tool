@@ -218,8 +218,8 @@ def test_workflow_execute_api_is_only_a_governed_compatibility_adapter():
     )
     workflow_api = section_between(
         capability_governance,
-        '### 7.2 Workflow Engine API',
-        '### 7.3 Capability Gateway API',
+        '### 8.2 Workflow Engine API',
+        '### 8.3 Capability Gateway API',
     )
 
     for section in (p0_api_table, workflow_api):
@@ -303,7 +303,7 @@ def test_api_plan_and_compression_follow_the_scope_centered_authority():
     compression = read_document('docs/DOCS_COMPRESSION.md')
     agent_api = section_between(
         api_design,
-        '## Agent Session API（P0 目标契约）',
+        '## 8. Agent Session API（P0 目标契约）',
         '\n---',
     )
     archive_candidates = section_between(
@@ -651,7 +651,7 @@ def test_task_twelve_document_dispositions_are_recorded():
         'docs/archive/review/architecture-review.md',
         'docs/archive/review/review-sync-status.md',
         'docs/specs/05-toolbox.md',
-        'docs/specs/16b-tunnel-portforward-conflict-resolution.md',
+        'docs/specs/portforward-vs-tunnel-decision.md',
     )
 
     for document in expected_documents:
@@ -699,7 +699,7 @@ def test_diagnosis_role_authority_uses_target_terminology_and_runtime_contract()
         'docs/references/agentscope-2.0.4.post1-runtime-contract.md'
     )
     release_baseline = read_document(
-        'docs/specs/2026-08-01-phase65-release-baseline.md'
+        'docs/specs/phase65-release-baseline.md'
     )
 
     for required in (

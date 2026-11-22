@@ -75,7 +75,7 @@ Task 12 已完成以下 8 组物理处置；保留本标题是为了维持文档
 | 重复组 | 最终保留 | 已删除 |
 |---|---|---|
 | Toolbox spec | `docs/specs/05-toolbox.md` | `docs/archive/specs/05-toolbox.md` |
-| Port-forward conflict spec | `docs/specs/16b-tunnel-portforward-conflict-resolution.md` | `docs/archive/specs/16b-tunnel-portforward-conflict-resolution.md` |
+| Port-forward conflict spec | `docs/specs/portforward-vs-tunnel-decision.md` | `docs/archive/specs/portforward-vs-tunnel-decision.md` |
 | Maintainability plan | `docs/plans/13-maintainability-plan.md` | `docs/archive/plans/13-maintainability-plan.md` |
 | Architecture review | `docs/archive/review/architecture-review.md` | `docs/archive/review/architecture-review.md` |
 | Review sync status | `docs/archive/review/review-sync-status.md` | `docs/archive/review/review-sync-status.md` |
@@ -95,7 +95,7 @@ Task 12 已完成以下 8 组物理处置；保留本标题是为了维持文档
 | 旧专项方案 | `docs/specs/2026-06-19-connection-pool-redesign.md` | 若已实现或被当前连接设计吸收，移入 archive。 |
 | 旧计划 | `docs/plans/01-connection-center-plan.md` 到 `10-implementation-plan.md`、`docs/archive/plans/12-skill-registry-plan.md`、`docs/plans/13-maintainability-plan.md`、`docs/plans/14-performance-plan.md` | 保留 `00-implementation-master-plan.md`、当前 `11-intelligent-diagnosis-platform-roadmap.md` 和仍有效的 13/14 模块计划；退休 Skill plan 的归档目标明确为 `docs/archive/plans/12-skill-registry-plan.md`。 |
 | 历史评审 | `docs/archive/review/**` | 评审记录只保留 archive，不进入 active。 |
-| 早期参考 | `docs/references/03-diagnosis-center-agent-sdk.md`、`15/16/17-phase*.md` | 移入 archive；当前 Agent 方向以 15 号文档为准。 |
+| 早期参考（已处置） | `docs/references/03-diagnosis-center-agent-sdk.md`、`15/16/17-phase*.md` | 已于 2026-11-22 删除（archive 已整体清空，无可归档目标）；选型结论为早期 CodeBuddy Agent SDK 调研，与现行 AgentScope 2.0.4.post1 锁定冲突，Agent 方向以 15 号文档为准，运行时契约见 `agentscope-2.0.4.post1-runtime-contract.md`。 |
 | compose 草案 | `docs/archive/plans/**`、`docs/archive/specs/**`、`docs/archive/demos/**` | 全部归档并已解散 compose 命名空间；active 不保留临时 mockup / compose 草案。 |
 | demo 草案 | `docs/demos/**` | 如不是当前 `static/demo/` 可运行入口，移入 archive。 |
 | superpowers 草案 | `docs/archive/plans/**`、`docs/archive/specs/**` | 如已沉淀到 specs/plans，移入 archive，并已解散 superpowers 命名空间。 |
@@ -150,7 +150,7 @@ Task 12 已完成以下 8 组物理处置；保留本标题是为了维持文档
 | `docs/archive/review/architecture-review.md` / archive | 删除 active，保留 archive | exact duplicate，无独有内容 | review 记录不作为 active 决策入口 |
 | `docs/archive/review/review-sync-status.md` / archive | 删除 active，保留 archive | exact duplicate，无独有内容 | review 同步状态只保留历史 |
 | `docs/specs/05-toolbox.md` / archive | 保留 active，删除 archive | exact duplicate，无独有内容 | 05 仍是工具箱 active 规格 |
-| `docs/specs/16b-tunnel-portforward-conflict-resolution.md` / archive | 保留 active，删除 archive | exact duplicate，无独有内容 | 16b 仍是当前冲突处理规格 |
+| `docs/specs/portforward-vs-tunnel-decision.md` / archive | 保留 active，删除 archive | exact duplicate，无独有内容 | 16b 仍是当前冲突处理规格 |
 
 旧文件名在主实施计划、Task 报告和历史 review 中作为事实记录时允许保留；active authority、索引和当前交叉引用必须改用新 roadmap 或 archive 路径，不为 scanner 数字无意义改写历史事实。
 
@@ -215,7 +215,7 @@ Task 12 已完成以下 8 组物理处置；保留本标题是为了维持文档
 ### 10.2 重构后计数
 
 - Markdown 文档：90（active 29、archive 61）。
-- 实现基线权威：`docs/specs/2026-08-01-phase65-release-baseline.md`。
+- 实现基线权威：`docs/specs/phase65-release-baseline.md`。
 - 阶段总入口：`docs/MVP_ARCHITECTURE.md`。
 - 历史审计（Task 13，2026-07-20）见 §8，计数为当时快照（104 / active 55 / archive 49），已被本次重构改变。
 

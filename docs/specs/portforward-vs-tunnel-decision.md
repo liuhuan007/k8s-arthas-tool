@@ -1,5 +1,6 @@
 # Tunnel Server vs Port-Forward 架构冲突分析与解决方案
-# (Tunnel 方案仅为对比分析，未采纳，不落地)
+
+*（Tunnel 方案仅为对比分析，未采纳，不落地）*
 
 > 解决 k8s-arthas-tool 项目中两套 Arthas 连接通道方案的架构冲突
 > 

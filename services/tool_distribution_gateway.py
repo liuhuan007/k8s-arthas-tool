@@ -120,11 +120,12 @@ class ToolDistributionGateway:
         tool_row: Dict[str, Any],
         artifact_id: Optional[Any] = None,
         artifact_system: str = '',
+        detected_system: str = '',
     ) -> Tuple[Optional[Dict[str, Any]], Optional[Path], str]:
         """解析要分发的本地文件与 sha256。
 
-        优先按 ``artifact_id`` 在 ``artifacts_json`` 中查找；否则按 ``artifact_system``
-        偏好（linux/linux-x64/universal）选择；再退化为任意已存在文件；最后回退到
+        优先按 ``artifact_id`` 在 ``artifacts_json`` 中查找；否则按显式 ``artifact_system``
+        或 Pod 实测 ``detected_system`` 偏好选择；再退化为任意已存在文件；最后回退到
         历史 ``file_path`` 字段（兼容内置 Arthas）。
         """
         artifacts = tool_row.get('artifacts') or _json_loads(tool_row.get('artifacts_json'), [])
@@ -149,7 +150,15 @@ class ToolDistributionGateway:
             return None, None, ''
 
         requested = (artifact_system or '').strip().lower()
-        preferred = [requested] if requested else ['linux', 'linux-x64', 'universal']
+        if requested:
+            preferred = [requested]
+        else:
+            preferred = []
+            if detected_system:
+                preferred.append(detected_system.strip().lower())
+            for fallback in ('linux', 'linux-x64', 'universal'):
+                if fallback not in preferred:
+                    preferred.append(fallback)
         for system in preferred:
             for a in artifacts:
                 if (a.get('system') or '').lower() == system and a.get('file_path'):
@@ -169,6 +178,60 @@ class ToolDistributionGateway:
             return None, p, self._sha256_file(p)
         return None, None, ''
 
+    # ── Pod 环境探测与文件校验（复用逻辑） ─────────────────────────────────────
+    def probe_pod_env(
+        self,
+        runner: Any,
+        namespace: str,
+        pod: str,
+        container: str,
+    ) -> Dict[str, Any]:
+        """单次 exec 探测目标 Pod 架构、libc 类型与 /tmp 可用空间（KB）。"""
+        cmd = (
+            'uname -m 2>/dev/null || true; '
+            'echo "---"; '
+            '(ldd --version 2>&1 | head -n 1) || true; '
+            'echo "---"; '
+            'df -Pk /tmp 2>/dev/null | tail -n 1 || true'
+        )
+        rc, out, _ = runner.exec_pod(namespace, pod, container, cmd, timeout=15)
+        info: Dict[str, Any] = {'arch': '', 'libc': 'glibc', 'detected_system': '', 'tmp_avail_kb': None}
+        if rc != 0 or not out:
+            return info
+        sections = out.split('---')
+        arch = sections[0].strip().lower() if len(sections) > 0 else ''
+        libc_line = sections[1].strip().lower() if len(sections) > 1 else ''
+        df_line = sections[2].strip() if len(sections) > 2 else ''
+        info['arch'] = arch
+        is_musl = 'musl' in libc_line
+        info['libc'] = 'musl' if is_musl else 'glibc'
+        if arch in ('aarch64', 'arm64'):
+            info['detected_system'] = 'linux-arm64-musl' if is_musl else 'linux-arm64'
+        elif arch in ('x86_64', 'amd64'):
+            info['detected_system'] = 'linux-musl' if is_musl else 'linux-x64'
+        parts = df_line.split()
+        if len(parts) >= 4 and parts[3].isdigit():
+            info['tmp_avail_kb'] = int(parts[3])
+        return info
+
+    def _verify_pod_file(
+        self,
+        runner: Any,
+        namespace: str,
+        pod: str,
+        container: str,
+        install_path: str,
+    ) -> Tuple[int, str, str, str, str, str]:
+        """统一校验 Pod 内目标文件存在性、大小与 sha256。"""
+        safe = self._safe_pod_path(install_path)
+        rc, out, err = runner.exec_pod(
+            namespace, pod, container,
+            f'test -e {safe} && ls -lh {safe} && (sha256sum {safe} 2>/dev/null || true)',
+            timeout=20,
+        )
+        pod_sha256, pod_file_size, pod_check_status = self._parse_pod_check(out, rc)
+        return rc, out, err, pod_sha256, pod_file_size, pod_check_status
+
     # ── inspect：仅核对，不执行 ───────────────────────────────────────────────
     def inspect(
         self,
@@ -180,6 +243,7 @@ class ToolDistributionGateway:
         container: str,
         install_path: str,
         local_sha256: str = '',
+        verify_live: bool = False,
     ) -> Dict[str, Any]:
         row = db.fetch_one(
             '''
@@ -206,6 +270,33 @@ class ToolDistributionGateway:
                 install_path,
             ),
         )
+        if verify_live:
+            try:
+                runner = self._runner(cluster)
+                rc, _, _, live_sha, live_size, live_status = self._verify_pod_file(
+                    runner, namespace, pod, container, install_path,
+                )
+                if rc != 0:
+                    return {'status': 'missing', 'distribution_id': row['id'] if row else None}
+                if local_sha256 and live_sha and live_sha != local_sha256:
+                    return {
+                        'status': 'version_mismatch',
+                        'distribution_id': row['id'] if row else None,
+                        'pod_sha256': live_sha,
+                        'pod_file_size': live_size,
+                        'pod_check_status': live_status,
+                    }
+                if local_sha256 and live_sha == local_sha256:
+                    return {
+                        'status': 'distributed',
+                        'match': True,
+                        'distribution_id': row['id'] if row else None,
+                        'pod_sha256': live_sha,
+                        'pod_file_size': live_size,
+                        'pod_check_status': live_status,
+                    }
+            except Exception as exc:
+                log_warning('Pod 实时校验失败，回退 DB 记录检查: %s', exc)
         if not row:
             return {'status': 'missing', 'distribution_id': None}
         if (
@@ -264,14 +355,33 @@ class ToolDistributionGateway:
                 artifact_id=artifact_id, package_name=package_name,
             )
 
+        detected_system = ''
+        pod_env: Dict[str, Any] = {}
+        if not artifact_system and artifact_id is None:
+            try:
+                pod_env = self.probe_pod_env(self._runner(cluster), namespace, pod, container)
+                detected_system = pod_env.get('detected_system', '')
+            except Exception:
+                detected_system = ''
+
         artifact, local_path, local_sha256 = self.resolve_artifact(
-            tool_row, artifact_id, artifact_system
+            tool_row, artifact_id, artifact_system, detected_system=detected_system,
         )
         if not local_path or not local_path.exists():
             return self._result(
                 package_id, cluster, namespace, pod, container, install_path,
                 'failed', f"工具文件不存在: {tool_row.get('file_path') or ''}",
                 '', '', '', '', None, 0,
+                artifact_id=artifact_id, package_name=package_name,
+            )
+
+        tmp_avail_kb = pod_env.get('tmp_avail_kb')
+        file_kb = max(1, local_path.stat().st_size // 1024)
+        if tmp_avail_kb is not None and tmp_avail_kb < file_kb * 2:
+            return self._result(
+                package_id, cluster, namespace, pod, container, install_path,
+                'failed', f'目标 Pod /tmp 可用空间不足（可用 {tmp_avail_kb}KB，需要约 {file_kb * 2}KB）',
+                local_sha256, '', '', 'disk_insufficient', None, 0,
                 artifact_id=artifact_id, package_name=package_name,
             )
 
@@ -293,7 +403,7 @@ class ToolDistributionGateway:
             if strategy in ('auto_on_missing', 'auto_repair'):
                 existing = self.inspect(
                     package_id, artifact_id, cluster, namespace, pod, container,
-                    install_path, local_sha256,
+                    install_path, local_sha256, verify_live=True,
                 )
                 if existing.get('status') == 'distributed':
                     return self._result(
@@ -302,6 +412,16 @@ class ToolDistributionGateway:
                         existing.get('pod_sha256', ''),
                         existing.get('pod_file_size', ''),
                         existing.get('pod_check_status', 'verified'),
+                        existing.get('distribution_id'), 0,
+                        artifact_id=artifact_id, package_name=package_name,
+                    )
+                if existing.get('status') == 'version_mismatch' and strategy == 'auto_on_missing':
+                    return self._result(
+                        package_id, cluster, namespace, pod, container, install_path,
+                        'skipped', 'Pod 内已有不同版本文件，策略为 auto_on_missing 未覆盖',
+                        local_sha256, existing.get('pod_sha256', ''),
+                        existing.get('pod_file_size', ''),
+                        existing.get('pod_check_status', 'version_mismatch'),
                         existing.get('distribution_id'), 0,
                         artifact_id=artifact_id, package_name=package_name,
                     )
@@ -354,13 +474,19 @@ class ToolDistributionGateway:
                 artifact_id, actor,
             )
 
-        rc_ch, out_ch, err_ch = runner.exec_pod(
-            namespace, pod, container,
-            f'ls -lh {self._safe_pod_path(install_path)} '
-            f'&& (sha256sum {self._safe_pod_path(install_path)} 2>/dev/null || true)',
-            timeout=30,
+        err_prep = self._prepare_distributed_file(
+            runner, namespace, pod, container, install_dir, install_path, local_path,
         )
-        pod_sha256, pod_file_size, pod_check_status = self._parse_pod_check(out_ch, rc_ch)
+        if err_prep:
+            return self._fail_and_record(
+                package_id, package_name, cluster, namespace, pod, container, install_path,
+                local_sha256, f'分发后解包/赋权失败: {err_prep}', err_prep,
+                artifact_id, actor,
+            )
+
+        rc_ch, out_ch, err_ch, pod_sha256, pod_file_size, pod_check_status = self._verify_pod_file(
+            runner, namespace, pod, container, install_path,
+        )
         status = 'success' if rc_ch == 0 else 'failed'
         error_message = '' if rc_ch == 0 else (err_ch or out_ch or 'Pod 内文件校验失败')
         stderr = '\n'.join(x for x in (err_mk, err_cp, err_ch) if x)
@@ -376,6 +502,67 @@ class ToolDistributionGateway:
             error_message, local_sha256, pod_sha256, pod_file_size, pod_check_status,
             distribution_id, duration_ms, artifact_id=artifact_id, package_name=package_name,
         )
+
+    def _prepare_distributed_file(
+        self,
+        runner: Any,
+        namespace: str,
+        pod: str,
+        container: str,
+        install_dir: str,
+        install_path: str,
+        local_path: Path,
+    ) -> str:
+        """分发后处理：压缩包自动解压并赋权，脚本/二进制自动 chmod +x。"""
+        name_lower = local_path.name.lower()
+        safe_dir = self._safe_pod_path(install_dir)
+        safe_file = self._safe_pod_path(install_path)
+        if name_lower.endswith(('.tar.gz', '.tgz')):
+            cmd = (
+                f'tar -xzf {safe_file} -C {safe_dir} '
+                f'&& find {safe_dir} -maxdepth 3 -type f \\( -name "*.sh" -o -name "asprof" -o -name "profiler.sh" \\) -exec chmod +x {{}} +'
+            )
+            rc, out, err = runner.exec_pod(namespace, pod, container, cmd, timeout=60)
+            return '' if rc == 0 else (err or out or 'tar 解压失败')
+        if name_lower.endswith('.zip'):
+            cmd = (
+                f'unzip -oq {safe_file} -d {safe_dir} '
+                f'&& find {safe_dir} -maxdepth 3 -type f \\( -name "*.sh" -o -name "asprof" \\) -exec chmod +x {{}} +'
+            )
+            rc, out, err = runner.exec_pod(namespace, pod, container, cmd, timeout=60)
+            return '' if rc == 0 else (err or out or 'zip 解压失败')
+        if not name_lower.endswith('.jar'):
+            rc, out, err = runner.exec_pod(
+                namespace, pod, container, f'chmod +x {safe_file}', timeout=15,
+            )
+            return '' if rc == 0 else (err or out or 'chmod +x 失败')
+        return ''
+
+    def cleanup_pod_path(
+        self,
+        *,
+        cluster: str,
+        namespace: str,
+        pod: str,
+        container: str = '',
+        install_path: str,
+        actor: Any = None,
+    ) -> Dict[str, Any]:
+        """受控清理 Pod 内已分发的工具文件（拒绝敏感系统目录）。"""
+        safe_target = self._safe_pod_path(install_path)
+        if actor is not None:
+            err, _ = AuthorizationService.require_namespace_access(actor, cluster, namespace)
+            if err:
+                return {'ok': False, 'error': err.get('error') or 'namespace access denied'}
+        runner = self._runner(cluster)
+        rc, out, err = runner.exec_pod(
+            namespace, pod, container, f'rm -rf {safe_target}', timeout=20,
+        )
+        return {
+            'ok': rc == 0,
+            'install_path': install_path,
+            'error': '' if rc == 0 else (err or out or '清理失败'),
+        }
 
     @staticmethod
     def _parse_pod_check(out: str, rc: int) -> Tuple[str, str, str]:

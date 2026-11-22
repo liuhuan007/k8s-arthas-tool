@@ -244,6 +244,63 @@ TOOLS = [
             "required": ["connection_id", "command"]
         }
     },
+    # ── 证据上下文与分析回传（Agent 间协同） ──
+    {
+        "name": "diagnosis_list_sessions",
+        "description": "列出当前诊断会话摘要（含主动异常预检生成的会话），供外部 Agent 发现待分析任务。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "user_id": {"type": "integer", "default": 1, "description": "所属用户 ID"},
+                "limit": {"type": "integer", "default": 20, "description": "返回数量上限"}
+            }
+        }
+    },
+    {
+        "name": "diagnosis_get_evidence_bundle",
+        "description": "获取指定诊断会话的脱敏证据包（结构化 *_facts、关联结论、未决项、历史记忆与待确认动作），供外部 Agent 进行根因分析。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "session_id": {"type": "string", "description": "诊断会话 ID"},
+                "user_id": {"type": "integer", "default": 1, "description": "所属用户 ID"}
+            },
+            "required": ["session_id"]
+        }
+    },
+    {
+        "name": "diagnosis_get_scope_context",
+        "description": "获取指定 K8s 诊断范围（service/workload/pod/node）的历史画像、服务记忆（MEMORY.md）、Playbook 与相似故障案例。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "scope": {"type": "object", "description": "DiagnosisScope 对象（如 {scope_type:'service', cluster_name:'...', namespace:'...', service_name:'...'}）"},
+                "user_id": {"type": "integer", "default": 1, "description": "所属用户 ID"}
+            },
+            "required": ["scope"]
+        }
+    },
+    {
+        "name": "diagnosis_submit_analysis",
+        "description": "外部 Agent 完成分析后，将结构化根因、假设、建议与建议动作（需引用真实 evidence_id）回传给平台落库并推送前端确认。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "session_id": {"type": "string", "description": "诊断会话 ID"},
+                "user_id": {"type": "integer", "default": 1, "description": "所属用户 ID"},
+                "agent_name": {"type": "string", "default": "external_mcp", "description": "外部 Agent 标识"},
+                "summary": {"type": "string", "description": "诊断结论摘要"},
+                "root_cause": {"type": "string", "description": "根因归纳"},
+                "supporting_evidence_ids": {"type": "array", "items": {"type": "string"}, "description": "引用的真实 evidence_id 列表"},
+                "hypotheses": {"type": "array", "items": {"type": "object"}, "description": "假设列表"},
+                "inferences": {"type": "array", "items": {"type": "object"}, "description": "推理列表"},
+                "recommendations": {"type": "array", "items": {"type": "object"}, "description": "可执行建议列表"},
+                "suggested_actions": {"type": "array", "items": {"type": "object"}, "description": "建议后续执行的受治理能力（由人确认）"},
+                "requires_human_decision": {"type": "boolean", "default": True}
+            },
+            "required": ["session_id", "summary"]
+        }
+    },
 ]
 
 
@@ -323,8 +380,46 @@ def execute_tool_with_connection(conn: Any, tool_name: str, arguments: Dict[str,
     return _format_result(ArthasCommandExecutor.execute(conn, command))
 
 
+_EVIDENCE_HUB_TOOLS = frozenset({
+    "diagnosis_list_sessions",
+    "diagnosis_get_evidence_bundle",
+    "diagnosis_get_scope_context",
+    "diagnosis_submit_analysis",
+})
+
+
+def _execute_evidence_hub_tool(tool_name: str, arguments: Dict[str, Any]) -> str:
+    from services.agent_harness.evidence_hub import get_evidence_hub
+
+    hub = get_evidence_hub()
+    user_id = int(arguments.get("user_id") or 1)
+    if tool_name == "diagnosis_list_sessions":
+        data = hub.list_sessions_summary(user_id, limit=int(arguments.get("limit") or 20))
+    elif tool_name == "diagnosis_get_evidence_bundle":
+        data = hub.get_evidence_bundle(str(arguments.get("session_id") or ""), user_id)
+    elif tool_name == "diagnosis_get_scope_context":
+        data = hub.get_scope_context(arguments.get("scope") or {}, user_id)
+    elif tool_name == "diagnosis_submit_analysis":
+        data = hub.ingest_analysis_feedback(
+            str(arguments.get("session_id") or ""),
+            user_id,
+            arguments,
+            agent_source="external_mcp",
+        )
+    else:
+        return f"未知工具: {tool_name}"
+    return json.dumps(data, ensure_ascii=False, indent=2, default=str)
+
+
 async def execute_tool(tool_name: str, arguments: Dict[str, Any]) -> str:
     """执行 MCP Tool，返回文本结果"""
+    if tool_name in _EVIDENCE_HUB_TOOLS:
+        try:
+            return _execute_evidence_hub_tool(tool_name, arguments)
+        except Exception as e:
+            log.error("MCP evidence hub tool '%s' 执行失败: %s", tool_name, e, exc_info=True)
+            return json.dumps({"ok": False, "error": str(e)}, ensure_ascii=False)
+
     conn_id = arguments.get("connection_id", "")
     conn = _get_connection(conn_id)
     if not conn:

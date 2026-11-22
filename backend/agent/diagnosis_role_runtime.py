@@ -169,6 +169,11 @@ class DiagnosisRoleRuntime:
         for relative_path in prompt_paths:
             path = self._safe_prompt_path(relative_path)
             sections.append(path.read_text(encoding="utf-8").strip())
+        sections.append(
+            "## Evidence Grounding & Human Decision Rule\n"
+            "- Every inference, hypothesis, and recommendation must cite concrete `evidence_ids` from context when available.\n"
+            "- Explicitly separate deterministic runtime facts from business-level hypotheses that require human confirmation."
+        )
         return "\n\n---\n\n".join(section for section in sections if section)
 
     def _safe_prompt_path(self, relative_path: str) -> Path:

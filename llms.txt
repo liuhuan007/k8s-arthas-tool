@@ -135,7 +135,7 @@ Agent **不应**声称能自主完成：JFR 分析、泄漏的**业务归因**�
 
 ## 诊断能力面
 
-### MCP 工具（17 个）
+### MCP 工具（21 个）
 
 `[repo] services/mcp_server.py`
 
@@ -143,6 +143,7 @@ Agent **不应**声称能自主完成：JFR 分析、泄漏的**业务归因**�
 - **方法级观测**：`trace_method`（调用链耗时）、`watch_method`（入参/返回/异常）、`monitor_method`（方法统计）、`jad_class`（反编译）、`search_class`
 - **采样**：`profiler_cpu`（async-profiler CPU 采样；默认 `output_format=collapsed` 并返回结构化热点事实，`html` 可显式选择以取火焰图；**需确认**）、`thread_dump`（返回死锁环、锁竞争排名、状态分布等结构化事实）
 - **Kubernetes**：`pod_metrics`、`pod_status`
+- **证据上下文与分析回传**：`diagnosis_list_sessions`、`diagnosis_get_evidence_bundle`、`diagnosis_get_scope_context`、`diagnosis_submit_analysis`（支持外部 Agent 拉取脱敏证据并回传经 `evidence_id` 校验的分析建议）
 - **兜底**：`execute_arthas`
 
 ### 诊断能力（`diagnosis_capabilities`，14 条）
@@ -191,14 +192,14 @@ jvm_dashboard → thread_top → thread_stack → jvm_info → profiler_cpu
 | 顺序 | 文档 | 唯一权威范围 |
 |---:|---|---|
 | 0 | `[repo] docs/MVP_ARCHITECTURE.md` | **当前阶段（Phase 6.5 MVP）总入口与决策权威**：核心闭环、单/多智能体决策、最小范围、暂不实施能力 |
-| — | `[repo] docs/specs/2026-08-01-phase65-release-baseline.md` | 交付门禁与真实验收的唯一权威基线 |
+| — | `[repo] docs/specs/phase65-release-baseline.md` | 交付门禁与真实验收的唯一权威基线 |
 | 1 | `[repo] docs/README.md` | 文档索引、阅读顺序、权威关系与冲突处理 |
 | 2 | `[repo] docs/specs/01-system-overview.md` | 平台定位、目标用户、总体架构、模块边界、阶段范围 |
 | 3 | `[repo] docs/specs/15-intelligent-diagnosis-agent-platform.md` | 产品级 Agent 平台：DiagnosisScope、Harness、Role Framework、Model Gateway、Evidence、版本化报告、记忆候选 |
 | 4 | `[repo] docs/specs/03-diagnosis-center.md` | 高级人工诊断工作台与 Agent 失败回退 |
 | 5 | `[repo] docs/specs/12-skill-registry-workflow-engine-gateway.md` | Skill 导入/校验/发布、Workflow DSL、能力注册、Capability Gateway、SafetyGate、审计、Task Center 交接 |
 
-专项权威：`06-data-model`（数据模型与迁移原则）、`07-api-design`（REST 契约与错误码）、`08-frontend-design`（前端交互原则）、`09-security-audit`（权限、安全、审计、密钥分级与轮换）、`13-maintainability-design`、`14-performance-design`、`16b-tunnel-portforward-conflict-resolution`。
+专项权威：`06-data-model`（数据模型与迁移原则）、`07-api-design`（REST 契约与错误码）、`08-frontend-design`（前端交互原则）、`09-security-audit`（权限、安全、审计、密钥分级与轮换）、`13-maintainability-design`、`14-performance-design`、`portforward-vs-tunnel-decision`。
 
 参考：`docs/references/arthas-commands.md`、`database-schema.md`、`database-migration-guide.md`、`deployment-guide.md`、`external-mcp-integration.md`、`agentscope-2.0.4.post1-runtime-contract.md`。
 
@@ -241,3 +242,4 @@ make test-release-contracts           # 发布契约子集
 ```
 
 目标 Pod 前置条件：Java 8+、具备 exec 权限、Arthas JAR 3.7+。kubectl 所需最小 RBAC 见 `[repo] rbac.yaml`（pods get/list、pods/exec create、pods/portforward create、pods/log get、namespaces list）。
+xec 权限、Arthas JAR 3.7+。kubectl 所需最小 RBAC 见 `[repo] rbac.yaml`（pods get/list、pods/exec create、pods/portforward create、pods/log get、namespaces list）。

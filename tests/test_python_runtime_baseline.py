@@ -96,7 +96,7 @@ def test_active_deployment_and_milestone_documents_require_python_311():
         "CODEBUDDY.md",
         "docs/README.md",
         "docs/references/deployment-guide.md",
-        "docs/specs/2026-08-01-phase65-release-baseline.md",
+        "docs/specs/phase65-release-baseline.md",
     ):
         assert "Python 3.11+" in read_project_file(path), path
 

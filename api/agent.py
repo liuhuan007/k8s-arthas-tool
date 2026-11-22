@@ -1508,3 +1508,42 @@ def list_sessions():
         return jsonify({"success": False, "error": "limit must be an integer"}), 400
     sessions = get_agent_session_store(database=db).list_sessions(current_user.id, limit=limit)
     return jsonify({"success": True, "sessions": sessions})
+
+
+@agent_bp.route('/api/agent/sessions/<session_id>/bundle', methods=['GET'])
+@login_required
+def get_session_evidence_bundle(session_id: str):
+    """导出指定会话的脱敏证据包（供前端大模型或外部 Agent 消费）。"""
+    from services.agent_harness.evidence_hub import get_evidence_hub
+
+    try:
+        bundle = get_evidence_hub(database=db).get_evidence_bundle(session_id, current_user.id)
+        return jsonify({"success": True, "bundle": bundle})
+    except LookupError as exc:
+        return jsonify({"success": False, "error": str(exc)}), 404
+    except ValueError as exc:
+        return jsonify({"success": False, "error": str(exc)}), 400
+
+
+@agent_bp.route('/api/agent/sessions/<session_id>/feedback', methods=['POST'])
+@login_required
+def submit_session_analysis_feedback(session_id: str):
+    """接收外部或前端 Agent 回传的结构化分析结论与建议。"""
+    from services.agent_harness.evidence_hub import get_evidence_hub
+
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict):
+        return jsonify({"success": False, "error": "JSON object body is required"}), 400
+    agent_source = str(payload.get("agent_source") or "frontend_llm").strip()
+    try:
+        result = get_evidence_hub(database=db).ingest_analysis_feedback(
+            session_id,
+            current_user.id,
+            payload,
+            agent_source=agent_source,
+        )
+        return jsonify({"success": True, **result})
+    except LookupError as exc:
+        return jsonify({"success": False, "error": str(exc)}), 404
+    except ValueError as exc:
+        return jsonify({"success": False, "error": str(exc)}), 400

@@ -8,7 +8,7 @@
 
 ---
 
-> **MVP 阶段范围（2026-07-25）**：当前建设以 `MVP_ARCHITECTURE.md` 与 `specs/2026-08-01-phase65-release-baseline.md` 为权威。本文“全链路智能诊断平台”为长期目标视角；MVP 仅交付五步核心闭环（问题识别 → 意图识别 → 任务分发 → 诊断执行 → 结果汇总），采用单编排器（非多智能体），单实例 / 空库重建 / fail closed。文中多智能体、Diagnosis Role 并行委派、完整知识图谱、live MCP 默认启用等内容属 P1+ 非目标，详见 `MVP_ARCHITECTURE.md` §6。
+> **MVP 阶段范围（2026-07-25）**：当前建设以 `MVP_ARCHITECTURE.md` 与 `specs/phase65-release-baseline.md` 为权威。本文“全链路智能诊断平台”为长期目标视角；MVP 仅交付五步核心闭环（问题识别 → 意图识别 → 任务分发 → 诊断执行 → 结果汇总），采用单编排器（非多智能体），单实例 / 空库重建 / fail closed。文中多智能体、Diagnosis Role 并行委派、完整知识图谱、live MCP 默认启用等内容属 P1+ 非目标，详见 `MVP_ARCHITECTURE.md` §6。
 
 ## 0. 权威边界
 

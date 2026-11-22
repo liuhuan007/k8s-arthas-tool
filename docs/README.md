@@ -2,7 +2,7 @@
 
 本文说明当前设计文档的权威关系、阅读顺序与冲突处理。历史设计、评审和 demo 可用于追溯，但不能覆盖当前权威文档。
 
-> **当前阶段总入口**：`docs/MVP_ARCHITECTURE.md` 是 Phase 6.5 MVP 阶段的总入口与决策权威（核心闭环、单/多智能体决策、技能管理、外部 MCP、最小范围、删除合并清单、暂不实施能力）。本文其余内容描述长期平台目标视角，当前实现以 MVP 文档与 `specs/2026-08-01-phase65-release-baseline.md` 为权威。
+> **当前阶段总入口**：`docs/MVP_ARCHITECTURE.md` 是 Phase 6.5 MVP 阶段的总入口与决策权威（核心闭环、单/多智能体决策、技能管理、外部 MCP、最小范围、删除合并清单、暂不实施能力）。本文其余内容描述长期平台目标视角，当前实现以 MVP 文档与 `specs/phase65-release-baseline.md` 为权威。
 
 ---
 
@@ -38,7 +38,7 @@
 | `docs/specs/13-maintainability-design.md` | 编码、日志、配置和可维护性约束 |
 | `docs/specs/14-performance-design.md` | 性能目标、压测和优化策略 |
 | `docs/references/external-mcp-integration.md` | 外部 MCP 接入设计（Grafana 等监控数据源），MVP 设计预留、不默认启用 live |
-| （历史）`docs/archive/plans/11-intelligent-diagnosis-platform-roadmap.md` | 已于 2026-08-02 清空归档，内容由 `specs/2026-08-01-phase65-release-baseline.md` 与 `specs/15-*.md` 承载；备份见仓库根 `_docs_archive_backup_20260802.tar.gz` |
+| （历史）`docs/archive/plans/11-intelligent-diagnosis-platform-roadmap.md` | 已于 2026-08-02 清空归档，内容由 `specs/phase65-release-baseline.md` 与 `specs/15-*.md` 承载；备份见仓库根 `_docs_archive_backup_20260802.tar.gz` |
 
 ---
 
@@ -72,7 +72,7 @@
 ### 6.1 2026-08-02 归档清空后状态
 
 - 当前文档集：**29 个 active Markdown 文件，archive 0 个**（原 61 篇归档已于 2026-08-02 清空）。
-- **当前阶段总入口**：`docs/MVP_ARCHITECTURE.md`（Phase 6.5 MVP 决策权威）；实现基线以 `docs/specs/2026-08-01-phase65-release-baseline.md` 为权威。
+- **当前阶段总入口**：`docs/MVP_ARCHITECTURE.md`（Phase 6.5 MVP 决策权威）；实现基线以 `docs/specs/phase65-release-baseline.md` 为权威。
 - 本次清空（2026-08-02）动作：删除整个 `docs/archive/`（output G0–G5 设计流 10 篇、plans 31 篇、specs 10 篇、references 5 篇、review 5 篇）；唯一独有证据已并入 `09-security-audit.md` §8（密钥分级/轮换/MCP Token/模型 Key）与 `deployment-guide.md` §11（CI/CD/凭证清单/容量成本）；完整备份见仓库根 `_docs_archive_backup_20260802.tar.gz`。
 - 文档完整性：active 29 篇之间 0 个 exact duplicate、0 个 near-duplicate（≥0.30），结构不重叠。
 

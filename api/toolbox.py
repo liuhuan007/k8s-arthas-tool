@@ -337,3 +337,59 @@ def _execute_ai_diagnosis(conn, capability: dict, params: dict) -> dict:
         }
     else:
         raise ValueError(f'不支持的智能诊断处理器: {handler}')
+
+
+@toolbox_bp.route('/cleanup-pod', methods=['POST'])
+@login_required
+def cleanup_pod_tool():
+    """受控清理 Pod 内已分发的工具文件"""
+    from services.tool_distribution_gateway import tool_distribution_gateway
+
+    data = request.get_json(silent=True) or {}
+    cluster = str(data.get('cluster_name') or data.get('cluster') or '').strip()
+    namespace = str(data.get('namespace') or 'default').strip()
+    pod = str(data.get('pod_name') or data.get('pod') or '').strip()
+    container = str(data.get('container_name') or data.get('container') or '').strip()
+    install_path = str(data.get('install_path') or '').strip()
+    if not (cluster and pod and install_path):
+        return _error('cluster_name、pod_name 和 install_path 不能为空', 400)
+    try:
+        res = tool_distribution_gateway.cleanup_pod_path(
+            cluster=cluster,
+            namespace=namespace,
+            pod=pod,
+            container=container,
+            install_path=install_path,
+            actor=current_user,
+        )
+        return jsonify(res), (200 if res.get('ok') else 400)
+    except ValueError as exc:
+        return _error(str(exc), 400)
+    except Exception as exc:
+        log.error("清理 Pod 工具文件失败: %s", exc)
+        return _error(str(exc), 500)
+
+
+@toolbox_bp.route('/probe-pod', methods=['POST'])
+@login_required
+def probe_pod_environment():
+    """探测目标 Pod 的架构、libc 类型与 /tmp 可用空间"""
+    from services.tool_distribution_gateway import tool_distribution_gateway
+
+    data = request.get_json(silent=True) or {}
+    cluster = str(data.get('cluster_name') or data.get('cluster') or '').strip()
+    namespace = str(data.get('namespace') or 'default').strip()
+    pod = str(data.get('pod_name') or data.get('pod') or '').strip()
+    container = str(data.get('container_name') or data.get('container') or '').strip()
+    if not (cluster and pod):
+        return _error('cluster_name 和 pod_name 不能为空', 400)
+    err, code = AuthorizationService.require_namespace_access(current_user, cluster, namespace)
+    if err:
+        return jsonify(err), code
+    try:
+        runner = tool_distribution_gateway._runner(cluster)
+        env = tool_distribution_gateway.probe_pod_env(runner, namespace, pod, container)
+        return jsonify({'ok': True, 'env': env})
+    except Exception as exc:
+        log.error("探测 Pod 环境失败: %s", exc)
+        return _error(str(exc), 500)

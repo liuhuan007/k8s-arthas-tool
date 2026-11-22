@@ -312,9 +312,9 @@ GitHub 或本地目录导入必须先落入服务端受控临时目录，再复�
 
 ---
 
-## 4. Skill Registry（技能注册中心）
+## 3. Skill Registry（技能注册中心）
 
-### 2.1 职责
+### 3.1 职责
 
 | 职责 | 说明 |
 |------|------|
@@ -324,7 +324,7 @@ GitHub 或本地目录导入必须先落入服务端受控临时目录，再复�
 | **发布** | 将Skill发布到diagnosis_capabilities表 |
 | **分类** | 按类型/层级/风险等级分类管理 |
 
-### 2.2 Skill定义格式
+### 3.2 Skill定义格式
 
 ```yaml
 ---
@@ -397,11 +397,11 @@ author: admin
 ```
 ```
 
-### 2.3 Arthas官方Skills导入（P0）
+### 3.3 Arthas官方Skills导入（P0）
 
 > **设计目标**：支持导入 Arthas 官方 skills，经校验、发布和 Capability Gateway 暴露给受控调用方。
 
-#### 2.3.1 核心设计
+#### 3.3.1 核心设计
 
 Arthas 官方 skills 是可导入的诊断指导资产，但不能作为 Agent 可自由解释并直接执行的 prompt。导入后必须校验元数据、提取 executable steps、补齐风险与 Evidence 契约，再发布为受控 capability。
 
@@ -429,7 +429,7 @@ authorization → availability → SafetyGate → one Task Center run
 
 假设选择、下一动作决策、结论和报告均由 `15-intelligent-diagnosis-agent-platform.md` 的 Diagnosis Agent Harness 负责；本文只定义能力资产如何被治理和执行。
 
-#### 2.3.2 Capability Gateway 实现
+#### 3.3.2 Capability Gateway 实现
 
 ```python
 # Capability Gateway 提供已发布 Skill 的受控消费视图
@@ -455,7 +455,7 @@ async def get_arthas_skill(args: dict) -> dict:
     }
 ```
 
-#### 2.3.3 Arthas官方Skills示例
+#### 3.3.3 Arthas官方Skills示例
 
 ```yaml
 ---
@@ -478,7 +478,7 @@ description: CPU飙高排查
 - 避免对线上应用造成压力
 ```
 
-#### 2.3.4 受控能力执行示例
+#### 3.3.4 受控能力执行示例
 
 ```
 Diagnosis Agent Harness 已选择 cpu-high capability，并形成 DiagnosisAction
@@ -499,7 +499,7 @@ Workflow Engine 在 shared run_context 中执行全部步骤
 返回：run_id、status、step statuses、Evidence refs、artifacts
 ```
 
-#### 2.3.5 导入方式
+#### 3.3.5 导入方式
 
 | 方式 | 说明 | 适用场景 |
 |------|------|---------|
@@ -507,7 +507,7 @@ Workflow Engine 在 shared run_context 中执行全部步骤
 | **Git同步** | 从Arthas仓库同步 | 自动更新 |
 | **内置Skills** | 预置常用skills | 开箱即用 |
 
-### 2.4 校验规则
+### 3.4 校验规则
 
 | 校验项 | 规则 | 失败处理 |
 |--------|------|---------|
@@ -517,7 +517,7 @@ Workflow Engine 在 shared run_context 中执行全部步骤
 | **风险评估** | 高风险命令必须有确认步骤 | 警告提示 |
 | **版本冲突** | 同名Skill版本号不能重复 | 自动递增版本 |
 
-### 2.4 Arthas命令白名单
+### 3.5 Arthas命令白名单
 
 ```python
 # 允许的Arthas命令（低风险）
@@ -542,7 +542,7 @@ FORBIDDEN_COMMANDS = [
 ]
 ```
 
-### 2.5 Skill生命周期
+### 3.6 Skill生命周期
 
 ```
 草稿(Draft) → 校验(Validated) → 测试(Testing) → 发布(Published) → 归档(Archived)
@@ -552,9 +552,9 @@ FORBIDDEN_COMMANDS = [
 
 ---
 
-## 3. Workflow Engine（技能编排器）
+## 4. Workflow Engine（技能编排器）
 
-### 3.1 职责
+### 4.1 职责
 
 | 职责 | 说明 |
 |------|------|
@@ -564,7 +564,7 @@ FORBIDDEN_COMMANDS = [
 | **错误处理** | 步骤失败时的重试/跳过/终止策略 |
 | **执行记录** | 一个正式执行对应一个 `task_logs.id`；API 使用同一值作为 `run_id`，步骤写入共享 run context 下的 step logs 和 audit logs |
 
-### 3.2 执行DSL格式
+### 4.2 执行DSL格式
 
 ```yaml
 # Skill执行DSL
@@ -606,7 +606,7 @@ steps:
     on_failure: abort
 ```
 
-### 3.3 执行引擎
+### 4.3 执行引擎
 
 ```python
 class SkillOrchestrator:
@@ -669,7 +669,7 @@ class SkillOrchestrator:
         )
 ```
 
-### 3.4 执行记录
+### 4.4 执行记录
 
 ```python
 # 每个步骤复用 Task Center 已创建的 task_logs.id（对外 run_id）
@@ -697,7 +697,7 @@ def _log_to_audit_logs(self, step: SkillStep, result: StepResult):
 
 ---
 
-## 4. Capability Gateway（能力网关）
+## 5. Capability Gateway（能力网关）
 
 Capability Gateway 对 Skill、MCP、平台工具、工具包和脚本模板输出**唯一的 Capability Descriptor**。上游 Registry 可以保存来源特有字段，但 Agent Harness、诊断中心和 Task Center 只能消费以下归一化结构：
 
@@ -730,7 +730,7 @@ Capability Gateway 对 Skill、MCP、平台工具、工具包和脚本模板输�
 - `availability` 与 `authorization` 分离：环境不可用和用户无权限必须返回不同原因。
 - `handoff` 在 P0 固定为 `task_center`；任何来源都不得借 Capability Descriptor 暴露直接 handler。
 
-### 4.1 职责
+### 5.1 职责
 
 | 职责 | 说明 |
 |------|------|
@@ -742,7 +742,7 @@ Capability Gateway 对 Skill、MCP、平台工具、工具包和脚本模板输�
 | **执行交接** | 将正式执行交给 Task Center，返回 `task_logs.id` 对应的 `run_id` |
 | **审计记录** | 记录所有能力查询、拒绝、确认和执行交接 |
 
-### 4.2 受控工具清单
+### 5.2 受控工具清单
 
 | 工具名 | 说明 | 参数 | 风险 |
 |--------|------|------|------|
@@ -753,7 +753,7 @@ Capability Gateway 对 Skill、MCP、平台工具、工具包和脚本模板输�
 | `get_diagnosis_history` | 获取诊断历史 | connection_id | 只读 |
 | `analyze_output` | 分析命令输出 | output, context | 只读 |
 
-### 4.3 禁止的工具
+### 5.3 禁止的工具
 
 | 工具名 | 原因 |
 |--------|------|
@@ -763,7 +763,7 @@ Capability Gateway 对 Skill、MCP、平台工具、工具包和脚本模板输�
 | `modify_connection` | 修改连接状态，超出范围 |
 | `delete_pod` | 删除Pod，高风险操作 |
 
-### 4.4 Gateway实现
+### 5.4 Gateway实现
 
 ```python
 class CapabilityGateway:
@@ -855,7 +855,7 @@ class CapabilityGateway:
 
 上述代码表达唯一规范链路：**authorization → availability → SafetyGate → one Task Center run → shared `run_context` → Workflow steps → Evidence refs / artifacts**。兼容接口可以适配参数，但不得保留直接 handler 或直接工具执行旁路。
 
-### 4.5 与受控调用方集成
+### 5.5 与受控调用方集成
 
 ```python
 # Agent SDK 是 Capability Gateway 的一个受控调用方
@@ -879,11 +879,11 @@ options = CodeBuddyAgentOptions(
 
 ---
 
-## 5. 三者协作关系
+## 6. 三者协作关系
 
-### 5.1 三种执行流程
+### 6.1 三种执行流程
 
-#### 5.1.1 人工/前端执行流程
+#### 6.1.1 人工/前端执行流程
 
 ```
 用户
@@ -911,7 +911,7 @@ Task Center / Evidence Store
 返回 run_id、状态、Evidence refs 和 artifacts 给前端
 ```
 
-#### 5.1.2 产品 Agent 能力交接流程
+#### 6.1.2 产品 Agent 能力交接流程
 
 ```
 Diagnosis Agent Harness（会话、问题理解与诊断角色路由由 15 号文档定义）
@@ -944,7 +944,7 @@ Task Center / Evidence Store
 返回给用户
 ```
 
-#### 5.1.3 Skill管理流程
+#### 6.1.3 Skill管理流程
 
 ```
 管理员
@@ -972,7 +972,7 @@ diagnosis_capabilities (生产执行态)
 可供用户/Agent调用
 ```
 
-### 5.2 组件边界
+### 6.2 组件边界
 
 | 组件 | 职责 | 不做什么 |
 |------|------|---------|
@@ -985,9 +985,9 @@ diagnosis_capabilities (生产执行态)
 
 ---
 
-## 6. 数据模型
+## 7. 数据模型
 
-### 6.1 Skill Registry表
+### 7.1 Skill Registry表
 
 ```sql
 -- 技能注册表（草稿箱）
@@ -1027,11 +1027,11 @@ CREATE TABLE skill_registry (
 > }
 > ```
 
-### 6.3 Skill DSL幂等性设计（P0）
+### 7.2 Skill DSL幂等性设计（P0）
 
 > **问题修复**：明确Skill DSL执行的幂等性和重试策略。
 
-#### 6.3.1 步骤幂等性分类
+#### 7.2.1 步骤幂等性分类
 
 | step_type | 幂等性 | 说明 | 重试建议 |
 |-----------|--------|------|---------|
@@ -1041,7 +1041,7 @@ CREATE TABLE skill_registry (
 | `get_pod_status` | ✅ 幂等 | 只读操作 | 安全重试 |
 | `get_pod_metrics` | ✅ 幂等 | 只读操作 | 安全重试 |
 
-#### 6.3.2 重试策略配置
+#### 7.2.2 重试策略配置
 
 ```yaml
 # Skill定义中的retry_policy
@@ -1065,7 +1065,7 @@ retry_policy:
     - mc        # 编译代码
 ```
 
-#### 6.3.3 重试执行流程
+#### 7.2.3 重试执行流程
 
 ```
 步骤执行失败
@@ -1097,7 +1097,7 @@ retry_policy:
                     └── 标记为失败，停止执行
 ```
 
-#### 6.3.4 步骤状态持久化
+#### 7.2.4 步骤状态持久化
 
 每个步骤的执行状态写入`step_logs`表，支持断点续传：
 
@@ -1120,7 +1120,7 @@ CREATE TABLE step_logs (
 );
 ```
 
-### 6.2 与diagnosis_capabilities的关系
+### 7.3 与diagnosis_capabilities的关系
 
 ```
 skill_registry (草稿箱)
@@ -1136,9 +1136,9 @@ task_logs (执行日志)
 
 ---
 
-## 7. API设计
+## 8. API设计
 
-### 7.1 Skill Registry API
+### 8.1 Skill Registry API
 
 ```
 # 导入Skill
@@ -1162,7 +1162,7 @@ GET /api/skills/registry?status=draft
 GET /api/skills/registry/{id}
 ```
 
-### 7.2 Workflow Engine API
+### 8.2 Workflow Engine API
 
 > `POST /api/skills/orchestrator/execute` 是 compatibility-only 适配器（非独立执行入口）。外部调用不得直接调用 Workflow Engine；适配器必须委托完整的 **authorization → availability → SafetyGate → one Task Center run** 链路，创建 `task_logs.id`（对外 `run_id`）和 shared `run_context` 后，才允许 Workflow 执行步骤。
 
@@ -1200,7 +1200,7 @@ POST /api/skills/orchestrator/runs/{run_id}/cancel
 
 内部 Workflow 方法只接受 Task Center 已创建的 shared `run_context`；缺少有效 `task_logs.id` 对应 `run_id`、授权/availability 结果或 SafetyGate 决策时必须拒绝执行。
 
-### 7.3 Capability Gateway API
+### 8.3 Capability Gateway API
 
 ```
 # 列出可用工具
@@ -1219,9 +1219,9 @@ GET /api/agent/tools/history
 
 ---
 
-## 8. 实施计划
+## 9. 实施计划
 
-### 8.1 P0范围
+### 9.1 P0范围
 
 | 模块 | P0范围 | 不包含 |
 |------|--------|--------|
@@ -1229,7 +1229,7 @@ GET /api/agent/tools/history
 | **Workflow Engine** | 基础步骤执行、错误处理 | 条件分支、参数传递 |
 | **Capability Gateway** | 能力注册、参数校验、授权/可用性过滤、SafetyGate、Task Center 交接 | 跨产品会话、诊断角色协调、报告或记忆 |
 
-### 8.2 实施顺序
+### 9.2 实施顺序
 
 ```
 Phase 1: Skill Registry基础

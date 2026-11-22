@@ -185,6 +185,7 @@ class DiagnosisPlanner:
         plan_id = "plan-" + hashlib.sha256(
             json.dumps(plan_seed, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
         ).hexdigest()[:24]
+        matched_knowledge = self._matched_knowledge_hints(context)
         return DiagnosisPlan(
             plan_id=plan_id,
             session_id=context.session_id,
@@ -196,6 +197,7 @@ class DiagnosisPlanner:
             metadata={
                 "step_count": len(unique),
                 **({"selection_sources": selection_sources} if selection_sources else {}),
+                **({"matched_knowledge": matched_knowledge} if matched_knowledge else {}),
                 **(
                     {"unbound_capability_requests": unbound_requests}
                     if unbound_requests
@@ -203,6 +205,24 @@ class DiagnosisPlanner:
                 ),
             },
         )
+
+    @staticmethod
+    def _matched_knowledge_hints(context: ContextBundle) -> dict[str, Any]:
+        retrieved = context.retrieved_context if isinstance(context.retrieved_context, Mapping) else {}
+        playbooks = str(retrieved.get("playbooks") or "").strip()
+        cases = retrieved.get("episodic_cases") if isinstance(retrieved.get("episodic_cases"), list) else []
+        matched: dict[str, Any] = {}
+        if playbooks:
+            matched["has_playbooks"] = True
+            matched["playbook_preview"] = playbooks[:240]
+        if cases:
+            matched["episodic_case_count"] = len(cases)
+            matched["top_case_titles"] = [
+                str(c.get("title") or c.get("case_id") or "")[:120]
+                for c in cases[:3]
+                if isinstance(c, Mapping)
+            ]
+        return matched
 
     @staticmethod
     def _resolve_option(

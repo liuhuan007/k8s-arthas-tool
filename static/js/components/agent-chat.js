@@ -3,9 +3,10 @@
   'use strict';
 
   var SCOPE_TYPES = ['service', 'workload', 'pod', 'node', 'cluster', 'incident'];
-  var EVENT_TYPES = ['analysis', 'role_start', 'role_result', 'plan', 'need_confirmation', 'need_action', 'tool_start', 'evidence', 'failed', 'correlation', 'report', 'error'];
+  var EVENT_TYPES = ['analysis', 'external_analysis', 'role_start', 'role_result', 'plan', 'need_confirmation', 'need_action', 'tool_start', 'evidence', 'failed', 'correlation', 'report', 'error'];
   var EVENT_LABELS = {
     analysis: '问题分析',
+    external_analysis: '外部/集成 Agent 分析回传',
     role_start: '诊断角色开始分析',
     role_result: '诊断角色分析完成',
     plan: '诊断计划',
@@ -2062,6 +2063,16 @@
       metrics.appendChild(card);
     });
     overview.appendChild(metrics);
+    var matchedKnowledge = state.plan && state.plan.metadata && state.plan.metadata.matched_knowledge;
+    if (matchedKnowledge && (matchedKnowledge.has_playbooks || matchedKnowledge.episodic_case_count)) {
+      appendSectionHeading(overview, '历史知识匹配', '命中历史同类故障模式');
+      if (matchedKnowledge.has_playbooks && matchedKnowledge.playbook_preview) {
+        overview.appendChild(el('p', 'diagnosis-agent-overview-hypothesis', 'Playbook: ' + matchedKnowledge.playbook_preview));
+      }
+      if (Array.isArray(matchedKnowledge.top_case_titles) && matchedKnowledge.top_case_titles.length) {
+        overview.appendChild(el('p', 'diagnosis-agent-overview-hypothesis', '相似案例: ' + matchedKnowledge.top_case_titles.join('；')));
+      }
+    }
     var hypotheses = state.plan && state.plan.hypotheses || state.analysis && state.analysis.hypotheses || [];
     appendSectionHeading(overview, '当前诊断假设', hypotheses.length ? hypotheses.length + ' 项' : '等待分析');
     hypotheses.forEach(function (item) {
@@ -2069,6 +2080,23 @@
     });
     if (!hypotheses.length) overview.appendChild(el('p', 'diagnosis-agent-empty', '开始诊断后显示问题理解和专家假设。'));
     container.appendChild(overview);
+  }
+
+  async function promoteMemoryCandidate(item, targetDoc) {
+    var candidateId = item && (item.candidate_id || (Array.isArray(item.candidate_ids) && item.candidate_ids[0]));
+    if (!candidateId) return;
+    try {
+      await request('/api/knowledge/memory-candidates/' + encodeURIComponent(candidateId) + '/promote', {
+        method: 'POST',
+        body: { target_doc: targetDoc || 'MEMORY.md' }
+      });
+      item.status = 'promoted';
+      item.path = targetDoc || 'MEMORY.md';
+      notify();
+    } catch (reason) {
+      state.error = reason.message;
+      notify();
+    }
   }
 
   function renderKnowledge(container) {
@@ -2079,6 +2107,13 @@
       card.appendChild(el('strong', '', item.candidate_id || item.id || item.candidate_ids && item.candidate_ids.join(',') || '候选知识'));
       card.appendChild(el('p', '', item.summary || item.content || '等待审核'));
       card.appendChild(el('small', '', '状态 ' + safeText(item.status || 'pending_review') + ' · run ' + knowledgeRunIds(item).join(',') + ' · ' + safeText(item.path || 'CANDIDATES.md')));
+      var cid = item.candidate_id || (Array.isArray(item.candidate_ids) && item.candidate_ids[0]);
+      if (cid && item.status !== 'promoted') {
+        var actions = el('div', 'diagnosis-agent-knowledge-actions');
+        actions.appendChild(button('晋升至 MEMORY.md', function () { promoteMemoryCandidate(item, 'MEMORY.md'); }, 'diagnosis-agent-button'));
+        actions.appendChild(button('晋升至 PLAYBOOKS.md', function () { promoteMemoryCandidate(item, 'PLAYBOOKS.md'); }, 'diagnosis-agent-button'));
+        card.appendChild(actions);
+      }
       section.appendChild(card);
     });
     if (!state.knowledge.length) section.appendChild(el('p', 'diagnosis-agent-empty', '报告生成后可创建案例或追加到 CANDIDATES.md，不会自动写入 MEMORY.md。'));

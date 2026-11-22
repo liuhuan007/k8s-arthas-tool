@@ -10,7 +10,7 @@
 
 ---
 
-> **MVP 阶段范围（2026-07-25）**：当前建设以 `MVP_ARCHITECTURE.md` 与 `specs/2026-08-01-phase65-release-baseline.md` 为权威。MVP 采用**单编排器**（确定性单 Agent / builtin runtime），不引入多智能体；Diagnosis Role 并行委派、协作组、incident 跨 scope 协作属 P1+ 非目标。本文 §3.5 “P0 按确定性规则顺序路由，P1 再引入并行角色委派” 即此意。live MCP 默认启用、完整知识图谱、记忆自动晋升等均不在 MVP 范围，详见 `MVP_ARCHITECTURE.md` §2.3 / §6。
+> **MVP 阶段范围（2026-07-25）**：当前建设以 `MVP_ARCHITECTURE.md` 与 `specs/phase65-release-baseline.md` 为权威。MVP 采用**单编排器**（确定性单 Agent / builtin runtime），不引入多智能体；Diagnosis Role 并行委派、协作组、incident 跨 scope 协作属 P1+ 非目标。本文 §3.5 “P0 按确定性规则顺序路由，P1 再引入并行角色委派” 即此意。live MCP 默认启用、完整知识图谱、记忆自动晋升等均不在 MVP 范围，详见 `MVP_ARCHITECTURE.md` §2.3 / §6。
 
 ## 术语决策：DiagnosisRole 与 Delegation Task
 
@@ -40,8 +40,6 @@
 ### 0.1 平台定位
 
 本文是**唯一的产品级 Agent 平台权威**，定义产品 Agent 主线、诊断域契约、推理与证据边界、报告版本和知识候选闭环。
-
-> 面向 Kubernetes 的全链路智能诊断与运维分析平台，通过 Diagnosis Agent Harness、诊断角色框架、Model Gateway、诊断 Skill、MCP 与受控平台工具，完成从问题描述、上下文解析、诊断计划、安全执行、Evidence 归集到版本化报告和知识候选的闭环；Java/JVM 与 Arthas 是平台的差异化核心能力，但不是唯一诊断域。
 
 平台覆盖以下稳定诊断域：
 
@@ -736,6 +734,7 @@ P0 不新增 `service_memory_items`。如后续需要全文检索、多用户协
 - Agent 上下文加载更直接，不需要复杂 ORM 和迁移。
 - SQLite 只保留运行事实和审计，避免把长期知识和运行日志混在一起。
 - 未来要做搜索和统计时，再把文件建立索引即可，不需要一开始把模型设计过满。
+
 ---
 
 ## 5. Agent-facing capability consumption contracts
@@ -853,7 +852,6 @@ MCP Token 对 `service/workload` 保存稳定 scope，而不是保存某个 Pod�
 - 用户需要指定实例、修改高级参数或查看原始产物时，回退 `03-diagnosis-center.md`。
 
 ---
-
 
 ## 7. Agent 配置包与自进化机制
 
@@ -1441,7 +1439,6 @@ Skill Registry、Workflow、Capability Gateway、MCP/平台工具注册、权限
 
 ---
 
-
 ## 10. API 设计
 
 ### 10.1 服务画像 API
@@ -1533,7 +1530,6 @@ Skill Registry、Workflow、Capability Gateway、MCP/平台工具注册、权限
 现有 Skill/MCP/connection API 如需兼容，由 07/12 定义 adapter；不得成为第二套产品级 Agent API 或在 15 中重新定义注册、发布和管理生命周期。
 
 ---
-
 
 ## 11. P0 / P1 / P2 范围
 
@@ -1679,7 +1675,7 @@ P0 完成后应满足：
 | `docs/specs/06-data-model.md` | 后续只需补充 `data/memory` 文件索引和可选 `memory_file_index`，不在 P0 新增复杂记忆表 |
 | `docs/specs/07-api-design.md` | 已补充 scope-centered Agent Session API、action confirmation 和 run_id 契约 |
 | `docs/specs/08-frontend-design.md` | 已补充服务诊断 Agent 工作台、诊断时间线和证据卡片交互 |
-| `docs/specs/2026-08-01-phase65-release-baseline.md` | 当前交付门禁、实现状态与 Phase 6.5 发布基线 |
+| `docs/specs/phase65-release-baseline.md` | 当前交付门禁、实现状态与 Phase 6.5 发布基线 |
 
 ---
 

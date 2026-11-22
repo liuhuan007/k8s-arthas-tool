@@ -2,7 +2,7 @@
 
 > **本文是当前建设阶段（Phase 6.5 基线）的总入口与决策权威。**  
 > 目标：用最小可行产品快速验证智能诊断核心闭环，降低文档审核成本，使内容与当前阶段一致。  
-> 当前真实建设阶段以 `specs/2026-08-01-phase65-release-baseline.md` 为唯一权威基线。
+> 当前真实建设阶段以 `specs/phase65-release-baseline.md` 为唯一权威基线。
 
 **文档版本**: v1.0  
 **创建日期**: 2026-07-25  
@@ -20,7 +20,7 @@
 | 技能怎么来、怎么管            | `specs/12-skill-registry-workflow-engine-gateway.md` |
 | 外部 MCP（Grafana 等）怎么接 | `references/external-mcp-integration.md`             |
 | 完整模块边界与约束            | `specs/01-system-overview.md` 及各专项 spec              |
-| 交付门禁与真实验收            | `specs/2026-08-01-phase65-release-baseline.md`       |
+| 交付门禁与真实验收            | `specs/phase65-release-baseline.md`       |
 
 ---
 
@@ -116,7 +116,7 @@ CapabilityRegistry → SafetyGate → ActionExecutor → Task Center → task_lo
 
 ## 3. 最小范围（MVP / Phase 6.5）
 
-以 `specs/2026-08-01-phase65-release-baseline.md` 为权威，MVP 交付：
+以 `specs/phase65-release-baseline.md` 为权威，MVP 交付：
 
 | 项           | 范围                                                                                         |
 | ----------- | ------------------------------------------------------------------------------------------ |
@@ -153,11 +153,10 @@ docs/
 │   ├── 13-maintainability-design.md
 │   ├── 14-performance-design.md
 │   ├── 15-intelligent-diagnosis-agent-platform.md    # 智能诊断 Agent 平台（已加 MVP 范围约束）
-│   ├── 16b-tunnel-portforward-conflict-resolution.md
-│   └── 2026-08-01-phase65-release-baseline.md        # 【当前权威基线】Phase 6.5 交付基线
+│   ├── portforward-vs-tunnel-decision.md
+│   └── phase65-release-baseline.md        # 【当前权威基线】Phase 6.5 交付基线
 ├── references/
 │   ├── agentscope-2.0.4.post1-runtime-contract.md   # AgentScope 契约
-│   ├── 03-diagnosis-center-agent-sdk.md
 │   ├── arthas-commands.md
 │   ├── database-schema.md
 │   ├── database-migration-guide.md
