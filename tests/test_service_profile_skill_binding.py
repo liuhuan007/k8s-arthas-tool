@@ -1,5 +1,7 @@
 from copy import deepcopy
 
+import pytest
+
 from services.agent_harness.contracts import DiagnosisScope
 from services.agent_harness.knowledge_context_loader import KnowledgeContextLoader
 
@@ -170,3 +172,41 @@ def test_profile_markdown_does_not_shadow_yaml_skill_refs(tmp_path):
     assert result["profile"] == "# Human profile"
     assert result["skill_refs"] == ["thread-analysis"]
     assert result["skill_cards"][0]["name"] == "thread-analysis"
+
+
+def test_safe_segment_accepts_unicode_names_and_rejects_traversal():
+    """平台按 kubeconfig 的真实集群名建立 memory 目录，中文集群/服务名是常态。
+    拒绝中文段会让任何中文命名集群的诊断在计划阶段直接 409（实测：智慧集群 →
+    ``unsafe memory scope segment``）；但路径分隔符、相对段、空段与超长段仍必须
+    拒绝，防穿越语义不变。"""
+    accept = KnowledgeContextLoader._safe_segment
+    assert accept("智慧集群") == "智慧集群"
+    assert accept("订单-service.v2") == "订单-service.v2"
+
+    for bad in ("", " ", ".", "..", "../x", "a/b", "a\\b", "seg\x00ment", "x" * 129):
+        with pytest.raises(ValueError):
+            accept(bad)
+
+
+def test_load_reads_memory_and_playbooks_under_unicode_scope(tmp_path):
+    service_dir = tmp_path / "services" / "智慧集群" / "orders" / "订单服务"
+    service_dir.mkdir(parents=True)
+    (service_dir / "MEMORY.md").write_text("历史：spinCpu 是已知热点", encoding="utf-8")
+    (service_dir / "PLAYBOOKS.md").write_text("步骤：先采样后解析", encoding="utf-8")
+    (service_dir / "PROFILE.yaml").write_text(
+        "service_name: 订单服务\nskill_refs:\n  - thread-analysis\n", encoding="utf-8"
+    )
+
+    result = KnowledgeContextLoader(memory_root=tmp_path, database=_Database([])).load(
+        DiagnosisScope(
+            scope_type="service",
+            cluster_name="智慧集群",
+            namespace="orders",
+            service_name="订单服务",
+        ),
+        user_id=7,
+    )
+
+    assert "spinCpu" in result["semantic_memory"]
+    assert "先采样后解析" in result["playbooks"]
+    assert result["skill_refs"] == ["thread-analysis"]

@@ -95,7 +95,9 @@ class KnowledgeContextLoader:
     @staticmethod
     def _safe_segment(value: str) -> str:
         text = str(value or "").strip()
-        if not text or not re.fullmatch(r"[A-Za-z0-9._-]{1,128}", text) or text in {".", ".."}:
+        # \w 含 Unicode 字母数字：集群/服务按 kubeconfig 实名注册，中文名是常态；
+        # 分隔符、相对段、空段与超长段仍被拒绝，路径穿越防护不变。
+        if not text or not re.fullmatch(r"[\w.-]{1,128}", text) or text in {".", ".."}:
             raise ValueError("unsafe memory scope segment")
         return text
 
