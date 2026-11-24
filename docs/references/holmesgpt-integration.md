@@ -33,7 +33,10 @@ mcp_servers:
     description: "K8s Arthas 诊断平台：治理化采集、结构化事实、诊断会话证据包"
     config:
       mode: stdio
-      command: "python"
+      # 必须是装了 mcp>=1.0,<2 与平台依赖的解释器。裸 `python` 若已装 mcp 2.x
+      # 会在启动即崩（AttributeError: ... no attribute 'list_tools'，本机实测）。
+      # 例：专用 venv（python -m venv --system-site-packages 后 pip install "mcp>=1.0,<2"）。
+      command: "/path/to/mcp1x-venv/bin/python"
       args: ["services/mcp_server.py"]
       env:
         DB_FILE: "/path/to/arthas.db"        # 与平台同一库（只读用途即可）
