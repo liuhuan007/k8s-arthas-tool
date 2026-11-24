@@ -66,13 +66,22 @@ MCP 官方客户端完成端到端握手验证（2026-11-24）：`initialize` �
 
 ## 回传闭环（Feedback 契约）
 
-`diagnosis_submit_analysis` 字段与平台校验（`services/agent_harness/evidence_hub.py`，
-在制）：`session_id` + `agent_name`（外部 Agent 标识）+ `summary` / `root_cause` /
-`hypotheses` / `inferences` / `recommendations` + `supporting_evidence_ids`（平台校验其
-真实存在并经脱敏）+ `suggested_actions`（仅声明能力 ID 与参数，经 SafetyGate，
-`requires_human_decision` 默认 true，人工确认后才执行）。
+`diagnosis_submit_analysis` 字段与平台校验（`services/agent_harness/evidence_hub.py`）：
+`session_id` + `agent_name`（外部 Agent 标识）+ `summary` / `root_cause` /
+`hypotheses` / `inferences` / `recommendations` + `supporting_evidence_ids`
+（平台按会话内真实 Evidence 校验：命中的进 `verified_evidence_ids`，**伪造/过期的
+进 `unverified_evidence_ids` 隔离，不会混入已验证集**）+ `suggested_actions`
+（每项必须是 `{execution_source, source_id, params, reason}`，仅声明受治理能力；
+`params` 含 command/sql 等危险键会被整条丢弃；落库时强制
+`requires_human_confirmation=true`，人工确认后才执行）。
 
 等价 REST：`POST /api/agent/sessions/<session_id>/feedback`（`api/agent.py`，登录态）。
+
+**闭环已实测（2026-11-24，stdio + fixture 会话）**：`diagnosis_get_evidence_bundle`
+拉回含 `ev-real-1` 的证据包；随后以 `["ev-real-1","ev-fabricated-2"]` 回传 →
+`verified=["ev-real-1"]`、`unverified=["ev-fabricated-2"]`、合法 suggested_action
+保留 1 条；未知会话则返回结构化 `{"ok": false, "error": "session not found..."}`，
+不崩溃。即「外部 Agent 无法把伪造证据洗入已验证集」这条治理属性经真实调用成立。
 
 ## 治理边界（接入前必读）
 
