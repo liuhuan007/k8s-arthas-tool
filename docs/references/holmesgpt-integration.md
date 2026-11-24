@@ -51,8 +51,11 @@ mcp_servers:
       不要绕过证据包直接对生产 Pod 发起采样。
 ```
 
-运行前提：该目录可执行 `pip install mcp`，且 `DB_FILE` 指向合规数据库
-（平台对漂移库 fail-closed，见 P0-02）。
+运行前提：该环境装的是 **`mcp>=1.0,<2`**（`requirements.txt` 已钉住——`create_mcp_server`
+用的是 1.x 的 `Server` 装饰器 API，2.x 移除了该 API，启动即崩；移植 2.x 属框架大版本决策），
+且 `DB_FILE` 指向合规数据库（平台对漂移库 fail-closed，见 P0-02）。stdio 面已在本机用
+MCP 官方客户端完成端到端握手验证（2026-11-24）：`initialize` → `tools/list`（21 工具）→
+实调 `diagnosis_list_sessions` 返回合法 JSON。
 
 ### B. K8s/服务端：Supergateway 包装 或 平台原生 HTTP 端点
 

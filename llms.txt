@@ -30,7 +30,7 @@
 `[repo] services/mcp_server.py`，MCP Server 名为 `arthas-diagnosis`。
 
 ```bash
-python services/mcp_server.py     # 需先 pip install mcp
+python services/mcp_server.py     # 需先 pip install "mcp>=1.0,<2"（2.x 移除了本服务用的 1.x Server API）
 ```
 
 供 Claude Desktop / Cursor / Codex 等本地客户端以 stdio 方式接入。

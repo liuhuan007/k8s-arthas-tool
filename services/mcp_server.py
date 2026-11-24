@@ -10,8 +10,17 @@ MCP Standard Server — 将 K8s Arthas 诊断平台能力暴露为标准 MCP Too
 import json
 import logging
 import asyncio
+import sys
 from typing import Any, Dict, List, Optional
 from datetime import datetime
+from pathlib import Path
+
+# `python services/mcp_server.py` 只会把 services/ 目录放进 sys.path；工具被真实调用时
+# 才惰性导入 services / backend 包，缺仓库根会 ModuleNotFoundError（能列出工具却调不动）。
+# 这是 Claude Desktop / Cursor / HolmesGPT 等 stdio 客户端可用的前提。
+_ROOT = Path(__file__).resolve().parents[1]
+if str(_ROOT) not in sys.path:
+    sys.path.insert(0, str(_ROOT))
 
 log = logging.getLogger(__name__)
 
