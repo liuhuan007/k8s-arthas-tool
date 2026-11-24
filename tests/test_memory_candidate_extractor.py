@@ -143,3 +143,53 @@ def test_candidate_content_does_not_copy_raw_evidence_or_model_only_fields(tmp_p
     assert "stdout" not in serialized
     assert "prompt" not in serialized
     assert "raw output" not in serialized
+
+
+def test_list_candidates_reads_scope_index_and_promotes_to_memory(tmp_path):
+    extractor = MemoryCandidateExtractor(memory_root=tmp_path)
+    result = extractor.append(_report(), user_id=1001)
+    candidate_id = result["candidate_ids"][0]
+
+    listed = extractor.list_candidates(
+        cluster_name="prod", namespace="orders", service_name="orders-api",
+    )
+    assert [item["candidate_id"] for item in listed] == [candidate_id]
+    assert listed[0]["scope"] == {
+        "cluster_name": "prod",
+        "namespace": "orders",
+        "service_name": "orders-api",
+    }
+
+    promoted = extractor.promote_candidate(candidate_id, target_doc="MEMORY.md", reviewer="alice")
+
+    assert promoted == {"ok": True, "candidate_id": candidate_id, "promoted_to": "MEMORY.md"}
+    doc = tmp_path / "services" / "prod" / "orders" / "orders-api" / "MEMORY.md"
+    content = doc.read_text(encoding="utf-8")
+    assert "Root cause: CPU saturation" in content
+    assert "审核人: `alice`" in content
+    assert extractor.list_candidates(status="pending_review") == []
+    assert [item["candidate_id"] for item in extractor.list_candidates(status="promoted")] == [candidate_id]
+
+    with pytest.raises(MemoryCandidateError):
+        extractor.promote_candidate(candidate_id)
+
+
+def test_promote_candidate_writes_playbooks_with_reviewed_content(tmp_path):
+    extractor = MemoryCandidateExtractor(memory_root=tmp_path)
+    report = _report()
+    report["summary"] = "Threads blocked on one lock"
+    report["root_cause"] = "Lock contention"
+    candidate_id = extractor.append(report, user_id=1001)["candidate_ids"][0]
+
+    result = extractor.promote_candidate(
+        candidate_id,
+        target_doc="PLAYBOOKS.md",
+        reviewer="bob",
+        edited_content="人工修订后的处置步骤",
+    )
+
+    assert result["promoted_to"] == "PLAYBOOKS.md"
+    doc = tmp_path / "services" / "prod" / "orders" / "orders-api" / "PLAYBOOKS.md"
+    content = doc.read_text(encoding="utf-8")
+    assert "人工修订后的处置步骤" in content
+    assert "审核人: `bob`" in content

@@ -1,0 +1,89 @@
+# HolmesGPT 集成参考（外部 Agent 接入）
+
+对应任务书（`docs/plans/2026-11-22-proactive-diagnosis-architecture-and-tasks.md`）§2.2 的
+「外部 Agent 领单分析 → 统一 Feedback 契约回传」路径。本文所有平台侧事实均已在代码中核实
+（2026-11-24）；HolmesGPT 侧配置格式取自其官方文档 remote-mcp-servers。
+
+## 结论
+
+可行，且**平台侧零新增代码**即可完成 PoC：HolmesGPT 支持把任意 MCP Server 作为 toolset，
+本平台的 `arthas-diagnosis` MCP Server（`services/mcp_server.py`，21 个工具，含 4 个为外部
+Agent 设计的 `diagnosis_*` 工具）可直接被其消费。
+
+## 平台侧现状（已核实）
+
+| 表面 | 位置 | 内容 | 适用 |
+|---|---|---|---|
+| stdio MCP Server | `python services/mcp_server.py` | 21 个工具：采集类 17 个 + `diagnosis_list_sessions` / `diagnosis_get_evidence_bundle` / `diagnosis_get_scope_context` / `diagnosis_submit_analysis` | 同机/可信环境，或经 Supergateway 转 HTTP |
+| REST 形 shim | `/api/mcp/v1/tools`、`/call`、`/execute` | 会话 + token 鉴权 | 不便跑 stdio 时的替代面 |
+| token 代理 | `/mcp/<token>`、`/mcp/<token>/sse`、`/message[s]` | **仅转发 Pod 内 Arthas MCP**，需先在 Web 端连上 Pod；不是平台工具面 | HolmesGPT 直连 Pod 内 Arthas 时用 |
+
+注意区分：`/mcp/<token>` 暴露的是 Pod 内 Arthas，不是 `diagnosis_*` 工具；
+外部 Agent 要拿证据包/回传结论，走 stdio 或 REST shim。
+
+## 接入路径
+
+### A. stdio（推荐 PoC：同机、零代码改动）
+
+HolmesGPT CLI 的 `~/.holmes/config.yaml`：
+
+```yaml
+mcp_servers:
+  arthas_diagnosis:
+    description: "K8s Arthas 诊断平台：治理化采集、结构化事实、诊断会话证据包"
+    config:
+      mode: stdio
+      command: "python"
+      args: ["services/mcp_server.py"]
+      env:
+        DB_FILE: "/path/to/arthas.db"        # 与平台同一库（只读用途即可）
+        SECRET_KEY: "{{ 与平台一致 }}"        # 模型凭据解密需要；不提供则跳过
+    allowed_tools:                            # 客户端侧再收窄一次（fnmatch）
+      - diagnosis_*
+      - jvm_*
+      - thread_*
+      - profiler_cpu
+    health_check_tool: diagnosis_list_sessions  # 只读、无必填参数，启动即验活
+    llm_instructions: >
+      用 diagnosis_list_sessions 发现待分析会话；用 diagnosis_get_evidence_bundle
+      拉取脱敏证据包（*_facts）做根因分析；结论必须经 diagnosis_submit_analysis
+      回传，且 supporting_evidence_ids 只能引用证据包中真实存在的 evidence_id。
+      不要绕过证据包直接对生产 Pod 发起采样。
+```
+
+运行前提：该目录可执行 `pip install mcp`，且 `DB_FILE` 指向合规数据库
+（平台对漂移库 fail-closed，见 P0-02）。
+
+### B. K8s/服务端：Supergateway 包装 或 平台原生 HTTP 端点
+
+- HolmesGPT 官方对 stdio 在 K8s 的方案是 [Supergateway](https://github.com/supercorp-ai/supergateway)：
+  独立 Pod 把 stdio 转成 `streamable-http`，Holmes 用 `mode: streamable-http` + `url` 连接。
+- 平台目前**没有**原生 streamable-http 工具端点（`/mcp/<token>` 只是 Arthas 转发）——
+  若要免 Supergateway，需要新增，属任务书 Milestone 2.5 的范围。
+
+## 回传闭环（Feedback 契约）
+
+`diagnosis_submit_analysis` 字段与平台校验（`services/agent_harness/evidence_hub.py`，
+在制）：`session_id` + `agent_name`（外部 Agent 标识）+ `summary` / `root_cause` /
+`hypotheses` / `inferences` / `recommendations` + `supporting_evidence_ids`（平台校验其
+真实存在并经脱敏）+ `suggested_actions`（仅声明能力 ID 与参数，经 SafetyGate，
+`requires_human_decision` 默认 true，人工确认后才执行）。
+
+等价 REST：`POST /api/agent/sessions/<session_id>/feedback`（`api/agent.py`，登录态）。
+
+## 治理边界（接入前必读）
+
+1. **stdio 面不带 token 白名单**——它暴露全部 21 个工具，只适合可信同机/内网；
+   要服务端白名单治理，走 token 面或等 Milestone 2.5 的 resources 端点。
+2. HolmesGPT 自带的 `kubernetes` 等 toolset 会绕过平台治理链直连集群，
+   建议只启用本平台 toolset，把取数约束在平台已治理的证据内。
+3. HolmesGPT 用自己的 LLM 配置，不走平台 model gateway；结论一律按
+   `external_mcp` 来源入库，不混入内置角色输出（P0-09 分层）。
+4. 集群/服务名含中文时平台侧 scope 匹配依赖 437dab6 的修复（UTF-8 字节比较），
+   升级到该提交之后的版本再接入。
+
+## 未就绪项
+
+- 触发方向（平台 → HolmesGPT 自动领单）：任务书 T2.6 的 webhook / SSE 尚未实现，
+  目前只能 `holmes ask` 手动触发，或由外部告警源（AlertManager 等）触发。
+- HolmesGPT 侧版本需支持 `mcp_servers` 新格式（url 在 config 段内）与 `allowed_tools`。

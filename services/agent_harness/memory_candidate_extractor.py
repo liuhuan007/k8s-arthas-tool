@@ -563,6 +563,36 @@ class MemoryCandidateExtractor:
                 appended = True
             else:
                 appended = False
+            # Machine-readable index consumed by list_candidates/promote_candidate.
+            json_path = directory / "candidates.json"
+            _validate_confined_path(json_path, root, real_root)
+            stored: Any = {}
+            if os.path.lexists(json_path):
+                _validate_confined_path(json_path, root, real_root, allow_missing=False)
+                try:
+                    stored = json.loads(json_path.read_text(encoding="utf-8"))
+                except (ValueError, OSError):
+                    stored = {}
+            stored_items = stored.get("candidates") if isinstance(stored, dict) else None
+            if not isinstance(stored_items, list):
+                stored_items = []
+            if not any(
+                isinstance(item, dict) and item.get("candidate_id") == candidate.candidate_id
+                for item in stored_items
+            ):
+                record = candidate.to_dict()
+                record["scope"] = {
+                    "cluster_name": str(scope.get("cluster_name") or ""),
+                    "namespace": str(scope.get("namespace") or ""),
+                    "service_name": str(scope.get("service_name") or ""),
+                }
+                stored_items.append(record)
+                self._atomic_replace(
+                    json_path,
+                    json.dumps({"candidates": stored_items}, ensure_ascii=False, indent=2),
+                    root,
+                    real_root,
+                )
         try:
             public_path = path.relative_to(PROJECT_ROOT).as_posix()
         except ValueError:
@@ -703,6 +733,8 @@ class MemoryCandidateExtractor:
             target = next((c for c in (items or []) if isinstance(c, dict) and c.get("candidate_id") == candidate_id), None)
             if target is None:
                 continue
+            if str(target.get("status") or "") != "pending_review":
+                raise MemoryCandidateError("memory candidate is not pending review")
             service_dir = json_path.parent
             lock_path = lock_root / f".promote-{_safe_segment(candidate_id, 'cand')}.lock"
             with self._file_lock(lock_path, lock_root, lock_real):
@@ -712,7 +744,7 @@ class MemoryCandidateExtractor:
                 _validate_confined_path(doc_path, lexical_root, real_root)
                 existing = doc_path.read_text(encoding="utf-8") if doc_path.exists() else f"# {doc_name[:-3]}\n"
                 entry = (
-                    f"\n\n## [{target.get('title') or candidate_id}] ({target.get('symptom_type') or 'general'})\n"
+                    f"\n\n## [{target.get('title') or candidate_id}] ({target.get('symptom_type') or target.get('memory_type') or 'general'})\n"
                     f"- 来源报告: `{target.get('source_report_id') or ''}` | 审核人: `{reviewer or 'admin'}`\n\n"
                     f"{safe_text}\n"
                 )

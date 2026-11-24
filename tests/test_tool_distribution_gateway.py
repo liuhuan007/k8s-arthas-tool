@@ -21,17 +21,21 @@ from services.tool_distribution_gateway import ToolDistributionGateway
 class _FakeRunner:
     def __init__(self):
         self.calls = []
+        self._copied = set()
 
     def exec_pod(self, ns, pod, container, cmd, timeout=30):
         self.calls.append(('exec', ns, pod, cmd))
-        # 校验步骤返回带 sha256 的输出
+        # 校验步骤返回带 sha256 的输出；分发前该 Pod 上尚无文件。
         if 'sha256sum' in cmd:
+            if pod not in self._copied:
+                return 1, '', ''
             sha = self._expect_sha
             return 0, f"-rw-r--r-- 1 root 1234 file\n{sha}  file", ''
         return 0, '', ''
 
     def cp_to_pod(self, ns, pod, container, local_path, pod_path, timeout=180):
         self.calls.append(('cp', ns, pod, local_path, pod_path))
+        self._copied.add(pod)
         return 0, '', ''
 
     def _run(self, args, timeout=30):
@@ -286,3 +290,130 @@ def test_expand_targets_rejects_unknown_type():
     g = ToolDistributionGateway()
     with pytest.raises(ValueError):
         g.expand_targets(target_type='bogus', cluster='c1')
+
+
+# ── Pod 环境探测 / 分发前预检 / 清理安全 ──────────────────────────────────────
+
+class _EnvRunner:
+    """按命令返回预置输出的 exec_pod 桩。"""
+
+    def __init__(self, out='', rc=0):
+        self.out = out
+        self.rc = rc
+        self.calls = []
+
+    def exec_pod(self, ns, pod, container, cmd, timeout=30):
+        self.calls.append(cmd)
+        return self.rc, self.out, ''
+
+
+def test_probe_pod_env_parses_x86_64_glibc():
+    g = ToolDistributionGateway()
+    out = (
+        'x86_64\n---\nglibc 2.31\n---\n'
+        '/dev/sda1 102400 1024 101376 2% /tmp\n'
+    )
+    env = g.probe_pod_env(_EnvRunner(out), 'ns', 'p1', '')
+
+    assert env['arch'] == 'x86_64'
+    assert env['libc'] == 'glibc'
+    assert env['detected_system'] == 'linux-x64'
+    assert env['tmp_avail_kb'] == 101376
+
+
+def test_probe_pod_env_parses_arm64_musl():
+    g = ToolDistributionGateway()
+    out = (
+        'aarch64\n---\nmusl libc (aarch64)\nVersion 1.2.4\n---\n'
+        '/dev/sda1 102400 1024 101376 2% /tmp\n'
+    )
+    env = g.probe_pod_env(_EnvRunner(out), 'ns', 'p1', '')
+
+    assert env['arch'] == 'aarch64'
+    assert env['libc'] == 'musl'
+    assert env['detected_system'] == 'linux-arm64-musl'
+    assert env['tmp_avail_kb'] == 101376
+
+
+def test_probe_pod_env_unavailable_returns_defaults():
+    g = ToolDistributionGateway()
+    env = g.probe_pod_env(_EnvRunner('', rc=1), 'ns', 'p1', '')
+
+    assert env == {'arch': '', 'libc': 'glibc', 'detected_system': '', 'tmp_avail_kb': None}
+
+
+def test_ensure_single_blocks_when_tmp_space_is_insufficient(tmp_path, monkeypatch):
+    g = ToolDistributionGateway()
+    big = tmp_path / 'tool-x64.bin'
+    big.write_bytes(b'x' * 8192)
+    row = {
+        'id': 7,
+        'name': 'demo',
+        'tool_type': 'generic',
+        'artifacts_json': json.dumps([{
+            'id': 'a1', 'system': 'linux-x64', 'file_path': str(big),
+            'sha256': _sha_of(big),
+        }]),
+    }
+    runner = _EnvRunner('x86_64\n---\nglibc 2.31\n---\n/dev/sda1 100 90 1 99% /tmp\n')
+    monkeypatch.setattr(g, '_runner', lambda cluster: runner)
+    fake_db = pytest.importorskip('unittest.mock').MagicMock()
+    fake_db.fetch_one.return_value = None
+    monkeypatch.setattr(gw_mod, 'db', fake_db)
+
+    result = g.ensure_single(
+        tool_row=row, cluster='c1', namespace='ns', pod='p1',
+        install_path='/tmp/arthas/tool.bin', strategy='auto_on_missing',
+    )
+
+    assert result['status'] == 'failed'
+    assert result['pod_check_status'] == 'disk_insufficient'
+    assert '/tmp 可用空间不足' in result['error_message']
+
+
+def test_inspect_verify_live_detects_drift_and_missing(monkeypatch):
+    g = ToolDistributionGateway()
+    fake_db = pytest.importorskip('unittest.mock').MagicMock()
+    fake_db.fetch_one.return_value = {'id': 5}
+    monkeypatch.setattr(gw_mod, 'db', fake_db)
+
+    drifted_sha = 'b' * 64
+    runner = _EnvRunner(f'-rw-r--r-- 1 root 4096 tool.bin\n{drifted_sha}  tool.bin\n')
+    monkeypatch.setattr(g, '_runner', lambda cluster: runner)
+    drifted = g.inspect(
+        7, 'a1', 'c1', 'ns', 'p1', '', '/tmp/arthas/tool.bin',
+        local_sha256='a' * 64, verify_live=True,
+    )
+    assert drifted['status'] == 'version_mismatch'
+    assert drifted['pod_sha256'] == drifted_sha
+    assert drifted['distribution_id'] == 5
+
+    monkeypatch.setattr(g, '_runner', lambda cluster: _EnvRunner('', rc=2))
+    missing = g.inspect(
+        7, 'a1', 'c1', 'ns', 'p1', '', '/tmp/arthas/tool.bin',
+        local_sha256='a' * 64, verify_live=True,
+    )
+    assert missing['status'] == 'missing'
+
+
+@pytest.mark.parametrize('path', ['/etc/passwd', '/usr/bin/java', 'relative/path', '/tmp/../etc/x'])
+def test_cleanup_pod_path_rejects_sensitive_or_relative_paths(path):
+    g = ToolDistributionGateway()
+
+    with pytest.raises(ValueError):
+        g.cleanup_pod_path(
+            cluster='c1', namespace='ns', pod='p1', install_path=path,
+        )
+
+
+def test_cleanup_pod_path_quotes_install_path(monkeypatch):
+    g = ToolDistributionGateway()
+    runner = _EnvRunner('', rc=0)
+    monkeypatch.setattr(g, '_runner', lambda cluster: runner)
+
+    result = g.cleanup_pod_path(
+        cluster='c1', namespace='ns', pod='p1', install_path='/tmp/arthas/tool.bin',
+    )
+
+    assert result == {'ok': True, 'install_path': '/tmp/arthas/tool.bin', 'error': ''}
+    assert runner.calls == ["rm -rf /tmp/arthas/tool.bin"]

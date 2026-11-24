@@ -117,6 +117,16 @@
     window.addEventListener('proactive_diagnosis_brief', function (evt) {
       handleProactiveBrief(evt && evt.detail);
     });
+    window.addEventListener('agent_session_update', function (evt) {
+      var msg = evt && evt.detail;
+      if (!msg || !msg.session_id || msg.session_id !== state.sessionId) return;
+      var token = state.operationToken;
+      Promise.all([
+        streamEvents(token, state.sessionId),
+        loadEvidence(token, state.sessionId),
+        loadReports(token, state.sessionId)
+      ]).catch(function () {});
+    });
     if (typeof BroadcastChannel === 'function') {
       var _proactiveBc = new BroadcastChannel('arthas-proactive-diagnosis');
       _proactiveBc.onmessage = function (evt) {

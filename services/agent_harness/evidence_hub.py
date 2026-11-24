@@ -28,7 +28,6 @@ from .knowledge_context_loader import KnowledgeContextLoader
 from .report_context import (
     ReportContextError,
     ReportContextLoader,
-    load_evidence,
     stable_scope_snapshot,
 )
 from .session_store import AgentSessionStore, get_agent_session_store
@@ -39,6 +38,34 @@ _ALLOWED_AGENT_SOURCES = frozenset({"builtin", "external_mcp", "frontend_llm"})
 _FORBIDDEN_ACTION_KEYS = frozenset(
     {"command", "commands", "cmd", "shell", "script", "inline_script", "sql", "draft"}
 )
+_EVIDENCE_EVENT_TYPES = frozenset({"evidence", "failed", "error"})
+
+
+def _collected_evidence_items(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Collect persisted evidence items session-wide (not plan-anchored).
+
+    The hub serves cross-agent evidence export, so it must not depend on the
+    versioned-report plan anchoring enforced by ``ReportContextLoader``.
+    """
+    items: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for event in events:
+        event_type = str(event.get("type") or event.get("event_type") or "").strip().lower()
+        if event_type not in _EVIDENCE_EVENT_TYPES:
+            continue
+        payload = event.get("payload")
+        raw_items = payload.get("evidence_items") if isinstance(payload, Mapping) else None
+        if not isinstance(raw_items, list):
+            continue
+        for raw in raw_items:
+            if not isinstance(raw, Mapping):
+                continue
+            evidence_id = str(raw.get("evidence_id") or "").strip()
+            if not evidence_id or evidence_id in seen:
+                continue
+            seen.add(evidence_id)
+            items.append(dict(raw))
+    return items
 
 
 def _strip_sensitive_fields(value: Any) -> Any:
@@ -126,11 +153,11 @@ class EvidenceHub:
 
         scope_dict = session.get("scope") if isinstance(session.get("scope"), dict) else {}
         scope = DiagnosisScope.from_dict(scope_dict)
-        events = self._session_store.list_current_plan_events(str(session_id), user_id=int(user_id))
+        events = self._session_store.list_events(str(session_id), user_id=int(user_id), limit=1000)
 
-        evidence_list = load_evidence(events)
-        evidence_payloads = [_strip_sensitive_fields(ev.to_dict()) for ev in evidence_list]
-        evidence_ids = [ev.evidence_id for ev in evidence_list]
+        evidence_list = _collected_evidence_items(events)
+        evidence_payloads = [_strip_sensitive_fields(ev) for ev in evidence_list]
+        evidence_ids = [str(ev.get("evidence_id") or "") for ev in evidence_list]
 
         correlation_dict: dict[str, Any] = {}
         try:
@@ -184,8 +211,11 @@ class EvidenceHub:
         if not session:
             raise LookupError("session not found or not owned by user")
 
-        events = self._session_store.list_current_plan_events(str(session_id), user_id=int(user_id))
-        valid_evidence_ids = {ev.evidence_id for ev in load_evidence(events)}
+        events = self._session_store.list_events(str(session_id), user_id=int(user_id), limit=1000)
+        valid_evidence_ids = {
+            str(item.get("evidence_id") or "")
+            for item in _collected_evidence_items(events)
+        }
 
         raw_cited = payload.get("supporting_evidence_ids") or []
         if not isinstance(raw_cited, list):

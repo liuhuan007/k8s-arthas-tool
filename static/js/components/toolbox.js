@@ -402,6 +402,7 @@
   };
 
   let _distHistoryData = [];
+  let _distHistoryFiltered = [];
   let _distHistoryFilter = 'all';
 
   async function loadDistHistory(page = 1) {
@@ -429,6 +430,7 @@
     if (_distHistoryFilter !== 'all') {
       filtered = records.filter(r => r.status === _distHistoryFilter);
     }
+    _distHistoryFiltered = filtered;
 
     if (filtered.length === 0) {
       container.innerHTML = '<div style="text-align:center;padding:40px;color:var(--tx2)">暂无分发记录</div>';
@@ -438,7 +440,7 @@
 
     if (countEl) countEl.textContent = `共 ${filtered.length} 条记录`;
 
-    container.innerHTML = filtered.map(r => {
+    container.innerHTML = filtered.map((r, index) => {
       const statusClass = r.status === 'success' ? 'running' : 'stopped';
       const statusText = r.status === 'success' ? '成功' : '失败';
       const recordTime = r.distributed_at || r.created_at;
@@ -447,9 +449,13 @@
       const duration = r.duration_ms ? `${(r.duration_ms / 1000).toFixed(1)}s` : '-';
       const toolName = r.tool_name || r.package_name || r.tool_id || '-';
       const failReason = formatDistFailureReason(r);
+      const canCleanup = r.status === 'success' && r.install_path;
+      const cleanupCell = canCleanup
+        ? `<button class="btn btn-g btn-sm" onclick="cleanupDistributedRecord(${index})">清理</button>`
+        : '<span style="color:var(--tx3)">-</span>';
 
       return `
-        <div style="display:grid;grid-template-columns:60px 130px minmax(160px,1fr) minmax(180px,1.2fr) 70px 70px;gap:8px;padding:12px 16px;border-bottom:1px solid rgba(40,61,90,.2);font-size:12px;align-items:center">
+        <div style="display:grid;grid-template-columns:60px 130px minmax(160px,1fr) minmax(180px,1.2fr) 70px 70px 90px;gap:8px;padding:12px 16px;border-bottom:1px solid rgba(40,61,90,.2);font-size:12px;align-items:center">
           <div><span style="background:rgba(0,122,255,.15);color:var(--a);padding:2px 6px;border-radius:4px;font-size:10px">Pod</span></div>
           <div style="color:var(--tx2);font-size:11px">${esc(time)}</div>
           <div>
@@ -459,10 +465,34 @@
           <div title="${esc(failReason.full)}" style="font-size:10px;color:${failReason.text === '-' ? 'var(--tx3)' : '#ff6b6b'};line-height:1.45;word-break:break-word">${esc(failReason.text)}</div>
           <div><span class="badge badge-${statusClass}">${statusText}</span></div>
           <div style="color:var(--tx2);font-size:11px">${duration}</div>
+          <div>${cleanupCell}</div>
         </div>
       `;
     }).join('');
   }
+
+  window.cleanupDistributedRecord = async function (index) {
+    const record = _distHistoryFiltered[index];
+    if (!record || !record.install_path) return;
+    const who = `${record.target_cluster}/${record.target_namespace}/${record.target_pod}`;
+    if (!confirm(`确认清理 ${who} 上的 ${record.install_path}？`)) return;
+    try {
+      const res = await _cleanupPodPath({
+        cluster_name: record.target_cluster,
+        namespace: record.target_namespace,
+        pod_name: record.target_pod,
+        container_name: record.target_container || '',
+      }, record.install_path);
+      if (res && res.ok === false) {
+        toast(`清理失败：${res.error || '未知错误'}`, 'err');
+        return;
+      }
+      toast('清理完成', 'ok');
+      loadDistHistory();
+    } catch (e) {
+      toast(`清理失败：${e.message}`, 'err');
+    }
+  };
 
   function formatDistFailureReason(record) {
     const raw = [record.error_message, record.stderr].filter(Boolean).join('\n').trim();
@@ -1443,6 +1473,7 @@
           </div>
         </div>
         <div class="dist-modal-footer">
+          <button class="btn btn-s btn-sm" onclick="cleanupModalPodTool(${toolId})">清理 Pod 路径</button>
           <button class="btn btn-g btn-sm" onclick="closeModal('distModal-${toolId}')">取消</button>
           <button class="btn btn-p btn-sm" onclick="confirmModalDistribute(${toolId}, '${toolType}')">
             确认分发
@@ -1545,18 +1576,60 @@
     if (!cluster || !ns || !pod) return;
 
     try {
-      const result = await safePost('/tasks/detect-capability', {
-        cluster, namespace: ns, pod, container: ctr
-      });
-      if (result.capability_level === 'pod+arthas') {
-        capEl.innerHTML = '<span class="dist-cap-badge cap-ok">✅ Java + Arthas</span>';
-      } else if (result.capability_level === 'pod-only') {
-        capEl.innerHTML = `<span class="dist-cap-badge cap-warn">⚠️ ${result.java_version || 'Java'} (需 Arthas)</span>`;
-      } else {
-        capEl.innerHTML = '<span class="dist-cap-badge cap-error">❌ 不兼容</span>';
+      const [capRes, probeRes] = await Promise.allSettled([
+        safePost('/tasks/detect-capability', { cluster, namespace: ns, pod, container: ctr }),
+        safePost('/toolbox/probe-pod', { cluster_name: cluster, namespace: ns, pod_name: pod, container_name: ctr })
+      ]);
+      const badges = [];
+      if (capRes.status === 'fulfilled') {
+        const result = capRes.value;
+        if (result.capability_level === 'pod+arthas') {
+          badges.push('<span class="dist-cap-badge cap-ok">✅ Java + Arthas</span>');
+        } else if (result.capability_level === 'pod-only') {
+          badges.push(`<span class="dist-cap-badge cap-warn">⚠️ ${esc(result.java_version || 'Java')} (需 Arthas)</span>`);
+        } else {
+          badges.push('<span class="dist-cap-badge cap-error">❌ 不兼容</span>');
+        }
       }
+      if (probeRes.status === 'fulfilled' && probeRes.value && probeRes.value.env) {
+        const env = probeRes.value.env;
+        const sys = env.detected_system || env.arch || '';
+        const tmpMb = env.tmp_avail_kb ? `${Math.round(env.tmp_avail_kb / 1024)}MB` : '';
+        if (sys || tmpMb) {
+          badges.push(`<span class="dist-cap-badge">${esc([sys, env.libc, tmpMb ? `/tmp ${tmpMb}` : ''].filter(Boolean).join(' · '))}</span>`);
+        }
+        const artifactEl = document.getElementById(`dist-artifact-${toolId}`);
+        if (artifactEl && env.detected_system) {
+          const opt = Array.from(artifactEl.options).find(o => !o.disabled && o.value.toLowerCase() === env.detected_system.toLowerCase());
+          if (opt) {
+            artifactEl.value = opt.value;
+            if (typeof distOnArtifactChange === 'function') distOnArtifactChange(toolId);
+          }
+        }
+      }
+      capEl.innerHTML = badges.join(' ');
     } catch (e) {
       // Ignore capability detection errors
+    }
+  };
+
+  window.cleanupModalPodTool = async function(toolId) {
+    const cluster = document.getElementById(`dist-cluster-${toolId}`)?.value;
+    const ns = document.getElementById(`dist-ns-${toolId}`)?.value || 'default';
+    const pod = document.getElementById(`dist-pod-${toolId}`)?.value;
+    const ctr = document.getElementById(`dist-ctr-${toolId}`)?.value || '';
+    const installPath = document.getElementById(`dist-path-${toolId}`)?.value?.trim();
+    if (!cluster || !pod || !installPath) {
+      toast('请先选择集群、Pod 并填写安装路径', 'warn');
+      return;
+    }
+    try {
+      const res = await safePost('/toolbox/cleanup-pod', {
+        cluster_name: cluster, namespace: ns, pod_name: pod, container_name: ctr, install_path: installPath
+      });
+      toast(res.ok ? `已清理 ${installPath}` : (res.error || '清理失败'), res.ok ? 'success' : 'error');
+    } catch (e) {
+      toast('清理失败: ' + (e.message || e), 'error');
     }
   };
 
@@ -1790,10 +1863,12 @@
             <div id="batchSummary" style="font-size:12px;color:var(--tx2)">
               将 <b style="color:var(--tx)">0</b> 个工具分发到 <b style="color:var(--tx)">0</b> 个目标
             </div>
+            <div id="batchEnvPreview" style="display:none;margin-top:10px;font-size:11px;color:var(--tx2)"></div>
           </div>
         </div>
         <div class="modal-footer">
           <button class="btn btn-g btn-sm" onclick="closeModal('batchDistModal')">取消</button>
+          <button class="btn btn-g btn-sm" onclick="batchPreviewPodEnv(this)">分发前环境预览</button>
           <button class="btn btn-p btn-sm" onclick="executeBatchDistribute()">确认分发</button>
         </div>
       </div>
@@ -2011,6 +2086,83 @@
     });
   }
 
+  function _batchPreviewTargets() {
+    if (_batchTargetVisible('batchTargetNamespace') || _batchTargetVisible('batchTargetLabel')) {
+      return [];
+    }
+    return _batchCollectPods('batchPodList').concat(_batchCollectPods('batchNodeList'));
+  }
+
+  function _probePodEnv(target) {
+    return safePost('/toolbox/probe-pod', {
+      cluster_name: target.cluster_name,
+      namespace: target.namespace || 'default',
+      pod_name: target.pod_name,
+      container_name: target.container_name || '',
+    }, 30000);
+  }
+
+  function _cleanupPodPath(target, installPath) {
+    return safePost('/toolbox/cleanup-pod', {
+      cluster_name: target.cluster_name,
+      namespace: target.namespace || 'default',
+      pod_name: target.pod_name,
+      container_name: target.container_name || '',
+      install_path: installPath,
+    }, 30000);
+  }
+
+  function _formatTmpKb(kb) {
+    if (typeof kb !== 'number') return '未知';
+    return kb >= 1024 ? `${(kb / 1024).toFixed(1)}MB` : `${kb}KB`;
+  }
+
+  window.batchPreviewPodEnv = async function (btn) {
+    const container = document.getElementById('batchEnvPreview');
+    if (!container) return;
+    const targets = _batchPreviewTargets();
+    container.style.display = 'block';
+    if (!targets.length) {
+      container.innerHTML = '<span style="color:var(--tx3)">按 Namespace/标签分发时，请先切换到「按 Pod」勾选目标，再预览架构、libc 与 /tmp 余量。</span>';
+      return;
+    }
+    if (btn) { btn.disabled = true; btn.textContent = '探测中...'; }
+    container.innerHTML = `<div style="color:var(--tx3)">正在探测 ${targets.length} 个目标 Pod...</div>`;
+    const rows = [];
+    let lowTmp = 0;
+    let muslCount = 0;
+    for (const target of targets) {
+      const who = `${esc(target.cluster_name)}/${esc(target.namespace)}/${esc(target.pod_name)}`;
+      try {
+        const data = await _probePodEnv(target);
+        const env = data.env || {};
+        const arch = env.arch || '未知';
+        const libc = env.libc || '未知';
+        const low = typeof env.tmp_avail_kb === 'number' && env.tmp_avail_kb < 1024;
+        if (low) lowTmp += 1;
+        if (libc === 'musl') muslCount += 1;
+        rows.push(`
+          <div style="display:flex;gap:8px;padding:4px 8px;border:1px solid rgba(40,61,90,.35);border-radius:6px;margin-bottom:4px">
+            <span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${who}</span>
+            <span title="架构">${esc(arch)}</span>
+            <span title="libc" style="color:${libc === 'musl' ? '#f5a623' : 'var(--tx2)'}">${esc(libc)}</span>
+            <span title="/tmp 可用空间" style="color:${low ? '#ff3b30' : 'var(--g)'}">/tmp ${esc(_formatTmpKb(env.tmp_avail_kb))}</span>
+          </div>`);
+      } catch (e) {
+        rows.push(`<div style="padding:4px 8px;color:#ff3b30">${who} · 探测失败：${esc(e.message)}</div>`);
+      }
+    }
+    if (btn) { btn.disabled = false; btn.textContent = '分发前环境预览'; }
+    const warnings = [];
+    if (lowTmp) warnings.push(`${lowTmp} 个 Pod /tmp 余量不足 1MB`);
+    if (muslCount) warnings.push(`${muslCount} 个 Pod 为 musl(Alpine)，请选择 musl 制品`);
+    container.innerHTML = `
+      <div style="font-weight:600;color:var(--tx);margin-bottom:6px">目标环境预览</div>
+      ${rows.join('')}
+      ${warnings.length ? `<div style="margin-top:6px;color:#f5a623">⚠ ${esc(warnings.join('；'))}</div>` : ''}
+    `;
+  };
+
   window.executeBatchDistribute = async function() {
     const toolIds = Array.from(
       document.querySelectorAll('#batchToolListBinary input:checked, #batchToolListScript input:checked')
@@ -2073,16 +2225,17 @@
     if (!modal) return;
     const body = modal.querySelector('.modal-body');
     if (!body) return;
-    const rows = results.map(r => {
-      const target = r.target || {};
-      const status = r.status || (r.error ? 'failed' : 'unknown');
-      const statusBadge = _distStatusBadge(status);
+    _batchRunState.results = (results || []).map(_normalizeDistResult);
+    const rows = _batchRunState.results.map(r => {
+      const statusBadge = _distStatusBadge(r.status);
       const detail = r.error
-        ? esc(r.error)
-        : `${esc(target.cluster_name || '')}/${esc(target.namespace || '')}/${esc(target.pod || '')} · ${statusBadge}` +
+        ? `${esc(r.cluster_name)}/${esc(r.namespace)}/${esc(r.pod)} · ${esc(r.error)}`
+        : `${esc(r.cluster_name)}/${esc(r.namespace)}/${esc(r.pod)} · ${statusBadge}` +
           (r.sha256_match === true ? ' · sha✓' : (r.sha256_match === false ? ' · sha✗' : ''));
       return `<div style="padding:6px 10px;background:rgba(0,0,0,.2);border:1px solid rgba(40,61,90,.4);border-radius:6px;font-size:12px;margin-bottom:4px">${detail}</div>`;
     }).join('');
+    const failedCount = _batchRunState.results.filter(r => r.status === 'failed').length;
+    const cleanupable = _batchRunState.results.filter(r => r.status === 'success' && r.install_path).length;
     body.innerHTML = `
       <div style="font-size:14px;font-weight:600;color:var(--tx);margin-bottom:12px">批量分发完成</div>
       <div style="display:flex;gap:16px;margin-bottom:14px">
@@ -2091,11 +2244,86 @@
         <span style="color:var(--a)">跳过 ${summary.skipped}</span>
       </div>
       <div style="max-height:50vh;overflow-y:auto">${rows || '<div style="color:var(--tx2);font-size:12px">无结果</div>'}</div>
-      <div style="margin-top:16px;text-align:right">
+      <div style="margin-top:16px;display:flex;gap:8px;justify-content:flex-end">
+        ${failedCount ? `<button class="btn btn-p btn-sm" onclick="batchRetryFailed(this)">重试失败目标 (${failedCount})</button>` : ''}
+        ${cleanupable ? `<button class="btn btn-g btn-sm" onclick="batchCleanupDistributed(this)">清理已分发文件 (${cleanupable})</button>` : ''}
         <button class="btn btn-g btn-sm" onclick="closeModal('batchDistModal')">关闭</button>
       </div>
     `;
   }
+
+  function _normalizeDistResult(r) {
+    const t = r.target || {};
+    return {
+      package_id: r.package_id,
+      cluster_name: r.cluster_name || t.cluster_name || '',
+      namespace: r.namespace || t.namespace || '',
+      pod: r.pod || r.pod_name || t.pod_name || '',
+      container_name: r.container_name || t.container_name || '',
+      install_path: r.install_path || '',
+      status: r.status || (r.error ? 'failed' : 'unknown'),
+      sha256_match: r.sha256_match,
+      error: r.error || r.error_message || '',
+      duration_ms: r.duration_ms,
+    };
+  }
+
+  window.batchRetryFailed = async function (btn) {
+    const failed = _batchRunState.results.filter(r => r.status === 'failed');
+    if (!failed.length) return;
+    const toolIds = Array.from(new Set(failed.map(r => r.package_id).filter(id => id !== null && id !== undefined)));
+    const targets = failed
+      .filter(r => r.cluster_name && r.pod)
+      .map(r => ({
+        cluster_name: r.cluster_name,
+        namespace: r.namespace || 'default',
+        pod_name: r.pod,
+        container_name: r.container_name || '',
+      }));
+    if (!toolIds.length || !targets.length) {
+      toast('无法重试：缺少工具或目标信息', 'warn');
+      return;
+    }
+    if (btn) { btn.disabled = true; btn.textContent = '重试中...'; }
+    let retried = [];
+    try {
+      const data = await safePost('/tasks/batch-distribute', { tool_ids: toolIds, targets });
+      retried = (data.results || []).map(_normalizeDistResult);
+    } catch (e) {
+      if (btn) { btn.disabled = false; btn.textContent = `重试失败目标 (${failed.length})`; }
+      toast(`重试失败：${e.message}`, 'err');
+      return;
+    }
+    const merged = _batchRunState.results.filter(r => r.status !== 'failed').concat(retried);
+    const summary = {
+      success: merged.filter(r => r.status === 'success').length,
+      failed: merged.filter(r => r.status === 'failed').length,
+      skipped: merged.filter(r => r.status === 'skipped').length,
+    };
+    toast(`重试完成：成功 ${summary.success}，失败 ${summary.failed}`, summary.failed ? 'warn' : 'ok');
+    _renderBatchResult(merged, summary);
+  };
+
+  window.batchCleanupDistributed = async function (btn) {
+    const items = _batchRunState.results.filter(r => r.status === 'success' && r.install_path);
+    if (!items.length) return;
+    if (!confirm(`确认清理 ${items.length} 个目标 Pod 内已分发的工具文件？该操作会删除 Pod 上的文件。`)) return;
+    if (btn) { btn.disabled = true; btn.textContent = '清理中...'; }
+    let ok = 0;
+    let failed = 0;
+    for (const item of items) {
+      try {
+        const res = await _cleanupPodPath(item, item.install_path);
+        if (res && res.ok === false) failed += 1; else ok += 1;
+      } catch (e) {
+        failed += 1;
+      }
+    }
+    if (btn) { btn.disabled = false; btn.textContent = `清理已分发文件 (${items.length})`; }
+    toast(`清理完成：成功 ${ok}，失败 ${failed}`, failed ? 'warn' : 'ok');
+  };
+
+  let _batchRunState = { results: [] };
 
   function _distStatusBadge(status) {
     const map = {
