@@ -189,10 +189,14 @@ class TestDiagnosisCenterIndexEmbedding:
         assert 'dc-panel-agent' in content
         assert 'agent-panel.js' not in content
 
-    def test_index_keeps_top_diagnosis_entry_available(self):
+    def test_index_keeps_global_diagnosis_entry_available(self):
         content = self._read_index()
-        assert 'diagnosis-agent-top-entry' in content
-        assert 'openIntelligentDiagnosis()' in content
+        page_shell = pathlib.Path(__file__).resolve().parents[1] / 'static' / 'js' / 'components' / 'page-shell.js'
+        shell_source = page_shell.read_text(encoding='utf-8')
+        assert 'js/components/page-shell.js' in content
+        assert 'diagnosis-agent-entry' in shell_source
+        assert 'diagnosis-agent-drawer' in shell_source
+        assert 'openDiagnosisDrawer' in shell_source
 
     def test_app_ui_opens_focused_connection_agent_tab(self):
         """有焦点连接时，智能诊断进入连接工作区的 Agent 标签"""

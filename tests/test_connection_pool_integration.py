@@ -131,6 +131,22 @@ def test_max_connections_backpressure():
     assert pool.stats()["total_connections"] == 3
 
 
+def test_remove_logs_disconnect_failure_and_still_evicts_connection(caplog):
+    pool = ConnectionPool()
+    conn = _dummy_conn()
+    conn.disconnect.side_effect = RuntimeError("socket closed")
+    assert pool.add("ns/pod", conn) is True
+
+    with caplog.at_level("WARNING", logger="backend.core.connection_pool"):
+        assert pool.remove("ns/pod") is True
+
+    assert pool.get("ns/pod") is None
+    assert pool.stats()["total_connections"] == 0
+    assert "ns/pod" in caplog.text
+    assert "socket closed" in caplog.text
+    assert caplog.records[-1].exc_info[0] is RuntimeError
+
+
 def test_upsert_replaces_existing_connection_and_preserves_focus():
     pool = ConnectionPool()
     pod_conn = _dummy_conn()

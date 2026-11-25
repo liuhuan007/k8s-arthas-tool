@@ -6,6 +6,7 @@ INDEX = (ROOT / 'static' / 'index.html').read_text(encoding='utf-8')
 DIAGNOSIS_CENTER = (ROOT / 'static' / 'diagnosis-center.html').read_text(encoding='utf-8')
 APP_UI = (ROOT / 'static' / 'js' / 'app-ui.js').read_text(encoding='utf-8')
 API_JS = (ROOT / 'static' / 'js' / 'core' / 'api.js').read_text(encoding='utf-8')
+PAGE_SHELL = (ROOT / 'static' / 'js' / 'components' / 'page-shell.js').read_text(encoding='utf-8')
 TASK_CENTER_V2 = (ROOT / 'static' / 'js' / 'components' / 'task-center.js').read_text(encoding='utf-8')
 SCHEDULER_WIZARD = (ROOT / 'static' / 'js' / 'components' / 'scheduler-wizard.js').read_text(encoding='utf-8')
 TOOLBOX = (ROOT / 'static' / 'js' / 'components' / 'toolbox.js').read_text(encoding='utf-8')
@@ -22,7 +23,9 @@ def test_task_center_create_button_uses_global_event_handler():
 def test_connection_workspace_agent_is_the_primary_workbench():
     assert '智能诊断工作台' in INDEX
     assert 'data-side-group="diagnosis"' not in INDEX
-    assert 'diagnosis-agent-top-entry' in INDEX
+    assert 'js/components/page-shell.js' in INDEX
+    assert 'diagnosis-agent-entry' in PAGE_SHELL
+    assert 'diagnosis-agent-drawer' in PAGE_SHELL
     assert "ConnectionWorkspace.switchTab('agent')" in APP_UI
     assert '<div class="dc-panel active" id="dc-panel-agent"' in INDEX
     assert '<div class="dc-panel active" id="dc-panel-agent"' in DIAGNOSIS_CENTER

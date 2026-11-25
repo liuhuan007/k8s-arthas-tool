@@ -148,8 +148,8 @@ def unregister_connection(conn_id: str, disconnect: bool = True):
     if disconnect and conn and not removed_from_pool:
         try:
             conn.disconnect()
-        except Exception:
-            pass
+        except Exception as error:
+            log.warning("断开连接 %s 时发生错误: %s", conn_id, error, exc_info=True)
     return conn
 
 

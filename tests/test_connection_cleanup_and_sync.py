@@ -11,6 +11,10 @@ P1b-3 连接清理和状态同步修复测试
 import unittest
 import re
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
+
+from backend import app_context
 
 
 class TestConnectionCleanupAndSync(unittest.TestCase):
@@ -18,29 +22,34 @@ class TestConnectionCleanupAndSync(unittest.TestCase):
 
     def setUp(self):
         self.root = Path(__file__).resolve().parents[1]
-        self.server_py = (self.root / 'server.py').read_text(encoding='utf-8')
         self.app_ui_js = (self.root / 'static' / 'js' / 'app-ui.js').read_text(encoding='utf-8')
         self.html = (self.root / 'static' / 'index.html').read_text(encoding='utf-8')
 
     # ── 后端清理安全性 ─────────────────────────────────────────────────
 
     def test_cleanup_handles_none_entry(self):
-        """测试清理 API 处理 None entry"""
-        # 应该有安全检查: if entry else None
-        self.assertIn("entry.get('conn') if entry else None", self.server_py,
-                     "❌ 应该安全处理 entry 为 None 的情况")
+        with patch.object(app_context, "connections", {}), patch.object(app_context, "connection_pool", None):
+            self.assertIsNone(app_context.unregister_connection("missing"))
 
     def test_cleanup_has_error_logging(self):
-        """测试清理 API 有错误日志"""
-        # 应该有 log.warning
-        self.assertIn('log.warning(f"断开连接', self.server_py,
-                     "❌ 应该有断开连接的错误日志")
+        conn = SimpleNamespace(disconnect=Mock(side_effect=RuntimeError("socket closed")))
+        with patch.object(app_context, "connections", {"conn-1": {"conn": conn}}), \
+                patch.object(app_context, "connection_pool", None), \
+                self.assertLogs("backend.app_context", level="WARNING") as logs:
+            self.assertIs(app_context.unregister_connection("conn-1"), conn)
+            self.assertNotIn("conn-1", app_context.connections)
+
+        self.assertIn("conn-1", logs.output[0])
+        self.assertIn("socket closed", logs.output[0])
+        self.assertIs(logs.records[0].exc_info[0], RuntimeError)
 
     def test_cleanup_uses_pop_safely(self):
-        """测试使用 pop 安全移除"""
-        # 应该使用 _connections.pop(conn_id, None)
-        self.assertIn("_connections.pop(conn_id, None)", self.server_py,
-                     "❌ 应该使用 pop 安全移除")
+        conn = SimpleNamespace()
+        with patch.object(app_context, "connections", {"conn-1": {"conn": conn}, "conn-2": {}}), \
+                patch.object(app_context, "connection_pool", None):
+            self.assertIs(app_context.unregister_connection("conn-1", disconnect=False), conn)
+            self.assertEqual(set(app_context.connections), {"conn-2"})
+            self.assertIsNone(app_context.unregister_connection("conn-1", disconnect=False))
 
     # ── 前端清理状态同步 ─────────────────────────────────────────────────
 
@@ -136,8 +145,9 @@ class TestConnectionCleanupAndSync(unittest.TestCase):
         issues = []
         
         # 1. 后端安全
-        if "entry.get('conn') if entry else None" not in self.server_py:
-            issues.append("❌ 后端未安全处理 entry")
+        with patch.object(app_context, "connections", {}), patch.object(app_context, "connection_pool", None):
+            if app_context.unregister_connection("missing") is not None:
+                issues.append("❌ 后端未安全处理缺失 entry")
         
         # 2. 前端保存
         cleanup_func = re.search(

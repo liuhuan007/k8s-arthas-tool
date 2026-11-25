@@ -107,7 +107,7 @@ class TestConnectionsFieldsCompleteness(unittest.TestCase):
         
         # 检查必需字段
         pod_required = ['cluster_name', 'namespace', 'pod_name', 'container_name', 
-                       'level', 'user_id', 'status', 'last_ping_at', 'updated_at']
+                       'level', 'owner_user_id', 'status', 'last_ping_at', 'updated_at']
         missing = []
         for field in pod_required:
             if f"'{field}'" not in data_body:

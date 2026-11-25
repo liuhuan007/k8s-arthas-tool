@@ -53,13 +53,14 @@ def _plan(session_id, plan_id="plan-1"):
 
 
 def _evidence(session_id, plan_id, evidence_id="ev-1", run_id="run-1"):
+    scope = _scope()
     return Evidence(
         evidence_id=evidence_id,
         evidence_type="metric_snapshot",
         source="kubelet",
         source_ref=f"metric:{evidence_id}",
         summary="authoritative CPU snapshot",
-        scope_snapshot=_scope().to_dict(),
+        scope_snapshot={**scope.to_dict(), "scope_key": scope.stable_key()},
         target_snapshot={"pod_name": "orders-1"},
         time_range={"start": "2026-07-19T02:00:00+00:00", "end": "2026-07-19T02:00:00+00:00"},
         collected_at="2026-07-19T02:00:00+00:00",

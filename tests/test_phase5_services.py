@@ -160,10 +160,12 @@ def test_db(temp_db_path):
 
         def execute(self, sql, params=()):
             conn = self._connect()
-            cursor = conn.execute(sql, params)
-            conn.commit()
-            conn.close()
-            return cursor
+            try:
+                cursor = conn.execute(sql, params)
+                conn.commit()
+                return cursor
+            finally:
+                conn.close()
 
         def insert(self, table, data):
             cols = ', '.join(data.keys())
@@ -1052,11 +1054,19 @@ class TestServerIntegration:
         assert "_conn_health" in content
         assert "_conn_health_lock" in content
 
-    def test_server_has_ttl_cleanup_thread(self):
-        """验证 server.py 启动了 TTL 清理后台线程"""
-        server_path = pathlib.Path(__file__).resolve().parents[1] / "server.py"
-        content = server_path.read_text(encoding="utf-8")
-        assert "ttl_cleanup" in content.lower()
+    def test_app_context_starts_ttl_cleanup_thread(self):
+        """验证应用上下文初始化状态管理器时启动 TTL 清理"""
+        from backend import app_context
+
+        manager = MagicMock()
+        with patch.object(app_context, "_state_manager", None), \
+                patch("models.db.db"), \
+                patch("backend.core.connection_state.ConnectionStateManager", return_value=manager) as manager_class:
+            assert app_context.get_state_manager() is manager
+            assert app_context.get_state_manager() is manager
+
+        manager_class.assert_called_once()
+        manager.schedule_ttl_cleanup.assert_called_once_with(interval_seconds=1800)
 
     def test_config_has_health_check_settings(self):
         """验证 config.py 包含健康检查配置"""
@@ -1276,9 +1286,10 @@ class TestArchitectureConsistency:
     def test_modified_files_contain_phase5(self, project_root):
         """验证修改的文件包含 Phase 5 相关内容"""
         checks = {
-            "server.py": ["health_check", "ttl_cleanup", "_conn_health"],
+            "server.py": ["health_check", "_conn_health"],
             "backend/config.py": ["HEALTH_CHECK_INTERVAL", "TTL_CLEANUP_INTERVAL"],
-            "models/db.py": ["health_check_logs", "ttl_hours", "health_status"],
+            "backend/app_context.py": ["ttl_cleanup"],
+            "models/schema.py": ["health_check_logs", "ttl_hours", "health_status"],
         }
         for filename, keywords in checks.items():
             content = (project_root / filename).read_text(encoding="utf-8")

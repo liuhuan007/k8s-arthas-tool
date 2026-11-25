@@ -285,7 +285,7 @@ class ConnectionPool:
             try:
                 pool_conn.conn.disconnect()
             except Exception as e:
-                log.debug("Disconnect error for %s: %s", conn_id, e)
+                log.warning("Disconnect error for %s: %s", conn_id, e, exc_info=True)
             
             # 如果是焦点连接，切换到下一个
             if self._focus_conn_id == conn_id:

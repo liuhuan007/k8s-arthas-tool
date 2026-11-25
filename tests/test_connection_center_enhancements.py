@@ -983,11 +983,9 @@ class TestFrontendFilesIntegrity:
         content = js_file.read_text(encoding='utf-8')
 
         assert 'BroadcastChannel' in content
-        assert 'arthas-connection-sync' in content
-        assert 'connection-switch' in content
-        assert 'connection-added' in content
-        assert 'connection-removed' in content
-        assert 'health-updated' in content
+        assert 'k8s-pool-sync' in content
+        assert 'state-changed' in content
+        assert '_broadcast(' in content
 
     def test_connection_store_has_broadcast_init(self):
         """测试 connection-store.js 包含 BroadcastChannel 初始化"""
@@ -995,9 +993,9 @@ class TestFrontendFilesIntegrity:
         js_file = static_dir / 'js' / 'core' / 'connection-store.js'
         content = js_file.read_text(encoding='utf-8')
 
-        assert '_initBroadcastChannel' in content
-        assert '_broadcastStateChanges' in content
-        assert '_handleBroadcastMessage' in content
+        assert '_initBroadcast' in content
+        assert '_broadcastChannel.onmessage' in content
+        assert 'ConnectionStore._initBroadcast()' in content
 
     def test_connections_js_has_confirm_modal(self):
         """测试 connections.js 包含 confirmModal"""

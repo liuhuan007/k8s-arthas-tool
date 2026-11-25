@@ -134,7 +134,7 @@ def test_send_message_non_stream_returns_fallback_json_without_ai_config(monkeyp
     assert response.status_code == 200
     assert data["success"] is True
     assert data["mode"] == "deterministic_fallback"
-    assert data["analysis"]["symptom"]["type"] == "slow_request"
+    assert data["analysis"]["symptom"]["type"] == "application_slow"
 
     session = api_store.list_sessions(7002)[0]
     events = api_store.list_events(session["id"], user_id=7002)

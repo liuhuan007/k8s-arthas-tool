@@ -36,11 +36,15 @@ class TestConnectionHistoryFix(unittest.TestCase):
         self.assertNotIn('ConnectionStore.init()', init_body,
                         "❌ ConnectionStore 初始化不应调用 init() 方法 (会加载空的 connections)")
         
-        # 应该保留其他状态但不加载 connections
-        self.assertIn('_state.currentConnId', init_body,
-                     "✅ 应该加载 currentConnId")
-        self.assertIn('_state.connState', init_body,
-                     "✅ 应该加载 connState")
+        # DOM-ready 只恢复本地状态并初始化跨标签页同步；连接列表随后由数据库 API 写入
+        self.assertIn('ConnectionStore.restore()', init_body,
+                     "✅ 应该恢复本地连接状态")
+        self.assertIn('ConnectionStore._initBroadcast()', init_body,
+                     "✅ 应该初始化跨标签页同步")
+        self.assertIn('currentConnId: this._state.focusId', self.conn_store_js,
+                     "✅ 兼容视图应该暴露焦点连接 ID")
+        self.assertIn("getConnectionState() { return this._state.connState", self.conn_store_js,
+                     "✅ 应该保留连接状态读取契约")
         
         print("✅ ConnectionStore 初始化正确: 不加载 connections,保留其他状态")
 
