@@ -70,6 +70,8 @@ python services/mcp_server.py     # 需先 pip install "mcp>=1.0,<2"（2.x 移�
 
 `[repo] api/mcp_standard.py`。**同时需要**登录会话**和**一个自有稳定作用域令牌（`token_id` 查询参数）；只返回该令牌 allowlist 内的工具。
 
+工具发现和 `diagnosis_*` 证据工具调用**不要求实时 Pod**，但仍校验令牌归属、启用/过期状态、allowlist 与稳定作用域；其他工具调用必须成功解析实时目标，无降级旁路。错误契约：无效稳定作用域为 HTTP 409 + `mcp_scope_invalid`，目标越权为 403 + `mcp_scope_forbidden`，目标缺失或解析失败为 409 + `mcp_scope_target_unavailable`。
+
 ```
 [HTTP] GET  /api/mcp/v1/tools?token_id=<id>              # 列出可用工具
 [HTTP] POST /api/mcp/v1/tools/<tool_name>/call           # 调用单个工具

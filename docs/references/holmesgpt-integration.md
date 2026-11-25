@@ -19,7 +19,7 @@ MCP Server（`services/mcp_server.py`，21 个工具，含 4 个为外部 Agent 
 | 表面 | 位置 | 内容 | 适用 |
 |---|---|---|---|
 | stdio MCP Server | `python services/mcp_server.py` | 21 个工具：采集类 17 个 + `diagnosis_list_sessions` / `diagnosis_get_evidence_bundle` / `diagnosis_get_scope_context` / `diagnosis_submit_analysis` | 同机/可信环境，或经 Supergateway 转 HTTP |
-| REST 形 shim | `/api/mcp/v1/tools`、`/call`、`/execute` | 会话 + token 鉴权，按 token allowlist 过滤工具 | **仅当存在存活目标 Pod 时可用**：列工具前会先解析 Pod（`resolve_mcp_token_connection`），无 Pod 返回 500。取证据包/回传结论不依赖 Pod，故首选 stdio |
+| REST 形 shim | `/api/mcp/v1/tools`、`/call` | 会话 + token 鉴权，按 token allowlist 过滤工具；`/execute` 已拒绝 | 工具发现与 `diagnosis_*` 证据工具不要求存活 Pod；采集类工具仍需实时目标，缺失时返回结构化 409 |
 | token 代理 | `/mcp/<token>`、`/mcp/<token>/sse`、`/message[s]` | **仅转发 Pod 内 Arthas MCP**，需先在 Web 端连上 Pod；不是平台工具面 | HolmesGPT 直连 Pod 内 Arthas 时用 |
 
 注意区分：`/mcp/<token>` 暴露的是 Pod 内 Arthas，不是 `diagnosis_*` 工具；
@@ -125,8 +125,9 @@ Windows 自定义 toolset 文件可用 `CUSTOM_TOOLSET_LOCATION` 指定，值必
    `external_mcp` 来源入库，不混入内置角色输出（P0-09 分层）。
 4. 集群/服务名含中文时平台侧 scope 匹配依赖 437dab6 的修复（UTF-8 字节比较），
    升级到该提交之后的版本再接入；计划阶段的 memory 目录段校验同样依赖 5504ae5。
-5. REST shim 无存活 Pod 时 `/api/mcp/v1/tools` 返回未处理 500（应为结构化 4xx/503）；
-   该路径在 mcp_proxy 活跃开发区，此处仅记录，不修。
+5. REST shim 已分离稳定作用域校验与实时目标解析：工具发现和 `diagnosis_*` 调用不依赖 Pod；
+   采集类工具在目标缺失/解析失败时返回 409 + `mcp_scope_target_unavailable`，越权为 403 +
+   `mcp_scope_forbidden`，无效稳定作用域为 409 + `mcp_scope_invalid`，不会降级或回传 500。
 
 ## 未就绪项
 

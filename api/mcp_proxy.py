@@ -1070,11 +1070,7 @@ def _default_connection_provider():
         return dict(connections)
 
 
-def resolve_mcp_token_connection(
-    token_entry,
-    runtime_scope_resolver=None,
-    connection_provider=None,
-):
+def resolve_mcp_token_scope(token_entry):
     if not token_entry or not token_entry.get('is_active'):
         return None, 'invalid or inactive MCP token'
     if _token_is_expired(token_entry):
@@ -1089,12 +1085,33 @@ def resolve_mcp_token_connection(
         return None, f'Invalid MCP stable scope: {exc}'
     if _scope_requires_container(stable_scope):
         return None, 'Invalid MCP stable scope: Pod-backed scope requires container_name'
+    return stable_scope, None
+
+
+def resolve_mcp_token_connection(
+    token_entry,
+    runtime_scope_resolver=None,
+    connection_provider=None,
+):
+    stable_scope, scope_error = resolve_mcp_token_scope(token_entry)
+    if scope_error:
+        return None, scope_error
 
     resolver = runtime_scope_resolver or resolve_runtime_scope_target
-    if hasattr(resolver, 'resolve'):
-        runtime_result = resolver.resolve(stable_scope, token_entry.get('user_id'))
-    else:
-        runtime_result = resolver(stable_scope, token_entry.get('user_id'))
+    try:
+        if hasattr(resolver, 'resolve'):
+            runtime_result = resolver.resolve(stable_scope, token_entry.get('user_id'))
+        else:
+            runtime_result = resolver(stable_scope, token_entry.get('user_id'))
+    except PermissionError as exc:
+        return None, f'forbidden: {exc}'
+    except Exception:
+        log.warning(
+            "MCP runtime scope resolution failed for token %s",
+            token_entry.get('id'),
+            exc_info=True,
+        )
+        return None, 'need_action: current scope target resolution failed'
     if isinstance(runtime_result, DiagnosisScope):
         runtime_target = dict(runtime_result.runtime_target)
     else:

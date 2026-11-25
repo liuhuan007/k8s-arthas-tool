@@ -442,8 +442,8 @@ def test_standard_mcp_list_and_call_use_same_token_scope_allowlist_policy(
 
     assert response.status_code == 200
     assert called["result"] == "ok"
-    assert executed == [("jvm_dashboard", {"connection_id": "conn-2"})]
-    assert resolutions == [(token_id, "conn-1"), (token_id, "conn-2")]
+    assert executed == [("jvm_dashboard", {"connection_id": "conn-1"})]
+    assert resolutions == [(token_id, "conn-1")]
 
     with app.test_request_context(
         "/api/mcp/v1/tools/thread_top/call",
@@ -454,6 +454,116 @@ def test_standard_mcp_list_and_call_use_same_token_scope_allowlist_policy(
     denied_response, denied_status = denied
     assert denied_status == 403
     assert "allowlist" in denied_response.get_json()["error"]
+
+
+def test_standard_mcp_discovery_does_not_require_a_live_pod(fresh_db, monkeypatch):
+    import api.mcp_proxy as mcp_proxy
+    import api.mcp_standard as mcp_standard
+
+    app = Flask(__name__)
+    user_id = fresh_db.fetch_one("SELECT id FROM users ORDER BY id LIMIT 1")["id"]
+    token_id = fresh_db.insert("mcp_tokens", _token_entry(user_id))
+    monkeypatch.setattr(mcp_proxy, "db", fresh_db)
+    monkeypatch.setattr(mcp_standard, "current_user", SimpleNamespace(id=user_id, is_admin=False))
+    monkeypatch.setattr(
+        mcp_proxy,
+        "resolve_mcp_token_connection",
+        lambda entry: pytest.fail("tool discovery must not resolve a runtime Pod"),
+    )
+
+    with app.test_request_context(f"/api/mcp/v1/tools?token_id={token_id}", method="GET"):
+        response = mcp_standard.list_tools.__wrapped__()
+
+    assert response.status_code == 200
+    payload = response.get_json()
+    assert [tool["name"] for tool in payload["tools"]] == ["jvm_dashboard"]
+    assert payload["scope_key"] == mcp_proxy.canonical_mcp_scope_binding(
+        mcp_proxy.DiagnosisScope.from_dict(_service_scope())
+    )
+
+
+def test_standard_mcp_hub_call_does_not_require_a_live_pod(fresh_db, monkeypatch):
+    import api.mcp_proxy as mcp_proxy
+    import api.mcp_standard as mcp_standard
+
+    app = Flask(__name__)
+    user_id = fresh_db.fetch_one("SELECT id FROM users ORDER BY id LIMIT 1")["id"]
+    token_id = fresh_db.insert(
+        "mcp_tokens",
+        _token_entry(user_id, allowed_tools_json='["diagnosis_list_sessions"]'),
+    )
+    monkeypatch.setattr(mcp_proxy, "db", fresh_db)
+    monkeypatch.setattr(mcp_standard, "current_user", SimpleNamespace(id=user_id, is_admin=False))
+    monkeypatch.setattr(
+        mcp_proxy,
+        "resolve_mcp_token_connection",
+        lambda entry: pytest.fail("evidence hub tools must not resolve a runtime Pod"),
+    )
+    executed = []
+
+    async def fake_execute(tool_name, arguments):
+        executed.append((tool_name, dict(arguments)))
+        return "ok"
+
+    monkeypatch.setattr(mcp_standard, "execute_tool", fake_execute)
+    with app.test_request_context(
+        "/api/mcp/v1/tools/diagnosis_list_sessions/call",
+        method="POST",
+        json={"token_id": token_id},
+    ):
+        response = mcp_standard.call_tool.__wrapped__("diagnosis_list_sessions")
+
+    assert response.status_code == 200
+    assert response.get_json()["result"] == "ok"
+    assert executed == [("diagnosis_list_sessions", {"user_id": user_id})]
+
+
+def test_standard_mcp_missing_pod_returns_structured_conflict(fresh_db, monkeypatch):
+    import api.mcp_proxy as mcp_proxy
+    import api.mcp_standard as mcp_standard
+
+    app = Flask(__name__)
+    user_id = fresh_db.fetch_one("SELECT id FROM users ORDER BY id LIMIT 1")["id"]
+    token_id = fresh_db.insert("mcp_tokens", _token_entry(user_id))
+    monkeypatch.setattr(mcp_proxy, "db", fresh_db)
+    monkeypatch.setattr(mcp_standard, "current_user", SimpleNamespace(id=user_id, is_admin=False))
+    monkeypatch.setattr(
+        mcp_proxy,
+        "resolve_mcp_token_connection",
+        lambda entry: (None, "need_action: service order-service has no runnable Pod"),
+    )
+
+    async def forbidden_execute(tool_name, arguments):
+        pytest.fail("runtime tools must not execute without a resolved Pod")
+
+    monkeypatch.setattr(mcp_standard, "execute_tool", forbidden_execute)
+    with app.test_request_context(
+        "/api/mcp/v1/tools/jvm_dashboard/call",
+        method="POST",
+        json={"token_id": token_id},
+    ):
+        response, status = mcp_standard.call_tool.__wrapped__("jvm_dashboard")
+
+    assert status == 409
+    assert response.get_json()["error"] == {
+        "code": "mcp_scope_target_unavailable",
+        "message": "need_action: service order-service has no runnable Pod",
+    }
+
+
+def test_mcp_scope_resolver_exception_returns_need_action():
+    import api.mcp_proxy as mcp_proxy
+
+    def broken_resolver(scope, user_id):
+        raise RuntimeError("cluster API unavailable")
+
+    resolution, error = mcp_proxy.resolve_mcp_token_connection(
+        _token_entry(7),
+        runtime_scope_resolver=broken_resolver,
+    )
+
+    assert resolution is None
+    assert error == "need_action: current scope target resolution failed"
 
 
 @pytest.mark.parametrize(

@@ -23,7 +23,13 @@ def _entry(allowed=("diagnosis_list_sessions",), **overrides):
         "user_id": TOKEN_USER,
         "name": "token",
         "scope_type": "pod",
-        "scope_json": "{}",
+        "scope_json": json.dumps({
+            "scope_type": "pod",
+            "cluster_name": "prod",
+            "namespace": "order",
+            "pod_name": "order-1",
+            "container_name": "app",
+        }),
         "allowed_tools_json": json.dumps(list(allowed)),
         "is_active": 1,
     }
@@ -91,7 +97,7 @@ def test_standard_list_tools_filters_allowlist_and_hides_connection_id(monkeypat
     entry = _entry()
     monkeypatch.setattr(
         standard, "_authorized_token",
-        lambda payload, tool_name="": (entry, {"connection_id": "conn-1"}, None),
+        lambda payload, tool_name="", resolve_target=True: (entry, {"connection_id": "conn-1"}, None),
     )
 
     with app.test_request_context("/api/mcp/v1/tools?token_id=1"):
@@ -117,7 +123,7 @@ def test_standard_call_tool_forces_current_user_id_for_hub_tool(monkeypatch):
     entry = _entry(allowed=("diagnosis_submit_analysis",))
     monkeypatch.setattr(
         standard, "_authorized_token",
-        lambda payload, tool_name="": (entry, {"connection_id": "conn-1"}, None),
+        lambda payload, tool_name="", resolve_target=True: (entry, {"connection_id": "conn-1"}, None),
     )
 
     with app.test_request_context(

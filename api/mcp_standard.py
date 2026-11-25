@@ -26,7 +26,8 @@ mcp_std_bp = Blueprint('mcp_standard', __name__)
 def list_tools():
     """List only tools allowed by an owned stable-scope MCP token."""
     entry, resolution, error_response = _authorized_token(
-        {'token_id': request.args.get('token_id')}
+        {'token_id': request.args.get('token_id')},
+        resolve_target=False,
     )
     if error_response:
         return error_response
@@ -88,7 +89,7 @@ def execute_batch():
     return jsonify({"error": "batch MCP execution is not supported"}), 400
 
 
-def _authorized_token(payload, tool_name=''):
+def _authorized_token(payload, tool_name='', resolve_target=True):
     token_id = payload.get('token_id') if isinstance(payload, dict) else None
     if token_id in (None, ''):
         return None, None, (jsonify({'error': 'token_id 必填'}), 400)
@@ -104,9 +105,31 @@ def _authorized_token(payload, tool_name=''):
         return None, None, (jsonify({'error': 'MCP token allowlist 无效'}), 403)
     if tool_name and tool_name not in allowed_tools:
         return None, None, (jsonify({'error': f'{tool_name} 不在 token allowlist'}), 403)
+
+    stable_scope, scope_error = mcp_policy.resolve_mcp_token_scope(entry)
+    if scope_error:
+        return None, None, (jsonify({
+            'error': {'code': 'mcp_scope_invalid', 'message': scope_error},
+        }), 409)
+
+    from services.mcp_server import _EVIDENCE_HUB_TOOLS
+    if not resolve_target or tool_name in _EVIDENCE_HUB_TOOLS:
+        binding = mcp_policy.canonical_mcp_scope_binding(stable_scope)
+        return entry, {
+            'connection_id': None,
+            'stable_scope_key': binding,
+            'stable_scope_binding': binding,
+        }, None
+
     resolution, resolution_error = mcp_policy.resolve_mcp_token_connection(entry)
     if not resolution:
-        return None, None, (jsonify({'error': resolution_error or 'MCP scope target unavailable'}), 409)
+        forbidden = str(resolution_error or '').startswith('forbidden:')
+        return None, None, (jsonify({
+            'error': {
+                'code': 'mcp_scope_forbidden' if forbidden else 'mcp_scope_target_unavailable',
+                'message': resolution_error or 'MCP scope target unavailable',
+            },
+        }), 403 if forbidden else 409)
     return entry, resolution, None
 
 
