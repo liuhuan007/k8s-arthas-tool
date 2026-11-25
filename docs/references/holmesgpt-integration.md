@@ -1,14 +1,18 @@
 # HolmesGPT 集成参考（外部 Agent 接入）
 
 对应任务书（`docs/plans/2026-11-22-proactive-diagnosis-architecture-and-tasks.md`）§2.2 的
-「外部 Agent 领单分析 → 统一 Feedback 契约回传」路径。本文所有平台侧事实均已在代码中核实
-（2026-11-24）；HolmesGPT 侧配置格式取自其官方文档 remote-mcp-servers。
+「外部 Agent 领单分析 → 统一 Feedback 契约回传」路径。平台侧事实已在代码中核实
+（2026-11-24）；2026-11-26 又用 HolmesGPT 0.47.0（MCP 1.30.0）自身加载器和
+`RemoteMCPTool._invoke_async` 完成原生工具调用闭环，未调用 LLM、未使用模型密钥。
 
 ## 结论
 
-可行，且**平台侧零新增代码**即可完成 PoC：HolmesGPT 支持把任意 MCP Server 作为 toolset，
-本平台的 `arthas-diagnosis` MCP Server（`services/mcp_server.py`，21 个工具，含 4 个为外部
-Agent 设计的 `diagnosis_*` 工具）可直接被其消费。
+可行。HolmesGPT 支持把任意 MCP Server 作为 toolset，本平台的 `arthas-diagnosis`
+MCP Server（`services/mcp_server.py`，21 个工具，含 4 个为外部 Agent 设计的
+`diagnosis_*` 工具）可直接被其消费。平台侧无需为 HolmesGPT 新增适配代码。
+
+已验证的是工具发现、参数传递、stdio 通信、证据拉取、结论回传和持久化治理；
+**尚未证明** HolmesGPT + 真实模型的自主根因分析质量，也不等于 C3 的真实集群报告验收。
 
 ## 平台侧现状（已核实）
 
@@ -37,16 +41,16 @@ mcp_servers:
       # 会在启动即崩（AttributeError: ... no attribute 'list_tools'，本机实测）。
       # 例：专用 venv（python -m venv --system-site-packages 后 pip install "mcp>=1.0,<2"）。
       command: "/path/to/mcp1x-venv/bin/python"
-      args: ["services/mcp_server.py"]
+      # Windows 建议填写 services/mcp_server.py 的绝对路径，避免 Holmes 工作目录差异。
+      args: ["/absolute/path/to/services/mcp_server.py"]
       env:
-        DB_FILE: "/path/to/arthas.db"        # 与平台同一库（只读用途即可）
+        DB_FILE: "/path/to/arthas.db"        # 平台会读证据并写回传事件，不是只读用途
         SECRET_KEY: "{{ 与平台一致 }}"        # 模型凭据解密需要；不提供则跳过
+        PYTHONUTF8: "1"                     # Windows 下避免中文 scope/JSON 编码异常
+        PYTHONIOENCODING: "utf-8"
+      health_check_tool: diagnosis_list_sessions  # config 内；以空参数调用，验证连接可用
     allowed_tools:                            # 客户端侧再收窄一次（fnmatch）
       - diagnosis_*
-      - jvm_*
-      - thread_*
-      - profiler_cpu
-    health_check_tool: diagnosis_list_sessions  # 只读、无必填参数，启动即验活
     llm_instructions: >
       用 diagnosis_list_sessions 发现待分析会话；用 diagnosis_get_evidence_bundle
       拉取脱敏证据包（*_facts）做根因分析；结论必须经 diagnosis_submit_analysis
@@ -57,8 +61,32 @@ mcp_servers:
 运行前提：该环境装的是 **`mcp>=1.0,<2`**（`requirements.txt` 已钉住——`create_mcp_server`
 用的是 1.x 的 `Server` 装饰器 API，2.x 移除了该 API，启动即崩；移植 2.x 属框架大版本决策），
 且 `DB_FILE` 指向合规数据库（平台对漂移库 fail-closed，见 P0-02）。stdio 面已在本机用
-MCP 官方客户端完成端到端握手验证（2026-11-24）：`initialize` → `tools/list`（21 工具）→
+MCP 官方客户端完成端到端握手验证（2026-11-24）：`initialize` → `tools/list`（21 工具） →
 实调 `diagnosis_list_sessions` 返回合法 JSON。
+
+#### HolmesGPT 0.47 原生调用实测（2026-11-26）
+
+测试使用独立的 `holmes-047.db`，通过 HolmesGPT 自己的
+`load_toolsets_from_file()` 和 `RemoteMCPTool._invoke_async()` 调用平台，而不是另写 MCP 客户端：
+
+| 验证项 | 结果 |
+|---|---|
+| toolset 状态 | `ENABLED` |
+| 平台列出 / Holmes 保留 | 21 / 4；日志为 `allowed_tools kept 4 of 21 tools` |
+| `diagnosis_list_sessions` | `SUCCESS`，发现 fixture 会话 |
+| `diagnosis_get_evidence_bundle` | `SUCCESS`，`evidence_ids=["ev-real-1"]` |
+| `diagnosis_get_scope_context` | `SUCCESS`，返回 fixture scope 对应的 scope key |
+| `diagnosis_submit_analysis` | `SUCCESS`，真实证据进 verified，伪造证据进 unverified |
+| 落库复核 | `agent_source=external_mcp`；`requires_human_decision=true`；建议动作 `requires_human_confirmation=true` |
+
+Windows 自定义 toolset 文件可用 `CUSTOM_TOOLSET_LOCATION` 指定，值必须是**单个 YAML 文件路径**，
+不是目录；子进程环境同时设置 `PYTHONUTF8=1`、`PYTHONIOENCODING=utf-8`。
+
+排错要点：HolmesGPT 0.47 的 `toolsets_status.json` 只序列化
+`name/status/enabled/type/path/error`，**不包含 tools 或工具数量**。缺失 `tools` 字段不能解读为
+“发现 0 个工具”；应查 MCP 加载日志中的 `kept N of M tools` 或直接检查加载后的
+`toolset.tools`。`health_check_tool` 位于 stdio 的 `config` 内，不是 toolset 顶层字段；它会以空参数
+调用指定工具，因此必须选择无必填参数且无副作用的工具。
 
 ### B. K8s/服务端：Supergateway 包装 或 平台原生 HTTP 端点
 
@@ -80,11 +108,12 @@ MCP 官方客户端完成端到端握手验证（2026-11-24）：`initialize` �
 
 等价 REST：`POST /api/agent/sessions/<session_id>/feedback`（`api/agent.py`，登录态）。
 
-**闭环已实测（2026-11-24，stdio + fixture 会话）**：`diagnosis_get_evidence_bundle`
-拉回含 `ev-real-1` 的证据包；随后以 `["ev-real-1","ev-fabricated-2"]` 回传 →
-`verified=["ev-real-1"]`、`unverified=["ev-fabricated-2"]`、合法 suggested_action
-保留 1 条；未知会话则返回结构化 `{"ok": false, "error": "session not found..."}`，
-不崩溃。即「外部 Agent 无法把伪造证据洗入已验证集」这条治理属性经真实调用成立。
+**闭环已实测（2026-11-24 官方 MCP 客户端；2026-11-26 HolmesGPT 0.47 原生工具路径）**：
+`diagnosis_get_evidence_bundle` 拉回含 `ev-real-1` 的证据包；随后以
+`["ev-real-1","ev-fabricated-2"]` 回传 → `verified=["ev-real-1"]`、
+`unverified=["ev-fabricated-2"]`、合法 suggested_action 保留 1 条；未知会话则返回结构化
+`{"ok": false, "error": "session not found..."}`，不崩溃。即「外部 Agent 无法把伪造证据洗入
+已验证集」这条治理属性经真实调用成立。
 
 ## 治理边界（接入前必读）
 
@@ -103,4 +132,10 @@ MCP 官方客户端完成端到端握手验证（2026-11-24）：`initialize` �
 
 - 触发方向（平台 → HolmesGPT 自动领单）：任务书 T2.6 的 webhook / SSE 尚未实现，
   目前只能 `holmes ask` 手动触发，或由外部告警源（AlertManager 等）触发。
-- HolmesGPT 侧版本需支持 `mcp_servers` 新格式（url 在 config 段内）与 `allowed_tools`。
+- HolmesGPT 侧版本需支持 `mcp_servers` 新格式（url/config 分节）、stdio `config` 与 `allowed_tools`；
+  本次实测版本为 0.47.0。
+- 尚需用 HolmesGPT 配置的真实模型执行一次 `holmes ask`，验证模型会选择工具、正确引用证据并生成
+  可用分析；本次无 LLM 调用，不能替代 C3 的诊断质量验收。
+- Windows 上曾观察到 LiteLLM 拉取远端价格表及无关内置 toolset 报代理 URL
+  `Invalid port: ':1]'`。Arthas MCP toolset 的四个调用不受影响；该问题属现有代理/uv 环境，
+  不在本集成修复范围内。
