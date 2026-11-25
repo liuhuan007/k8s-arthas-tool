@@ -23,17 +23,23 @@
 
 ---
 
-## Agent 访问方式（三条路径，按推荐度排序）
+## Agent 访问方式（四条路径，按推荐度排序）
 
 ### 1. MCP over stdio —— 本地 Agent 客户端首选
 
-`[repo] services/mcp_server.py`，MCP Server 名为 `arthas-diagnosis`。
+`[repo] services/mcp_server.py`，MCP Server 名为 `arthas-diagnosis`。该 stdio 面暴露全部 21 个工具，**仅适用于可信同机或内网客户端**；下文 HolmesGPT 的四工具白名单属于客户端过滤，不是服务端权限边界。
 
 ```bash
 python services/mcp_server.py     # 需先 pip install "mcp>=1.0,<2"（2.x 移除了本服务用的 1.x Server API）
 ```
 
 供 Claude Desktop / Cursor / Codex 等本地客户端以 stdio 方式接入。
+
+**HolmesGPT 0.47 已验证接入**：使用同一 stdio server，在 HolmesGPT 自定义 toolset 中仅保留
+`diagnosis_list_sessions`、`diagnosis_get_evidence_bundle`、`diagnosis_get_scope_context`、`diagnosis_submit_analysis`。
+已验证工具加载、健康检查与四个工具的原生调用；证据 ID 校验、`external_mcp` 来源和人工确认标记均保留。
+完整配置与 Windows 注意事项见 `[repo] docs/references/holmesgpt-integration.md`。
+这证明传输与治理闭环可用，**不等于真实 LLM 诊断质量已验收**；平台主动向 HolmesGPT 推送任务的 webhook / SSE 尚未实现。
 
 ### 2. MCP over HTTP —— 远端 Agent 首选
 
@@ -176,7 +182,7 @@ jvm_dashboard → thread_top → thread_stack → jvm_info → profiler_cpu
 
 `[repo] data/config/agents/diagnosis/roles/`：diagnosis-orchestrator、cpu-performance、memory-oom、gc、thread-concurrency、jvm-diagnosis、k8s-workload、log-analysis、system-resource、inspection、report-correlation、knowledge-memory、application-performance。
 
-**注意**：角色声明的能力引用与能力网关的 source 命名空间尚未完全对齐，因此除 `cpu_high` 的确定性路径外，通用角色路径的能力绑定不完整。把角色数量当作可用诊断域数量会高估系统能力。症状分类由 `[repo] data/config/agents/diagnosis/ontology.json` 驱动（19 实体类型 / 13 关系类型 / 5 意图 / 9 症状）。
+**能力绑定**：角色侧 `skill` / `mcp_tool` / `tool` 已映射到能力网关的 `diagnosis_capability` / `mcp_tool` / `platform_tool`（含 `tool_package`、`script_template`）命名空间。无法绑定的请求会进入 `unbound_capability_requests` 并暴露原因，不会静默生成空计划。症状分类由 `[repo] data/config/agents/diagnosis/ontology.json` 驱动（19 实体类型 / 13 关系类型 / 5 意图 / 9 症状）。
 
 **发布状态评估（2026-11-22）**：13 个角色均保持 `published`——`REQUIRED_PRODUCTION_ROLE_KEYS` 与症状路由按这一集合约定，降级会直接改变生产路由契约。其中 cpu-performance / application-performance / gc / thread-concurrency / memory-oom 有 `services/evidence_parsers/` 结构化事实支撑；log-analysis / k8s-workload 依赖 `container_log` / `kubernetes_event` 轻量适配；system-resource / inspection 的 `tool_refs` 尚无注册实现来源，计划中会以 `unbound_capability_requests` 显式暴露，不会静默执行。`published` 只表示可被症状路由命中，不表示对应诊断域已端到端可用。
 
@@ -210,7 +216,7 @@ jvm_dashboard → thread_top → thread_stack → jvm_info → profiler_cpu
 
 专项权威：`06-data-model`（数据模型与迁移原则）、`07-api-design`（REST 契约与错误码）、`08-frontend-design`（前端交互原则）、`09-security-audit`（权限、安全、审计、密钥分级与轮换）、`13-maintainability-design`、`14-performance-design`、`portforward-vs-tunnel-decision`。
 
-参考：`docs/references/arthas-commands.md`、`database-schema.md`、`database-migration-guide.md`、`deployment-guide.md`、`external-mcp-integration.md`、`agentscope-2.0.4.post1-runtime-contract.md`。
+参考：`docs/references/arthas-commands.md`、`database-schema.md`、`database-migration-guide.md`、`deployment-guide.md`、`external-mcp-integration.md`、`holmesgpt-integration.md`、`agentscope-2.0.4.post1-runtime-contract.md`。
 
 发布与验收：`docs/release/phase65-release-runbook.md`、`phase65-cpu-e2e-runbook.md`、`phase65-evidence-bundle-schema.md`（证据包 schema 标识固定为 `phase65-evidence-v1`，权威实现 `tools/collect_release_evidence.py`）。
 
