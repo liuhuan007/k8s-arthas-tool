@@ -20,7 +20,7 @@
 | T2.2 事实—推理强引用 | **大部分** | `contracts.py:1790 supporting_evidence_ids`；Hub 回写校验引用的 evidence_id，并拒绝 command/shell/script/sql 字段 | `requires_human_decision` 未单独核实 |
 | T2.3 前端主动式工作台 | **进行中（未提交）** | `agent-chat.js:104-107` 的 `proactiveBriefs` / `handleProactiveBrief`；`toolbox.js`、`websocket-client.js`、`index.html` 已改；`tests/test_frontend_proactive_bridge.py` 未跟踪 | 事实 ↔ 推理双向高亮、确认卡信息完整度未核实 |
 | T2.4 MCP 开放证据包 | **大部分** | `mcp_server.py:249`、`:260` 定义 `diagnosis_list_sessions`、`diagnosis_get_evidence_bundle` | `diagnosis_get_scope_context` 与 `resources/list/read` 未逐项核实 |
-| T2.5 统一分析回传 | **已落地** | `api/agent.py:1528 POST /api/agent/sessions/<id>/feedback`；`mcp_server.py:284 diagnosis_submit_analysis` | — |
+| T2.5 统一分析回传 | **已落地** | `api/agent.py:1530 POST /api/agent/sessions/<id>/feedback`；`services/mcp_server.py:429 diagnosis_submit_analysis`；`evidence_hub.py:270 _refresh_report` 触发 `ReportWriter.regenerate`，REST/MCP 返回 `report_status` / `report_id` / `report_version` | 外部结论仅以带来源和当前计划证据引用的 `inference` 投影，不改 `facts` 或确定性 `correlation_inferences`；无有效引用进 `unresolved_items`。真实 HolmesGPT + 模型诊断质量与 C3 仍未验收 |
 | T2.6 主动事件通知 | **部分** | `evidence_hub.py:278 notify_external_webhooks`、`:372` 推送 `evidence_bundle_ready` | SSE 未核实 |
 | T3.1 记忆候选晋升 | **后端已落地** | `api/knowledge.py:327 POST /memory-candidates/<id>/promote` | 前端一键审核卡未核实；`memory_candidate_extractor.py` 有未提交修改 |
 | T3.2 Playbook / 案例主动匹配 | **部分** | `diagnosis_planner.py:212-213` 已读取 `playbooks` 与 `episodic_cases` | “命中历史同类故障模式”标注与优先推荐未核实 |

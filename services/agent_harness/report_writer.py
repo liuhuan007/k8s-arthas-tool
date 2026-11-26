@@ -576,6 +576,88 @@ def _cpu_missing_evidence(context: ReportContext) -> list[dict[str, str]]:
     ]
 
 
+def _external_source_label(analysis: dict[str, Any]) -> str:
+    source = str(analysis.get("agent_source") or "external_mcp")
+    name = str(analysis.get("agent_name") or source)
+    return source if name == source else f"{source}:{name}"
+
+
+def _external_report_sections(
+    context: ReportContext,
+    evidence_ids: set[str],
+) -> tuple[list[str], list[dict[str, Any]]]:
+    inferences: list[str] = []
+    unresolved: list[dict[str, Any]] = []
+    for analysis_index, analysis in enumerate(context.external_analyses):
+        source = _validate_narrative_text(_external_source_label(analysis), 120)
+        supporting_ids = list(analysis.get("supporting_evidence_ids") or [])
+        if not supporting_ids or not set(supporting_ids).issubset(evidence_ids):
+            unresolved.append({
+                "code": "external_analysis_unverified",
+                "hypothesis_id": source,
+                "evidence_ids": [],
+            })
+            continue
+        support_text = ", ".join(supporting_ids)
+        if len(support_text) > 240:
+            displayed_ids = []
+            for index, evidence_id in enumerate(supporting_ids):
+                remaining = len(supporting_ids) - index
+                suffix = f"+{remaining} more"
+                candidate = ", ".join(displayed_ids + [evidence_id])
+                separator = ", " if displayed_ids else ""
+                if len(candidate + separator + suffix) > 240:
+                    break
+                displayed_ids.append(evidence_id)
+            omitted = len(supporting_ids) - len(displayed_ids)
+            support_text = ", ".join(displayed_ids)
+            if omitted:
+                support_text += (", " if support_text else "") + f"+{omitted} more"
+        prefix = f"{source} (support: {support_text}): "
+        texts = []
+        for field in ("root_cause", "summary"):
+            value = analysis.get(field)
+            if isinstance(value, str) and value.strip():
+                texts.append(value.strip())
+        for collection in ("inferences", "hypotheses"):
+            values = analysis.get(collection)
+            if not isinstance(values, list):
+                continue
+            for value in values:
+                if isinstance(value, str):
+                    text = value
+                elif isinstance(value, dict):
+                    text = value.get("text") or value.get("title") or value.get("statement")
+                else:
+                    continue
+                if isinstance(text, str) and text.strip():
+                    texts.append(text.strip())
+        projected = 0
+        for text in dict.fromkeys(texts):
+            if len(inferences) >= 20:
+                unresolved.append({
+                    "code": "external_analysis_projection_limit",
+                    "hypothesis_id": source,
+                    "field": f"count={len(context.external_analyses) - analysis_index}",
+                })
+                return inferences, unresolved
+            bounded = _validate_narrative_text(text[:1000], 1000)
+            available = 600 - len(prefix)
+            if len(bounded) > available:
+                bounded = bounded[:available - 3].rstrip() + "..."
+            rendered = _validate_narrative_text(prefix + bounded, 600)
+            if rendered not in inferences:
+                inferences.append(rendered)
+                projected += 1
+        if not projected:
+            unresolved.append({
+                "code": "external_analysis_not_projected",
+                "hypothesis_id": source,
+                "evidence_ids": supporting_ids,
+            })
+    return inferences, unresolved
+
+
 def _evidence_authority_sections(
     inferences: list[dict[str, Any]],
     status_by_id: dict[str, str],
@@ -861,6 +943,11 @@ class ReportWriter:
         if not _statements_use_only_success_evidence(facts, status_by_id):
             raise ReportGenerationError("report generation failed")
         unresolved = _safe_unresolved(correlation_payload.get("unresolved_items", []), set(evidence_ids))
+        try:
+            external_inferences, external_unresolved = _external_report_sections(context, set(evidence_ids))
+        except ReportDataCorruptError as exc:
+            raise ReportGenerationError("report generation failed") from exc
+        unresolved.extend(external_unresolved)
         missing_evidence = _cpu_missing_evidence(context)
         for item in missing_evidence:
             if not any(
@@ -890,6 +977,13 @@ class ReportWriter:
         if any(item["evidence_type"] == "cpu_profile" for item in missing_evidence):
             confidence = min(confidence, 70)
         root_causes, exclusions = _evidence_authority_sections(correlation_inferences, status_by_id)
+        report_inferences = external_inferences + sections["inferences"]
+        if len(report_inferences) > 20:
+            unresolved.append({
+                "code": "report_inference_projection_limit",
+                "hypothesis_id": generation_mode,
+                "field": f"count={len(report_inferences) - 20}",
+            })
         scope = stable_scope_snapshot(context.session.get("scope") or {})
         report = {
             "report_id": allocation["report_id"],
@@ -908,7 +1002,7 @@ class ReportWriter:
             "plan_id": context.plan.plan_id,
             "participating_roles": self._participating_roles(context),
             "facts": facts,
-            "inferences": sections["inferences"],
+            "inferences": report_inferences[:20],
             "correlation_inferences": correlation_inferences,
             "unresolved_items": unresolved,
             "missing_evidence": missing_evidence,

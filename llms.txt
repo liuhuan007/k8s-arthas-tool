@@ -143,7 +143,7 @@ CapabilityRegistry → SafetyGate → ActionExecutor → Task Center → task_lo
 
 **GC 事实落库**：`/api/gc/analyze` 在请求体带 `session_id` 时，会把解析出的 `gc_log_facts` 写入该会话 Evidence 并返回 `evidence_id`；它仍不产生 Task Center `run_id`——这是对日志文本的分析，不是受治理的命令执行（与 `/api/gc/download` 同口径审计）。`/api/gc/*` 路由定义在 `server.py` 而非独立蓝图，早期文档与索引曾因此漏记。
 
-**主动发现与自动预检**：`[repo] services/anomaly_detector.py` 的阈值检测命中 warning 及以上异常、且不在 15 分钟冷却窗口时，委托 `[repo] services/agent_harness/evidence_hub.py` 幂等创建诊断会话并推进低风险预检；结果经 WebSocket 事件 `proactive_diagnosis_brief` 与可选 Webhook（`AGENT_WEBHOOK_URLS`）推送。外部 Agent 可从 `diagnosis_list_sessions` / `diagnosis_get_evidence_bundle` / REST `bundle` 拉取脱敏证据，再经 `diagnosis_submit_analysis` / REST `feedback` 回传；回传的 `supporting_evidence_ids` 必须真实存在于当前会话，`suggested_actions` 只接受能力 ID + 参数形式。
+**主动发现与自动预检**：`[repo] services/anomaly_detector.py` 的阈值检测命中 warning 及以上异常、且不在 15 分钟冷却窗口时，委托 `[repo] services/agent_harness/evidence_hub.py` 幂等创建诊断会话并推进低风险预检；结果经 WebSocket 事件 `proactive_diagnosis_brief` 与可选 Webhook（`AGENT_WEBHOOK_URLS`）推送。外部 Agent 可从 `diagnosis_list_sessions` / `diagnosis_get_evidence_bundle` / REST `bundle` 拉取脱敏证据，再经 `diagnosis_submit_analysis` / REST `feedback` 回传；回传的 `supporting_evidence_ids` 必须真实存在于当前会话，`suggested_actions` 只接受能力 ID + 参数形式。已有报告时，回传会生成新版本；外部结论只作为带来源和当前计划证据引用的 `inference`，无有效引用则进入 `unresolved_items`，不改写 `facts` 或确定性关联结论；响应返回 `report_status` / `report_id` / `report_version`。
 
 因此 Agent 可以自主完成：低风险快照采集与编排、collapsed 热点归因、线程状态与死锁/锁竞争分析、GC 暂停与吞吐分析（在有日志文本时）、heap dump 的按类浅层排名与 retained top-N、阈值型异常检测、跨 Pod 横向对比、证据归集与报告骨架生成。
 Agent **不应**声称能自主完成：JFR 分析、泄漏的**业务归因**（retained 排名只是线索，"这个 HashMap 为什么涨"需要业务语义）、锁竞争的**业务因果**判断。给出这类结论时必须注明证据缺口。

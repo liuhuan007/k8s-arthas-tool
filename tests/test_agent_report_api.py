@@ -137,3 +137,32 @@ def test_old_performance_report_route_only_forwards_session_id(monkeypatch):
     ):
         response = performance_module.generate_diagnose_report.__wrapped__()
     assert _status(response) == 400
+
+
+def test_analysis_feedback_route_propagates_report_refresh_status(monkeypatch):
+    class _Hub:
+        def ingest_analysis_feedback(self, session_id, user_id, payload, *, agent_source):
+            return {
+                "ok": True,
+                "report_id": "report-2",
+                "report_version": 2,
+                "report_status": "generated",
+            }
+
+    monkeypatch.setattr("services.agent_harness.evidence_hub.get_evidence_hub", lambda **kwargs: _Hub())
+    monkeypatch.setattr(agent_module, "current_user", SimpleNamespace(id=1001))
+    app = Flask(__name__)
+
+    with app.test_request_context(
+        "/api/agent/sessions/session-1/feedback",
+        method="POST",
+        json={"summary": "External analysis", "agent_source": "external_mcp"},
+    ):
+        response = agent_module.submit_session_analysis_feedback.__wrapped__("session-1")
+
+    assert _status(response) == 200
+    body = _response(response).get_json()
+    assert body["success"] is True
+    assert body["report_id"] == "report-2"
+    assert body["report_version"] == 2
+    assert body["report_status"] == "generated"

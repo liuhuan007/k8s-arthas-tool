@@ -140,6 +140,38 @@ def test_standard_call_tool_forces_current_user_id_for_hub_tool(monkeypatch):
     assert "token_id" not in captured["args"]
 
 
+def test_standard_analysis_tool_propagates_report_refresh_status(monkeypatch):
+    class _Hub:
+        def ingest_analysis_feedback(self, session_id, user_id, payload, *, agent_source):
+            return {
+                "ok": True,
+                "report_id": "report-2",
+                "report_version": 2,
+                "report_status": "generated",
+            }
+
+    monkeypatch.setattr("services.agent_harness.evidence_hub.get_evidence_hub", lambda: _Hub())
+    monkeypatch.setattr(standard, "current_user", SimpleNamespace(id=TOKEN_USER))
+    entry = _entry(allowed=("diagnosis_submit_analysis",))
+    monkeypatch.setattr(
+        standard, "_authorized_token",
+        lambda payload, tool_name="", resolve_target=True: (entry, {"connection_id": "conn-1"}, None),
+    )
+
+    with app.test_request_context(
+        "/api/mcp/v1/tools/diagnosis_submit_analysis/call",
+        method="POST",
+        json={"token_id": 1, "session_id": "s1", "summary": "External analysis"},
+    ):
+        response = standard.call_tool.__wrapped__("diagnosis_submit_analysis")
+
+    assert response.status_code == 200
+    result = json.loads(response.get_json()["result"])
+    assert result["report_id"] == "report-2"
+    assert result["report_version"] == 2
+    assert result["report_status"] == "generated"
+
+
 def test_standard_call_tool_failure_does_not_expose_internal_details(monkeypatch):
     sensitive_error = "provider rejected key sk-live-secret at 10.20.30.40"
 

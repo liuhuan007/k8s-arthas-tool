@@ -43,6 +43,20 @@ _CORRELATION_KEYS = {
     "status",
 }
 _UNRESOLVED_KEYS = {"code", "hypothesis_id", "required_evidence", "evidence_ids", "field"}
+_EXTERNAL_ANALYSIS_KEYS = {
+    "agent_source",
+    "agent_name",
+    "summary",
+    "root_cause",
+    "hypotheses",
+    "inferences",
+    "recommendations",
+    "supporting_evidence_ids",
+    "unverified_evidence_ids",
+    "requires_human_decision",
+    "suggested_actions",
+    "received_at",
+}
 _REPORTABLE_EVIDENCE_EVENT_TYPES = {"evidence", "failed", "error"}
 _SUCCESS_EVENT_STATUSES = {"success", "completed"}
 _FAILED_EVENT_STATUSES = {"failed", "error"}
@@ -90,6 +104,7 @@ class ReportContext:
     hypotheses: tuple[dict[str, Any], ...]
     evidence: tuple[Evidence, ...]
     role_results: tuple[dict[str, Any], ...]
+    external_analyses: tuple[dict[str, Any], ...]
     correlation: CorrelationResult
 
 
@@ -409,6 +424,68 @@ def load_role_results(events: list[dict[str, Any]], plan_event: Mapping[str, Any
     return results
 
 
+def _external_analysis_ids(value: Any) -> list[str]:
+    if not isinstance(value, list) or len(value) > 200:
+        raise ReportContextError("corrupt_external_analysis")
+    result = []
+    for item in value:
+        if not isinstance(item, str) or not item.strip() or len(item) > 500 or item in result:
+            raise ReportContextError("corrupt_external_analysis")
+        result.append(item.strip())
+    return result
+
+
+def load_external_analyses(
+    events: list[dict[str, Any]],
+    plan_event: Mapping[str, Any],
+    evidence: list[Evidence],
+) -> list[dict[str, Any]]:
+    plan_sequence = int(plan_event.get("sequence_no") or 0)
+    evidence_ids = {item.evidence_id for item in evidence}
+    analyses = []
+    for event in events:
+        if int(event.get("sequence_no") or 0) <= plan_sequence or event.get("type") != "external_analysis":
+            continue
+        if event.get("status") != "completed":
+            raise ReportContextError("corrupt_external_analysis")
+        payload = _payload(event, "corrupt_external_analysis")
+        if set(payload) != _EXTERNAL_ANALYSIS_KEYS:
+            raise ReportContextError("corrupt_external_analysis")
+        source = payload.get("agent_source")
+        if source not in {"builtin", "external_mcp", "frontend_llm"}:
+            raise ReportContextError("corrupt_external_analysis")
+        agent_name = _safe_correlation_text(payload.get("agent_name"), 120)
+        summary = payload.get("summary")
+        root_cause = payload.get("root_cause")
+        if summary:
+            summary = _safe_correlation_text(summary, 2000)
+        if root_cause:
+            root_cause = _safe_correlation_text(root_cause, 1000)
+        cited_ids = _external_analysis_ids(payload.get("supporting_evidence_ids"))
+        unverified_ids = _external_analysis_ids(payload.get("unverified_evidence_ids"))
+        verified_ids = [item for item in cited_ids if item in evidence_ids]
+        unverified_ids.extend(item for item in cited_ids if item not in evidence_ids and item not in unverified_ids)
+        received_at = payload.get("received_at")
+        if not isinstance(received_at, str) or len(received_at) > 100:
+            raise ReportContextError("corrupt_external_analysis")
+        if type(payload.get("requires_human_decision")) is not bool:
+            raise ReportContextError("corrupt_external_analysis")
+        analyses.append({
+            "event_id": str(event.get("id") or "")[:200],
+            "agent_source": source,
+            "agent_name": agent_name,
+            "summary": summary or "",
+            "root_cause": root_cause or "",
+            "hypotheses": payload.get("hypotheses") if isinstance(payload.get("hypotheses"), list) else [],
+            "inferences": payload.get("inferences") if isinstance(payload.get("inferences"), list) else [],
+            "supporting_evidence_ids": verified_ids,
+            "unverified_evidence_ids": unverified_ids,
+            "requires_human_decision": payload["requires_human_decision"],
+            "received_at": received_at,
+        })
+    return analyses
+
+
 def _statement(value: Any, expected_kind: str, evidence_ids: set[str]) -> CorrelationStatement:
     if not isinstance(value, dict) or set(value) != _CORRELATION_STATEMENT_KEYS:
         raise ReportContextError("corrupt_correlation_payload")
@@ -538,6 +615,7 @@ class ReportContextLoader:
         evidence = load_evidence(events, plan_event, plan, session_id)
         history_events = _events_before_plan(self.session_store, session_id, user_id, int(plan_event.get("sequence_no") or 0))
         role_results = load_role_results(history_events + [plan_event], plan_event)
+        external_analyses = load_external_analyses(events, plan_event, evidence)
         correlation = _persisted_correlation(events, plan_event, plan, evidence, hypotheses)
         if correlation is None:
             correlation = self.correlation_analyzer.analyze(
@@ -563,6 +641,7 @@ class ReportContextLoader:
             hypotheses=tuple(hypotheses),
             evidence=tuple(evidence),
             role_results=tuple(role_results),
+            external_analyses=tuple(external_analyses),
             correlation=correlation,
         )
 

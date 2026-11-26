@@ -458,6 +458,7 @@ def _report_context(include_profiler):
         evidence=evidence,
         correlation=correlation,
         role_results=(),
+        external_analyses=(),
     )
 
 

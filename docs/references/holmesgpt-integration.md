@@ -9,7 +9,8 @@
 
 可行。HolmesGPT 支持把任意 MCP Server 作为 toolset，本平台的 `arthas-diagnosis`
 MCP Server（`services/mcp_server.py`，21 个工具，含 4 个为外部 Agent 设计的
-`diagnosis_*` 工具）可直接被其消费。平台侧无需为 HolmesGPT 新增适配代码。
+`diagnosis_*` 工具）可直接被其消费。工具发现与参数传递无需为 HolmesGPT 新增适配代码；
+分析回传已补齐到平台版本化报告的桥接。
 
 已验证的是工具发现、参数传递、stdio 通信、证据拉取、结论回传和持久化治理；
 **尚未证明** HolmesGPT + 真实模型的自主根因分析质量，也不等于 C3 的真实集群报告验收。
@@ -108,7 +109,13 @@ Windows 自定义 toolset 文件可用 `CUSTOM_TOOLSET_LOCATION` 指定，值必
 
 等价 REST：`POST /api/agent/sessions/<session_id>/feedback`（`api/agent.py`，登录态）。
 
-**闭环已实测（2026-11-24 官方 MCP 客户端；2026-11-26 HolmesGPT 0.47 原生工具路径）**：
+回传事件持久化后，若会话已有报告，`EvidenceHub` 会调用 `ReportWriter.regenerate()` 生成新版本；
+尚无报告时返回 `report_status=not_generated`，不会创建残缺报告。外部文本只投影到 `inferences`，
+保留 `external_mcp:<agent_name>` 来源与当前计划内的证据引用，不改写 `facts` 或确定性
+`correlation_inferences`；无有效引用的结论进入 `unresolved_items`。REST 与 MCP 响应均返回
+`report_status`、`report_id`、`report_version`。报告刷新失败时事件仍保留，响应不暴露 provider 错误详情。
+
+**工具调用闭环已实测（2026-11-24 官方 MCP 客户端；2026-11-26 HolmesGPT 0.47 原生工具路径）**：
 `diagnosis_get_evidence_bundle` 拉回含 `ev-real-1` 的证据包；随后以
 `["ev-real-1","ev-fabricated-2"]` 回传 → `verified=["ev-real-1"]`、
 `unverified=["ev-fabricated-2"]`、合法 suggested_action 保留 1 条；未知会话则返回结构化

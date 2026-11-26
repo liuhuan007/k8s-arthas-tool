@@ -220,12 +220,18 @@ class EvidenceHub:
         raw_cited = payload.get("supporting_evidence_ids") or []
         if not isinstance(raw_cited, list):
             raw_cited = []
-        verified_ids = [str(eid) for eid in raw_cited if str(eid) in valid_evidence_ids]
-        unverified_ids = [str(eid) for eid in raw_cited if str(eid) not in valid_evidence_ids]
+        cited_ids = []
+        for value in raw_cited:
+            evidence_id = str(value).strip()
+            if evidence_id and evidence_id not in cited_ids:
+                cited_ids.append(evidence_id)
+        verified_ids = [evidence_id for evidence_id in cited_ids if evidence_id in valid_evidence_ids]
+        unverified_ids = [evidence_id for evidence_id in cited_ids if evidence_id not in valid_evidence_ids]
+        agent_name = str(payload.get("agent_name") or "").strip()[:120] or source_name
 
         sanitized = sanitize_model_analysis({
             "agent_source": source_name,
-            "agent_name": str(payload.get("agent_name") or source_name)[:120],
+            "agent_name": agent_name,
             "summary": str(payload.get("summary") or "")[:2000],
             "root_cause": str(payload.get("root_cause") or "")[:1000],
             "hypotheses": payload.get("hypotheses") if isinstance(payload.get("hypotheses"), list) else [],
@@ -249,6 +255,7 @@ class EvidenceHub:
         )
 
         self._broadcast_ws_update(str(session_id), "external_analysis", sanitized)
+        report_status = self._refresh_report(str(session_id), int(user_id))
         return {
             "ok": True,
             "session_id": str(session_id),
@@ -257,6 +264,37 @@ class EvidenceHub:
             "verified_evidence_ids": verified_ids,
             "unverified_evidence_ids": unverified_ids,
             "suggested_actions_count": len(sanitized.get("suggested_actions", [])) if isinstance(sanitized, dict) else 0,
+            **report_status,
+        }
+
+    def _refresh_report(self, session_id: str, user_id: int) -> dict[str, Any]:
+        from .report_writer import ReportConflictError, ReportGenerationError, ReportWriter
+
+        writer = ReportWriter(database=self._database, session_store=self._session_store)
+        status = writer.get_status(session_id, user_id)
+        status_name = str(status.get("status") or "not_generated")
+        if status_name == "not_generated":
+            return {
+                "report_id": status.get("report_id"),
+                "report_version": int(status.get("version") or 0),
+                "report_status": status_name,
+            }
+        try:
+            report = writer.regenerate(session_id, user_id)
+            return {
+                "report_id": report["report_id"],
+                "report_version": int(report["version"]),
+                "report_status": report["status"],
+            }
+        except ReportConflictError:
+            status = writer.get_status(session_id, user_id)
+        except ReportGenerationError:
+            status = writer.get_status(session_id, user_id)
+            log.warning("External analysis was stored but report regeneration failed")
+        return {
+            "report_id": status.get("report_id"),
+            "report_version": int(status.get("version") or 0),
+            "report_status": str(status.get("status") or "failed"),
         }
 
     @staticmethod
