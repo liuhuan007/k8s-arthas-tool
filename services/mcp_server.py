@@ -692,7 +692,13 @@ def create_mcp_server():
     @server.call_tool()
     async def call_tool(name: str, arguments: dict):
         result = await execute_tool(name, arguments)
-        return [TextContent(type="text", text=result)]
+        try:
+            structured = json.loads(result)
+        except (TypeError, json.JSONDecodeError):
+            structured = None
+        if not isinstance(structured, dict):
+            structured = {"format": "text", "result": result}
+        return [TextContent(type="text", text=result)], structured
 
     return server
 

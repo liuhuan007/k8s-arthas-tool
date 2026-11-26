@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+import sys
+import types
 
 import pytest
 
@@ -329,3 +331,103 @@ def test_profiler_parse_failure_does_not_expose_parser_details(stub_env, monkeyp
     assert sensitive_message not in response_text
     assert "sk-live-secret" not in response_text
     assert "/private/profile" not in response_text
+
+
+def _registered_call_tool(monkeypatch):
+    class _Server:
+        def __init__(self, name):
+            self.handlers = {}
+
+        def list_tools(self):
+            def register(handler):
+                self.handlers["list_tools"] = handler
+                return handler
+            return register
+
+        def call_tool(self):
+            def register(handler):
+                self.handlers["call_tool"] = handler
+                return handler
+            return register
+
+    class _Value:
+        def __init__(self, **values):
+            self.__dict__.update(values)
+
+    server_module = types.ModuleType("mcp.server")
+    server_module.Server = _Server
+    types_module = types.ModuleType("mcp.types")
+    types_module.Tool = _Value
+    types_module.TextContent = _Value
+    monkeypatch.setitem(sys.modules, "mcp.server", server_module)
+    monkeypatch.setitem(sys.modules, "mcp.types", types_module)
+    return mcp_server.create_mcp_server().handlers["call_tool"]
+
+
+def test_stdio_mcp_returns_facts_as_structured_content(monkeypatch):
+    facts = {"total_samples": 800, "top_self_methods": [{"method": "OrderService.calc", "percent": 77.5}]}
+    payload = {"status": "completed", "facts_status": "success", "facts": facts}
+    serialized = json.dumps(payload)
+
+    async def execute(name, arguments):
+        return serialized
+
+    monkeypatch.setattr(mcp_server, "execute_tool", execute)
+    call_tool = _registered_call_tool(monkeypatch)
+
+    content, structured = asyncio.run(call_tool("profiler_cpu", {}))
+
+    assert json.loads(content[0].text) == payload
+    assert content[0].text == serialized
+    assert structured == payload
+    assert structured["facts"] == facts
+
+
+@pytest.mark.parametrize("diagnostic_output", ["42", "[1,2]", '"diagnostic"', "null"])
+def test_stdio_mcp_wraps_non_object_json_without_rewriting_text(monkeypatch, diagnostic_output):
+    async def execute(name, arguments):
+        return diagnostic_output
+
+    monkeypatch.setattr(mcp_server, "execute_tool", execute)
+    call_tool = _registered_call_tool(monkeypatch)
+
+    content, structured = asyncio.run(call_tool("jvm_dashboard", {}))
+
+    assert content[0].text == diagnostic_output
+    assert structured == {"format": "text", "result": diagnostic_output}
+
+
+def test_stdio_mcp_wraps_unstructured_diagnostic_output_without_rewriting_text(monkeypatch):
+    diagnostic_output = "Thread cpu=42% stack=com.example.OrderService.calc"
+
+    async def execute(name, arguments):
+        return diagnostic_output
+
+    monkeypatch.setattr(mcp_server, "execute_tool", execute)
+    call_tool = _registered_call_tool(monkeypatch)
+
+    content, structured = asyncio.run(call_tool("jvm_dashboard", {}))
+
+    assert content[0].text == diagnostic_output
+    assert structured == {"format": "text", "result": diagnostic_output}
+
+
+def test_stdio_mcp_returns_safe_failures_as_structured_content(monkeypatch):
+    payload = {
+        "status": "failed",
+        "reason_code": "tool_execution_failed",
+        "message": "工具执行失败，请查看服务端日志。",
+    }
+    serialized = json.dumps(payload)
+
+    async def execute(name, arguments):
+        return serialized
+
+    monkeypatch.setattr(mcp_server, "execute_tool", execute)
+    call_tool = _registered_call_tool(monkeypatch)
+
+    content, structured = asyncio.run(call_tool("pod_status", {}))
+
+    assert json.loads(content[0].text) == payload
+    assert content[0].text == serialized
+    assert structured == payload
