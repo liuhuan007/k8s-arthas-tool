@@ -861,7 +861,7 @@ def test_registry_returns_deterministic_order_and_defensive_copies():
     assert options[-1].parameters_schema["properties"]["count"]["type"] == "integer"
 
 
-def test_registry_requires_source_qualified_immutable_ids_and_template_authority():
+def test_registry_binds_bare_tool_names_and_preserves_qualified_template_authority():
     rows = [
         {
             "source": "diagnosis_capability",
@@ -915,11 +915,26 @@ def test_registry_requires_source_qualified_immutable_ids_and_template_authority
     )
 
     assert [(option.source, option.source_id) for option in diagnosis_only] == [
-        ("diagnosis_capability", "7")
+        ("diagnosis_capability", "7"),
+        ("tool_package", "8"),
     ]
     assert [(option.source, option.source_id, option.risk_level) for option in template_only] == [
         ("script_template", "7", "medium")
     ]
+    assert [
+        (option.source, option.source_id)
+        for option in registry.list_available(
+            _service_scope(),
+            _role(tool_refs=("7",)),
+            user_id=7,
+        )
+    ] == [("diagnosis_capability", "7")]
+    tool_registry = _registry(task_center_provider=lambda user_id: rows[1:])
+    assert tool_registry.list_available(
+        _service_scope(),
+        _role(tool_refs=("7",)),
+        user_id=7,
+    ) == []
 
     foreign_registry = _registry(
         task_center_provider=lambda user_id: [

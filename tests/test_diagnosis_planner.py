@@ -127,6 +127,18 @@ def test_plan_uses_authoritative_option_and_exposes_no_executable_fields():
     assert "spoofed" not in serialized
 
 
+def test_plan_binds_role_namespace_qualified_reference_to_authoritative_source():
+    option = _option("12", name="jvm.gc_snapshot")
+    request = {"source": "tool", "source_id": "tool_package:12", "params": {"top_n": 1}}
+
+    plan = DiagnosisPlanner().build_plan(_context(), [_result([request])], [option])
+
+    assert "unbound_capability_requests" not in plan.metadata
+    assert len(plan.steps) == 1
+    assert plan.steps[0].execution_source == "tool_package"
+    assert plan.steps[0].source_id == "12"
+
+
 def test_plan_ignores_unknown_cross_source_unavailable_and_duplicate_requests():
     requests = [
         {"source": "tool_package", "source_id": "12", "params": {"top_n": 10}, "evidence_expectation": "snapshot"},

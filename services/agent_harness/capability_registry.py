@@ -606,7 +606,13 @@ class CapabilityRegistry:
             source_id = self._source_id(row)
             if not source_id:
                 continue
-            reference_id = _safe_text(row.get("reference_id"), source_id)
+            reference_id = _safe_text(row.get("reference_id")).strip()
+            if not reference_id:
+                reference_id = (
+                    _safe_text(row.get("name")).strip() or source_id
+                    if source in {"tool_package", "script_template"}
+                    else source_id
+                )
             status = _safe_text(row.get("status"), "active").strip().lower()
             reason_code = ""
             reason_message = ""
@@ -1219,10 +1225,17 @@ class CapabilityRegistry:
                 _safe_text(item) for item in declared if _safe_text(item)
             }
         declared = tuple(getattr(role, "tool_refs", ()) or ())
-        immutable_reference = f"{source}:{source_id}"
-        return immutable_reference in {
+        declared_references = {
             _safe_text(item) for item in declared if _safe_text(item)
         }
+        return any(
+            reference in declared_references
+            for reference in (
+                f"{source}:{source_id}",
+                _safe_text(reference_id),
+            )
+            if reference
+        )
 
     def _scope_from_registration(self, registration: Mapping[str, Any]) -> Optional[DiagnosisScope]:
         scope_data = _json_object(registration.get("scope_json"))

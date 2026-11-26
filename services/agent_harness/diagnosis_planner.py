@@ -239,7 +239,10 @@ class DiagnosisPlanner:
                 if (
                     candidate.source == registry_source
                     and candidate.role_key == role_key
-                    and candidate.reference_id == source_id
+                    and source_id in {
+                        candidate.reference_id,
+                        f"{candidate.source}:{candidate.source_id}",
+                    }
                 ):
                     return candidate
         return None
