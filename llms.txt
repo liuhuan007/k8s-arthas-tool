@@ -118,6 +118,8 @@ Agent 会话与诊断推进：
 CapabilityRegistry → SafetyGate → ActionExecutor → Task Center → task_logs.id（对外 run_id）→ Evidence
 ```
 
+**当前实现缺口（Agent 必读）**：上述是治理契约，但当前 MCP 采集工具仍直接调用 Arthas/`ProfilerWorkflow`，尚未普遍接收持久化 `session_id` / `action_id`，也不产生 Task Center `run_id`；其中 `profiler_cpu` 与 `thread_dump` 还直接实例化 `ProfilerWorkflow`。外部 Agent 当前应只通过 `diagnosis_*` 读取证据、回传分析，不得把 MCP 采集分支当作受治理入口；`confirmed=true` 不等于通过 SafetyGate。统一适配仍需受信用户/注册身份、动作与工具匹配校验，以及 `thread_dump` 的 Task Center 执行适配。
+
 含义与后果：
 
 - **每个真实动作都有唯一 `run_id`**，且满足 `task_logs.id == API 对外 run_id == Evidence 的 source run ref`。无法给出 `run_id` 的"执行结果"不是真实执行。
@@ -180,7 +182,7 @@ Agent **不应**声称能自主完成：JFR 分析、泄漏的**业务归因**�
 jvm_dashboard → thread_top → thread_stack → jvm_info → profiler_cpu
 ```
 
-前四步低风险自动执行，`profiler_cpu` 中风险需确认。受治理链的采样产物为 **collapsed**（解析为结构化事实后进入 Evidence 与报告）；需要可视化火焰图时经 MCP `profiler_cpu` 以 `output_format=html` 显式请求。若 Profiler 被拒绝或不可用，仍会产出**降级报告**，但必须标记 `cpu_profile` 缺失、降低置信度并列出下一步。
+前四步低风险自动执行，`profiler_cpu` 中风险需确认。受治理链的采样产物为 **collapsed**（解析为结构化事实后进入 Evidence 与报告）；需要可视化火焰图时，当前只能使用既有诊断/任务中心路径。MCP 旧 `profiler_cpu` 直连分支仍支持 `output_format=html`，但它不属于上述受治理链（见「当前实现缺口」），不能作为 Agent 自主采样入口。若 Profiler 被拒绝或不可用，仍会产出**降级报告**，但必须标记 `cpu_profile` 缺失、降低置信度并列出下一步。
 
 ### 诊断角色（13 个，`published`）
 

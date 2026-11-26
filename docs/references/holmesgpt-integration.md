@@ -135,6 +135,11 @@ Windows 自定义 toolset 文件可用 `CUSTOM_TOOLSET_LOCATION` 指定，值必
 5. REST shim 已分离稳定作用域校验与实时目标解析：工具发现和 `diagnosis_*` 调用不依赖 Pod；
    采集类工具在目标缺失/解析失败时返回 409 + `mcp_scope_target_unavailable`，越权为 403 +
    `mcp_scope_forbidden`，无效稳定作用域为 409 + `mcp_scope_invalid`，不会降级或回传 500。
+6. **采样治理缺口尚未收口**：当前 MCP `profiler_cpu` / `thread_dump` 旧分支直接调用
+   `ProfilerWorkflow`，没有持久化诊断动作与 Task Center `run_id`；`confirmed=true` 只表示客户端
+   确认，不等于经过 SafetyGate。HolmesGPT 当前应仅使用四个 `diagnosis_*` 工具取证和回传，不应使用
+   这两个旧分支采样。统一接入需传受信身份、持久化 `session_id` / `action_id`、校验动作与工具匹配，
+   并为 `thread_dump` 补齐 Task Center 适配。
 
 ## 未就绪项
 
