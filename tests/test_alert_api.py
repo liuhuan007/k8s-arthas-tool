@@ -55,7 +55,6 @@ class _TestDB:
         sql = f"INSERT INTO {table} ({cols}) VALUES ({placeholders})"
         with self._conn as c:
             cursor = c.execute(sql, tuple(data.values()))
-            self._conn.commit()
             return cursor.lastrowid
 
     def update(self, table, data, where, where_params):
@@ -63,14 +62,12 @@ class _TestDB:
         sql = f"UPDATE {table} SET {set_clause} WHERE {where}"
         with self._conn as c:
             rc = c.execute(sql, tuple(data.values()) + where_params).rowcount
-            self._conn.commit()
             return rc
 
     def delete(self, table, where, where_params):
         sql = f"DELETE FROM {table} WHERE {where}"
         with self._conn as c:
             rc = c.execute(sql, where_params).rowcount
-            self._conn.commit()
             return rc
 
     def count(self, table, where="1=1", params=()):

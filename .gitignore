@@ -77,3 +77,4 @@ _docs_archive_backup_*.tar.gz
 # 本地运行时工作库与产物目录
 data/db/*.work
 output/
+.pytest-phase65-targeted/
