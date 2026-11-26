@@ -157,6 +157,10 @@ class AlertAPITestBase(unittest.TestCase):
         # 重置 anomaly detector 单例
         import services.anomaly_detector as ad_mod
         ad_mod._detector_instance = None
+        # 异步预检会共享本测试的 SQLite 连接，告警 API 测试需隔离该边界。
+        triage_patcher = patch.object(ad_mod.AnomalyDetector, '_schedule_proactive_triage')
+        triage_patcher.start()
+        self.addCleanup(triage_patcher.stop)
         # 登录获取 session
         resp = self.client.post('/api/auth/login', json={
             'username': 'testuser',
