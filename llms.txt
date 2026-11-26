@@ -72,6 +72,8 @@ python services/mcp_server.py     # 需先 pip install "mcp>=1.0,<2"（2.x 移�
 
 工具发现和 `diagnosis_*` 证据工具调用**不要求实时 Pod**，但仍校验令牌归属、启用/过期状态、allowlist 与稳定作用域；其他工具调用必须成功解析实时目标，无降级旁路。错误契约：无效稳定作用域为 HTTP 409 + `mcp_scope_invalid`，目标越权为 403 + `mcp_scope_forbidden`，目标缺失或解析失败为 409 + `mcp_scope_target_unavailable`。
 
+平台 MCP 工具自身返回结构化错误：连接不可用为 `status=need_action` + `connection_unavailable`，工具执行异常为 `status=failed` + `tool_execution_failed`，证据服务异常为 `status=failed` + `evidence_hub_failed`，Arthas 返回失败为 `status=failed` + `arthas_command_failed`，Arthas 要求确认为 `status=needs_confirmation` + `arthas_confirmation_required`，采样或线程 dump 采集失败为 `status=failed` + `artifact_collection_failed`。这些结果不回显内部 `connection_id`、原始命令、密钥、地址、底层 message 或原始异常/解析详情；详细原因只保留在服务端日志，成功诊断输出与结构化 facts 不受影响。
+
 ```
 [HTTP] GET  /api/mcp/v1/tools?token_id=<id>              # 列出可用工具
 [HTTP] POST /api/mcp/v1/tools/<tool_name>/call           # 调用单个工具

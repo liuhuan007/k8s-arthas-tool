@@ -126,3 +126,206 @@ def test_thread_dump_returns_structured_facts(stub_env, monkeypatch):
     assert response["facts"]["deadlock_count"] == 1
     assert set(response["facts"]["deadlock_cycles"][0]["thread_names"]) == {"worker-A", "worker-B"}
     assert response["threads_json"] == "/tmp/x.json"
+
+
+def test_unavailable_connection_does_not_expose_internal_identifier(monkeypatch):
+    connection_id = "internal-connection-secret"
+    monkeypatch.setattr(mcp_server, "_get_connection", lambda conn_id: None)
+
+    response_text = _call("pod_status", {"connection_id": connection_id})
+    response = json.loads(response_text)
+
+    assert response["status"] == "need_action"
+    assert response["reason_code"] == "connection_unavailable"
+    assert connection_id not in response_text
+    assert "connection_id" not in response
+
+
+def test_pod_status_does_not_expose_internal_connection_identifier(monkeypatch):
+    connection_id = "internal-connection-secret"
+
+    class _Target:
+        cluster_name = "prod"
+        namespace = "order"
+        pod_name = "order-1"
+        container = "app"
+
+    class _Connection:
+        target = _Target()
+
+        def is_alive(self):
+            return True
+
+        java_pid = "42"
+        arthas_version = "3.7.4"
+
+    monkeypatch.setattr(mcp_server, "_get_connection", lambda conn_id: _Connection())
+
+    response_text = _call("pod_status", {"connection_id": connection_id})
+    response = json.loads(response_text)
+
+    assert response["alive"] is True
+    assert response["java_pid"] == "42"
+    assert "connection_id" not in response
+    assert connection_id not in response_text
+
+
+def test_tool_failure_does_not_expose_raw_exception_details(monkeypatch):
+    sensitive_error = "provider rejected key sk-live-secret at 10.20.30.40"
+
+    def fail_connection(conn_id):
+        raise RuntimeError(sensitive_error)
+
+    monkeypatch.setattr(mcp_server, "_get_connection", fail_connection)
+
+    response_text = _call("pod_status", {"connection_id": "c/n/p"})
+    response = json.loads(response_text)
+
+    assert response["status"] == "failed"
+    assert response["reason_code"] == "tool_execution_failed"
+    assert sensitive_error not in response_text
+    assert "sk-live-secret" not in response_text
+    assert "10.20.30.40" not in response_text
+
+
+def test_evidence_hub_failure_does_not_expose_raw_exception_details(monkeypatch):
+    sensitive_error = "database failed at private-host with credential secret"
+
+    def fail_query(tool_name, arguments):
+        raise RuntimeError(sensitive_error)
+
+    monkeypatch.setattr(mcp_server, "_execute_evidence_hub_tool", fail_query)
+
+    response_text = _call("diagnosis_list_sessions", {})
+    response = json.loads(response_text)
+
+    assert response["status"] == "failed"
+    assert response["reason_code"] == "evidence_hub_failed"
+    assert sensitive_error not in response_text
+    assert "private-host" not in response_text
+    assert "credential" not in response_text
+
+
+def test_returned_arthas_failure_does_not_expose_raw_details(monkeypatch):
+    from backend.core.arthas_executor import ArthasCommandExecutor
+
+    sensitive_error = "provider rejected key sk-live-secret at 10.20.30.40"
+    monkeypatch.setattr(mcp_server, "_get_connection", lambda conn_id: object())
+    monkeypatch.setattr(ArthasCommandExecutor, "execute", lambda conn, command: {
+        "state": "FAILED",
+        "message": sensitive_error,
+        "body": sensitive_error,
+    })
+
+    response_text = _call("jvm_dashboard", {"connection_id": "c/n/p"})
+    response = json.loads(response_text)
+
+    assert response["status"] == "failed"
+    assert response["reason_code"] == "arthas_command_failed"
+    assert sensitive_error not in response_text
+    assert "sk-live-secret" not in response_text
+    assert "10.20.30.40" not in response_text
+
+
+def test_successful_arthas_result_preserves_diagnostic_output(monkeypatch):
+    from backend.core.arthas_executor import ArthasCommandExecutor
+
+    diagnostic_output = "Thread cpu=42% stack=com.example.OrderService.calc"
+    monkeypatch.setattr(mcp_server, "_get_connection", lambda conn_id: object())
+    monkeypatch.setattr(ArthasCommandExecutor, "execute", lambda conn, command: {
+        "state": "SUCCEEDED",
+        "body": diagnostic_output,
+    })
+
+    response_text = _call("jvm_dashboard", {"connection_id": "c/n/p"})
+
+    assert response_text == diagnostic_output
+
+
+def test_arthas_confirmation_result_does_not_expose_raw_command(monkeypatch):
+    from backend.core.arthas_executor import ArthasCommandExecutor
+
+    sensitive_command = "profiler start --output=/private/shared-token"
+    monkeypatch.setattr(mcp_server, "_get_connection", lambda conn_id: object())
+    monkeypatch.setattr(ArthasCommandExecutor, "execute", lambda conn, command: {
+        "state": "REQUIRE_CONFIRM",
+        "message": "confirmation required",
+        "command": sensitive_command,
+        "risk_level": "high",
+    })
+
+    response_text = _call("execute_arthas", {
+        "connection_id": "c/n/p", "command": sensitive_command,
+    })
+    response = json.loads(response_text)
+
+    assert response["status"] == "needs_confirmation"
+    assert response["reason_code"] == "arthas_confirmation_required"
+    assert response["risk_level"] == "high"
+    assert sensitive_command not in response_text
+    assert "shared-token" not in response_text
+
+
+@pytest.mark.parametrize(("tool_name", "arguments"), [
+    ("profiler_cpu", {"connection_id": "c/n/p", "confirmed": True}),
+    ("thread_dump", {"connection_id": "c/n/p"}),
+])
+def test_artifact_failure_does_not_expose_workflow_details(
+    monkeypatch, tool_name, arguments,
+):
+    sensitive_error = "collection failed at private-host with credential secret"
+
+    class _FailedWorkflow:
+        def __init__(self, conn):
+            pass
+
+        def run(self, **kwargs):
+            return {
+                "status": "failed",
+                "local_file": "/private/partial-artifact",
+                "message": sensitive_error,
+                "thread_facts": None,
+            }
+
+    monkeypatch.setattr(mcp_server, "_get_connection", lambda conn_id: object())
+    monkeypatch.setattr(profiler_module, "ProfilerWorkflow", _FailedWorkflow)
+
+    response_text = _call(tool_name, arguments)
+    response = json.loads(response_text)
+
+    assert response["status"] == "failed"
+    assert response["reason_code"] == "artifact_collection_failed"
+    assert sensitive_error not in response_text
+    assert "private-host" not in response_text
+    assert "partial-artifact" not in response_text
+
+
+def test_profiler_parse_failure_does_not_expose_parser_details(stub_env, monkeypatch):
+    from services.evidence_parsers import CpuProfileParseError
+
+    sensitive_error = "invalid profile line sk-live-secret from /private/profile"
+    sensitive_message = "workflow detail credential secret"
+    original_run = _StubWorkflow.run
+
+    def run_with_sensitive_message(self, **kwargs):
+        result = original_run(self, **kwargs)
+        result["message"] = sensitive_message
+        return result
+
+    def fail_parse(path, event):
+        raise CpuProfileParseError(sensitive_error)
+
+    monkeypatch.setattr(_StubWorkflow, "run", run_with_sensitive_message)
+    monkeypatch.setattr("services.evidence_parsers.parse_collapsed_file", fail_parse)
+
+    response_text = _call("profiler_cpu", {
+        "connection_id": "c/n/p", "confirmed": True,
+    })
+    response = json.loads(response_text)
+
+    assert response["status"] == "completed"
+    assert response["facts_status"] == "corrupt"
+    assert sensitive_error not in response_text
+    assert sensitive_message not in response_text
+    assert "sk-live-secret" not in response_text
+    assert "/private/profile" not in response_text

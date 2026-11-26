@@ -356,8 +356,18 @@ def _get_connection(connection_id: str):
 def _format_result(result: Any) -> str:
     """格式化执行结果为文本"""
     if isinstance(result, dict):
+        state = str(result.get("state", "")).upper()
+        if state == "FAILED":
+            log.error("Arthas command returned FAILED: %s", result.get("message", ""))
+            return _tool_error("failed", "arthas_command_failed", "Arthas 命令执行失败，请查看服务端日志。")
+        if state == "REQUIRE_CONFIRM":
+            return json.dumps({
+                "status": "needs_confirmation",
+                "reason_code": "arthas_confirmation_required",
+                "risk_level": result.get("risk_level", "high"),
+                "message": "该 Arthas 命令需要人工确认。",
+            }, ensure_ascii=False)
         body = result.get("body", "")
-        state = result.get("state", "")
         if body:
             return body if isinstance(body, str) else json.dumps(body, ensure_ascii=False, indent=2)
         return json.dumps(result, ensure_ascii=False, indent=2)
@@ -397,6 +407,14 @@ _EVIDENCE_HUB_TOOLS = frozenset({
 })
 
 
+def _tool_error(status: str, reason_code: str, message: str) -> str:
+    return json.dumps({
+        "status": status,
+        "reason_code": reason_code,
+        "message": message,
+    }, ensure_ascii=False)
+
+
 def _execute_evidence_hub_tool(tool_name: str, arguments: Dict[str, Any]) -> str:
     from services.agent_harness.evidence_hub import get_evidence_hub
 
@@ -427,14 +445,18 @@ async def execute_tool(tool_name: str, arguments: Dict[str, Any]) -> str:
             return _execute_evidence_hub_tool(tool_name, arguments)
         except Exception as e:
             log.error("MCP evidence hub tool '%s' 执行失败: %s", tool_name, e, exc_info=True)
-            return json.dumps({"ok": False, "error": str(e)}, ensure_ascii=False)
+            return _tool_error("failed", "evidence_hub_failed", "诊断证据服务暂不可用，请查看服务端日志。")
 
     conn_id = arguments.get("connection_id", "")
-    conn = _get_connection(conn_id)
-    if not conn:
-        return f"错误: 连接 {conn_id} 不可用。请先在 Web 界面建立 Arthas 连接。"
-
     try:
+        conn = _get_connection(conn_id)
+        if not conn:
+            return _tool_error(
+                "need_action",
+                "connection_unavailable",
+                "Arthas 连接不可用，请先在 Web 界面建立连接。",
+            )
+
         from backend.core.arthas_executor import ArthasCommandExecutor
 
         # ── 快捷工具 ──
@@ -547,22 +569,26 @@ async def execute_tool(tool_name: str, arguments: Dict[str, Any]) -> str:
                 output_dir=Config.OUTPUT_DIR,
                 mode="profiler", event=event
             )
+            if result.get("status") != "completed":
+                log.error("CPU profiler workflow failed: %s", result.get("message", ""))
+                return _tool_error("failed", "artifact_collection_failed", "CPU 采样工件采集失败，请查看服务端日志。")
             local_file = result.get("local_file", "")
             payload = {
-                "status": result.get("status", ""),
+                "status": "completed",
                 "event": event,
                 "duration_s": duration,
                 "output_format": output_format,
                 "artifact": local_file,
-                "message": result.get("message", ""),
+                "message": "CPU 采样已完成",
             }
             if output_format == "collapsed" and local_file:
                 try:
                     payload["facts"] = parse_collapsed_file(local_file, event=event).to_dict()
                     payload["facts_status"] = "success"
                 except (CpuProfileParseError, OSError) as error:
+                    log.warning("CPU profile facts parsing failed: %s", error, exc_info=True)
                     payload["facts_status"] = "corrupt"
-                    payload["facts_error"] = str(error)[:200]
+                    payload["facts_error"] = "CPU 采样工件解析失败，请查看服务端日志。"
             return json.dumps(payload, ensure_ascii=False)
 
         elif tool_name == "thread_dump":
@@ -574,12 +600,15 @@ async def execute_tool(tool_name: str, arguments: Dict[str, Any]) -> str:
                 output_dir=Config.OUTPUT_DIR,
                 mode="threaddump"
             )
+            if result.get("status") != "completed":
+                log.error("Thread dump workflow failed: %s", result.get("message", ""))
+                return _tool_error("failed", "artifact_collection_failed", "线程 dump 工件采集失败，请查看服务端日志。")
             payload = {
-                "status": result.get("status", ""),
+                "status": "completed",
                 "artifact": result.get("local_file", ""),
                 "threads_json": result.get("threads_json_file", ""),
                 "facts": result.get("thread_facts"),
-                "message": result.get("message", ""),
+                "message": "线程 dump 已生成",
             }
             return json.dumps(payload, ensure_ascii=False)
 
@@ -591,7 +620,6 @@ async def execute_tool(tool_name: str, arguments: Dict[str, Any]) -> str:
                 "namespace": target.namespace,
                 "pod": target.pod_name,
                 "container": target.container,
-                "connection_id": conn_id,
                 "alive": conn.is_alive() if hasattr(conn, 'is_alive') else 'unknown',
                 "java_pid": getattr(conn, 'java_pid', None),
                 "arthas_version": getattr(conn, 'arthas_version', None),
@@ -632,7 +660,7 @@ async def execute_tool(tool_name: str, arguments: Dict[str, Any]) -> str:
 
     except Exception as e:
         log.error("MCP tool '%s' 执行失败: %s", tool_name, e, exc_info=True)
-        return f"执行失败: {e}"
+        return _tool_error("failed", "tool_execution_failed", "工具执行失败，请查看服务端日志。")
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
