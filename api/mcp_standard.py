@@ -75,7 +75,14 @@ def call_tool(tool_name):
         return jsonify({"result": result, "tool": tool_name})
     except Exception as e:
         log.error("MCP tool '%s' 调用失败: %s", tool_name, e, exc_info=True)
-        return jsonify({"error": str(e), "tool": tool_name}), 500
+        return jsonify({
+            "error": {
+                "status": "failed",
+                "reason_code": "tool_execution_failed",
+                "message": "工具执行失败，请查看服务端日志。",
+            },
+            "tool": tool_name,
+        }), 500
 
 
 @mcp_std_bp.route('/api/mcp/v1/execute', methods=['POST'])

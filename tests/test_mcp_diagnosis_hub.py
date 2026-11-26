@@ -140,6 +140,45 @@ def test_standard_call_tool_forces_current_user_id_for_hub_tool(monkeypatch):
     assert "token_id" not in captured["args"]
 
 
+def test_standard_call_tool_failure_does_not_expose_internal_details(monkeypatch):
+    sensitive_error = "provider rejected key sk-live-secret at 10.20.30.40"
+
+    async def fail_execute(name, arguments):
+        raise RuntimeError(sensitive_error)
+
+    monkeypatch.setattr(standard, "execute_tool", fail_execute)
+    monkeypatch.setattr(standard, "current_user", SimpleNamespace(id=TOKEN_USER))
+    entry = _entry(allowed=("jvm_dashboard",))
+    monkeypatch.setattr(
+        standard, "_authorized_token",
+        lambda payload, tool_name="", resolve_target=True: (
+            entry,
+            {"connection_id": "internal-connection-secret"},
+            None,
+        ),
+    )
+
+    with app.test_request_context(
+        "/api/mcp/v1/tools/jvm_dashboard/call",
+        method="POST",
+        json={"token_id": 1},
+    ):
+        response = standard.call_tool.__wrapped__("jvm_dashboard")
+
+    assert response[1] == 500
+    body = response[0].get_json()
+    assert body == {
+        "error": {
+            "status": "failed",
+            "reason_code": "tool_execution_failed",
+            "message": "工具执行失败，请查看服务端日志。",
+        },
+        "tool": "jvm_dashboard",
+    }
+    assert sensitive_error not in response[0].get_data(as_text=True)
+    assert "internal-connection-secret" not in response[0].get_data(as_text=True)
+
+
 def test_proxy_tools_call_forces_token_user_id(monkeypatch):
     captured = {}
 
