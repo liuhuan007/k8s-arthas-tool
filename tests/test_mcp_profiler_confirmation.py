@@ -59,75 +59,71 @@ def _call(tool, arguments):
     return asyncio.run(mcp_server.execute_tool(tool, arguments))
 
 
-def test_profiler_cpu_refuses_without_explicit_confirmation(stub_env):
-    response = json.loads(_call("profiler_cpu", {"connection_id": "c/n/p", "duration": 30}))
+@pytest.mark.parametrize("tool_name", ["profiler_cpu", "thread_dump"])
+def test_artifact_tools_refuse_without_authenticated_identity(stub_env, tool_name):
+    response_text = _call(tool_name, {
+        "connection_id": "c/n/p",
+        "session_id": "session-1",
+        "action_id": "action-1",
+        "confirmed": True,
+    })
+    response = json.loads(response_text)
 
-    assert response["status"] == "needs_confirmation"
-    assert response["risk_level"] == "medium"
+    assert response["status"] == "failed"
+    assert response["reason_code"] == "trusted_identity_required"
     assert stub_env["workflow"] is None or stub_env["workflow"].run_calls == []
 
 
-def test_profiler_cpu_runs_and_returns_structured_facts_when_confirmed(stub_env):
-    response = json.loads(_call("profiler_cpu", {
-        "connection_id": "c/n/p", "duration": 30, "confirmed": True,
+@pytest.mark.parametrize(("tool_name", "arguments"), [
+    ("profiler_cpu", {"connection_id": "c/n/p", "confirmed": True}),
+    ("thread_dump", {"connection_id": "c/n/p"}),
+])
+def test_artifact_tools_refuse_without_persisted_diagnosis_context(stub_env, tool_name, arguments):
+    response_text = _call(tool_name, arguments)
+    response = json.loads(response_text)
+
+    assert response["status"] == "failed"
+    assert response["reason_code"] == "diagnosis_context_required"
+    assert stub_env["workflow"] is None or stub_env["workflow"].run_calls == []
+
+
+@pytest.mark.parametrize("tool_name", ["profiler_cpu", "thread_dump"])
+def test_artifact_tools_refuse_caller_supplied_identity(stub_env, tool_name):
+    response = json.loads(_call(tool_name, {
+        "connection_id": "c/n/p",
+        "session_id": "session-1",
+        "action_id": "action-1",
+        "user_id": 9751,
+        "registration_id": 9752,
+        "confirmed": True,
     }))
 
-    call = stub_env["workflow"].run_calls[0]
-    assert {k: v for k, v in call.items() if k != "output_dir"} == {
-        "duration": 30, "fmt": "collapsed", "mode": "profiler", "event": "cpu",
+    assert response["status"] == "failed"
+    assert response["reason_code"] == "trusted_identity_required"
+    assert stub_env["workflow"] is None or stub_env["workflow"].run_calls == []
+
+
+@pytest.mark.parametrize("tool_name", ["profiler_cpu", "thread_dump"])
+@pytest.mark.parametrize("override", [
+    {"connection_id": "c/other/pod"},
+    {"duration": 60},
+    {"event": "alloc"},
+    {"output_format": "html"},
+])
+def test_artifact_tools_refuse_caller_overrides(stub_env, tool_name, override):
+    arguments = {
+        "session_id": "session-1",
+        "action_id": "action-1",
+        "confirmed": False,
+        **override,
     }
-    assert response["status"] == "completed"
-    assert response["facts_status"] == "success"
-    facts = response["facts"]
-    assert facts["total_samples"] == 800
-    assert facts["top_self_methods"][0]["method"] == "com/seeyon/udc/util/Money.round"
-    assert facts["top_self_methods"][0]["percent"] == 77.5
+    with mcp_server.trusted_mcp_identity(9751, 9752):
+        response = json.loads(_call(tool_name, arguments))
 
+    assert response["status"] == "failed"
+    assert response["reason_code"] == "tool_arguments_invalid"
+    assert stub_env["workflow"] is None or stub_env["workflow"].run_calls == []
 
-def test_profiler_cpu_html_format_returns_artifact_without_facts(stub_env):
-    response = json.loads(_call("profiler_cpu", {
-        "connection_id": "c/n/p", "confirmed": True, "output_format": "html",
-    }))
-
-    assert stub_env["workflow"].run_calls[0]["fmt"] == "html"
-    assert "facts" not in response
-    assert response["output_format"] == "html"
-
-
-def test_thread_dump_returns_structured_facts(stub_env, monkeypatch):
-    threads = [
-        {"id": "11", "name": "worker-A", "state": "BLOCKED",
-         "lockName": "java.lang.Object@1a2b3c4d", "lockOwnerId": "22",
-         "lockedMonitors": [{"identityHashCode": "5e6f7a8b", "className": "java.lang.Object"}],
-         "stackTrace": []},
-        {"id": "22", "name": "worker-B", "state": "BLOCKED",
-         "lockName": "java.lang.Object@5e6f7a8b", "lockOwnerId": "11",
-         "lockedMonitors": [{"identityHashCode": "1a2b3c4d", "className": "java.lang.Object"}],
-         "stackTrace": []},
-    ]
-    from services.evidence_parsers import analyze_thread_dump
-    expected = analyze_thread_dump(threads).to_dict()
-
-    class _ThreadWorkflow:
-        def __init__(self, conn):
-            pass
-
-        def run(self, **kwargs):
-            return {
-                "status": "completed",
-                "local_file": "/tmp/x.html",
-                "threads_json_file": "/tmp/x.json",
-                "message": "2 线程",
-                "thread_facts": expected,
-            }
-
-    monkeypatch.setattr(profiler_module, "ProfilerWorkflow", _ThreadWorkflow)
-
-    response = json.loads(_call("thread_dump", {"connection_id": "c/n/p"}))
-
-    assert response["facts"]["deadlock_count"] == 1
-    assert set(response["facts"]["deadlock_cycles"][0]["thread_names"]) == {"worker-A", "worker-B"}
-    assert response["threads_json"] == "/tmp/x.json"
 
 
 def test_unavailable_connection_does_not_expose_internal_identifier(monkeypatch):
@@ -172,6 +168,37 @@ def test_pod_status_does_not_expose_internal_connection_identifier(monkeypatch):
     assert connection_id not in response_text
 
 
+def test_pod_metrics_does_not_expose_process_command_lines(monkeypatch):
+    from backend import pod_monitor
+
+    class _Target:
+        namespace = "order"
+        pod_name = "order-1"
+        container = "app"
+
+    class _Connection:
+        target = _Target()
+        executor = object()
+
+    monkeypatch.setattr(mcp_server, "_get_connection", lambda conn_id: _Connection())
+    monkeypatch.setattr(pod_monitor, "collect_pod_snapshot", lambda runner, namespace, pod, container: {
+        "container_metrics": {"cgroup_mem_limit_bytes": 1024},
+        "top_metrics": {"cpu_millicores": 250, "memory_bytes": 512},
+        "processes": [{
+            "pid": "42", "cpu": "20%", "mem": "30%",
+            "cmd": "java -Dapi.token=sk-live-secret -Dpassword=private-value -jar app.jar",
+        }],
+    })
+
+    response_text = _call("pod_metrics", {"connection_id": "internal-connection-secret"})
+    response = json.loads(response_text)
+
+    assert response["top_processes"] == [{"pid": "42", "cpu": "20%", "mem": "30%"}]
+    assert "sk-live-secret" not in response_text
+    assert "private-value" not in response_text
+    assert "internal-connection-secret" not in response_text
+
+
 def test_tool_failure_does_not_expose_raw_exception_details(monkeypatch):
     sensitive_error = "provider rejected key sk-live-secret at 10.20.30.40"
 
@@ -212,14 +239,13 @@ def test_returned_arthas_failure_does_not_expose_raw_details(monkeypatch):
     from backend.core.arthas_executor import ArthasCommandExecutor
 
     sensitive_error = "provider rejected key sk-live-secret at 10.20.30.40"
-    monkeypatch.setattr(mcp_server, "_get_connection", lambda conn_id: object())
     monkeypatch.setattr(ArthasCommandExecutor, "execute", lambda conn, command: {
         "state": "FAILED",
         "message": sensitive_error,
         "body": sensitive_error,
     })
 
-    response_text = _call("jvm_dashboard", {"connection_id": "c/n/p"})
+    response_text = mcp_server.execute_tool_with_connection(object(), "jvm_dashboard", {})
     response = json.loads(response_text)
 
     assert response["status"] == "failed"
@@ -233,13 +259,12 @@ def test_successful_arthas_result_preserves_diagnostic_output(monkeypatch):
     from backend.core.arthas_executor import ArthasCommandExecutor
 
     diagnostic_output = "Thread cpu=42% stack=com.example.OrderService.calc"
-    monkeypatch.setattr(mcp_server, "_get_connection", lambda conn_id: object())
     monkeypatch.setattr(ArthasCommandExecutor, "execute", lambda conn, command: {
         "state": "SUCCEEDED",
         "body": diagnostic_output,
     })
 
-    response_text = _call("jvm_dashboard", {"connection_id": "c/n/p"})
+    response_text = mcp_server.execute_tool_with_connection(object(), "jvm_dashboard", {})
 
     assert response_text == diagnostic_output
 
@@ -247,8 +272,7 @@ def test_successful_arthas_result_preserves_diagnostic_output(monkeypatch):
 def test_arthas_confirmation_result_does_not_expose_raw_command(monkeypatch):
     from backend.core.arthas_executor import ArthasCommandExecutor
 
-    sensitive_command = "profiler start --output=/private/shared-token"
-    monkeypatch.setattr(mcp_server, "_get_connection", lambda conn_id: object())
+    sensitive_command = "dashboard -n 1 --private/shared-token"
     monkeypatch.setattr(ArthasCommandExecutor, "execute", lambda conn, command: {
         "state": "REQUIRE_CONFIRM",
         "message": "confirmation required",
@@ -256,9 +280,7 @@ def test_arthas_confirmation_result_does_not_expose_raw_command(monkeypatch):
         "risk_level": "high",
     })
 
-    response_text = _call("execute_arthas", {
-        "connection_id": "c/n/p", "command": sensitive_command,
-    })
+    response_text = mcp_server.execute_tool_with_connection(object(), "jvm_dashboard", {})
     response = json.loads(response_text)
 
     assert response["status"] == "needs_confirmation"
@@ -268,69 +290,28 @@ def test_arthas_confirmation_result_does_not_expose_raw_command(monkeypatch):
     assert "shared-token" not in response_text
 
 
-@pytest.mark.parametrize(("tool_name", "arguments"), [
-    ("profiler_cpu", {"connection_id": "c/n/p", "confirmed": True}),
-    ("thread_dump", {"connection_id": "c/n/p"}),
-])
-def test_artifact_failure_does_not_expose_workflow_details(
-    monkeypatch, tool_name, arguments,
-):
+def test_governed_artifact_failure_does_not_expose_workflow_details(monkeypatch):
+    from api import agent as agent_api
+    from services.agent_harness import session_store as session_store_module
+
     sensitive_error = "collection failed at private-host with credential secret"
 
-    class _FailedWorkflow:
-        def __init__(self, conn):
-            pass
+    def fail_executor(store):
+        raise RuntimeError(sensitive_error)
 
-        def run(self, **kwargs):
-            return {
-                "status": "failed",
-                "local_file": "/private/partial-artifact",
-                "message": sensitive_error,
-                "thread_facts": None,
-            }
-
-    monkeypatch.setattr(mcp_server, "_get_connection", lambda conn_id: object())
-    monkeypatch.setattr(profiler_module, "ProfilerWorkflow", _FailedWorkflow)
-
-    response_text = _call(tool_name, arguments)
+    monkeypatch.setattr(agent_api, "_task8_action_executor", fail_executor)
+    monkeypatch.setattr(session_store_module, "get_agent_session_store", lambda: object())
+    with mcp_server.trusted_mcp_identity(9751, 9752):
+        response_text = _call("profiler_cpu", {
+            "session_id": "session-1", "action_id": "action-1", "confirmed": False,
+        })
     response = json.loads(response_text)
 
     assert response["status"] == "failed"
-    assert response["reason_code"] == "artifact_collection_failed"
+    assert response["reason_code"] == "tool_execution_failed"
     assert sensitive_error not in response_text
     assert "private-host" not in response_text
-    assert "partial-artifact" not in response_text
-
-
-def test_profiler_parse_failure_does_not_expose_parser_details(stub_env, monkeypatch):
-    from services.evidence_parsers import CpuProfileParseError
-
-    sensitive_error = "invalid profile line sk-live-secret from /private/profile"
-    sensitive_message = "workflow detail credential secret"
-    original_run = _StubWorkflow.run
-
-    def run_with_sensitive_message(self, **kwargs):
-        result = original_run(self, **kwargs)
-        result["message"] = sensitive_message
-        return result
-
-    def fail_parse(path, event):
-        raise CpuProfileParseError(sensitive_error)
-
-    monkeypatch.setattr(_StubWorkflow, "run", run_with_sensitive_message)
-    monkeypatch.setattr("services.evidence_parsers.parse_collapsed_file", fail_parse)
-
-    response_text = _call("profiler_cpu", {
-        "connection_id": "c/n/p", "confirmed": True,
-    })
-    response = json.loads(response_text)
-
-    assert response["status"] == "completed"
-    assert response["facts_status"] == "corrupt"
-    assert sensitive_error not in response_text
-    assert sensitive_message not in response_text
-    assert "sk-live-secret" not in response_text
-    assert "/private/profile" not in response_text
+    assert "credential" not in response_text
 
 
 def _registered_call_tool(monkeypatch):
@@ -431,3 +412,131 @@ def test_stdio_mcp_returns_safe_failures_as_structured_content(monkeypatch):
     assert json.loads(content[0].text) == payload
     assert content[0].text == serialized
     assert structured == payload
+
+
+def test_stdio_mcp_sanitizes_unexpected_tool_exceptions(monkeypatch):
+    sensitive_error = "provider rejected key sk-live-secret at 10.20.30.40"
+
+    async def execute(name, arguments):
+        raise RuntimeError(sensitive_error)
+
+    monkeypatch.setattr(mcp_server, "execute_tool", execute)
+    call_tool = _registered_call_tool(monkeypatch)
+
+    content, structured = asyncio.run(call_tool("pod_status", {}))
+
+    assert json.loads(content[0].text) == {
+        "status": "failed",
+        "reason_code": "tool_execution_failed",
+        "message": "工具执行失败，请查看服务端日志。",
+    }
+    assert structured == json.loads(content[0].text)
+    assert sensitive_error not in content[0].text
+
+
+def test_stdio_mcp_sanitizes_governed_result_formatting_failures(monkeypatch):
+    monkeypatch.setattr(
+        mcp_server,
+        "_governed_event_result",
+        lambda event: (_ for _ in ()).throw(RuntimeError("internal formatting secret")),
+    )
+    with mcp_server.trusted_mcp_identity(7, 42):
+        result = json.loads(asyncio.run(mcp_server.execute_tool(
+            "profiler_cpu", {"session_id": "s1", "action_id": "a1"},
+        )))
+    assert result["reason_code"] == "tool_execution_failed"
+    assert "internal formatting secret" not in json.dumps(result)
+
+
+def test_stdio_mcp_without_valid_identity_fails_closed(monkeypatch):
+    monkeypatch.delenv("MCP_STDIO_USER_ID", raising=False)
+    monkeypatch.delenv("MCP_STDIO_REGISTRATION_ID", raising=False)
+    call_tool = _registered_call_tool(monkeypatch)
+
+    content, structured = asyncio.run(call_tool(
+        "diagnosis_list_sessions", {"user_id": 999},
+    ))
+
+    assert json.loads(content[0].text)["reason_code"] == "trusted_identity_required"
+    assert structured == json.loads(content[0].text)
+
+
+def test_runtime_tool_inventory_is_fully_partitioned_by_execution_boundary():
+    partitions = {
+        "evidence_hub": {
+            "diagnosis_list_sessions",
+            "diagnosis_get_evidence_bundle",
+            "diagnosis_get_scope_context",
+            "diagnosis_submit_analysis",
+        },
+        "governed_artifact": {"profiler_cpu", "thread_dump"},
+        "read_only_pod": {"pod_status", "pod_metrics"},
+        "legacy_direct_fail_closed": {
+            "jvm_dashboard",
+            "thread_top",
+            "thread_stack",
+            "deadlock_detect",
+            "memory_info",
+            "jvm_info",
+            "trace_method",
+            "watch_method",
+            "jad_class",
+            "search_class",
+            "stack_trace",
+            "monitor_method",
+            "execute_arthas",
+        },
+    }
+    runtime_names = {tool["name"] for tool in mcp_server.TOOLS}
+    partitioned_names = set().union(*partitions.values())
+
+    assert len(mcp_server.TOOLS) == len(runtime_names) == 21
+    assert runtime_names == partitioned_names
+    assert sum(map(len, partitions.values())) == len(runtime_names)
+    assert partitions["evidence_hub"] == mcp_server._EVIDENCE_HUB_TOOLS
+    assert partitions["governed_artifact"] == mcp_server._GOVERNED_ARTIFACT_TOOLS
+    assert partitions["legacy_direct_fail_closed"] == mcp_server._DIRECT_EXECUTION_TOOLS
+    for tool in mcp_server.TOOLS:
+        if tool["name"] in partitions["legacy_direct_fail_closed"]:
+            assert "governed_execution_required" in tool["description"] or "MCP 直连已禁用" in tool["description"]
+
+
+@pytest.mark.parametrize(
+    "tool_name",
+    [
+        "jvm_dashboard",
+        "thread_top",
+        "thread_stack",
+        "deadlock_detect",
+        "memory_info",
+        "jvm_info",
+        "trace_method",
+        "watch_method",
+        "jad_class",
+        "search_class",
+        "stack_trace",
+        "monitor_method",
+        "execute_arthas",
+    ],
+)
+def test_legacy_direct_execution_tools_fail_closed_before_connection_lookup(
+    monkeypatch,
+    tool_name,
+):
+    monkeypatch.setattr(
+        mcp_server,
+        "_get_connection",
+        lambda connection_id: pytest.fail("legacy direct tools must not resolve connections"),
+    )
+
+    response = json.loads(asyncio.run(mcp_server.execute_tool(
+        tool_name,
+        {"connection_id": "internal-connection-secret", "command": "thread"},
+    )))
+
+    assert response == {
+        "status": "need_action",
+        "reason_code": "governed_execution_required",
+        "message": "该工具只能通过受治理的 Task Center 诊断计划执行，不能从 MCP 直连 Arthas。",
+    }
+    assert "internal-connection-secret" not in json.dumps(response)
