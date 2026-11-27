@@ -119,16 +119,21 @@ def _plan(session_id, step_contracts=CPU_STEPS, blocked_reasons=None, display_av
 
 
 class _ScopeResolver:
+    def __init__(self, scope=None):
+        self.scope = scope
+
     def resolve(self, scope, user_id):
-        return DiagnosisScope.from_dict(scope.to_dict())
+        return DiagnosisScope.from_dict((self.scope or scope).to_dict())
 
 
 class _CpuRegistry:
     def __init__(self):
         self.find_candidate_calls = []
+        self.role_available = True
+        self.missing_source_ids = set()
 
     def get_role(self, role_key):
-        if role_key != CPU_ROLE_KEY:
+        if role_key != CPU_ROLE_KEY or not self.role_available:
             return None
         return SimpleNamespace(
             role_key=CPU_ROLE_KEY,
@@ -139,6 +144,8 @@ class _CpuRegistry:
 
     def find_candidate(self, source, source_id, scope, role, user_id):
         self.find_candidate_calls.append(str(source_id))
+        if str(source_id) in self.missing_source_ids:
+            return None
         return SimpleNamespace(
             source=source,
             source_id=str(source_id),
@@ -321,6 +328,217 @@ def test_cpu_auto_execution_continues_after_failure_and_reuses_terminal_events(c
     assert len(store.list_events(session["id"], user_id=9301)) == persisted_count
 
 
+@pytest.mark.parametrize(
+    ("revocation", "reason_code"),
+    [
+        ("role", "role_unavailable"),
+        ("option", "option_missing"),
+        ("scope", "stable_scope_changed"),
+    ],
+)
+def test_execute_replay_rechecks_current_authorization_after_success(
+    cpu_database,
+    revocation,
+    reason_code,
+):
+    store = AgentSessionStore(database=cpu_database)
+    session = _session(store)
+    plan = _plan(session["id"], step_contracts=(CPU_STEPS[0],))
+    _persist_plan(store, session, plan)
+    executor, bridge = _executor(store)
+
+    first = executor.execute(
+        session["id"],
+        plan.steps[0].action_id,
+        confirmed=False,
+        user_id=9301,
+    )
+    assert first.event_type == "evidence"
+    persisted_count = len(store.list_events(session["id"], user_id=9301))
+
+    if revocation == "role":
+        executor._registry.role_available = False
+    elif revocation == "option":
+        executor._registry.missing_source_ids.add(plan.steps[0].source_id)
+    else:
+        changed_scope = _scope()
+        changed_scope.namespace = "orders-reassigned"
+        executor._scope_resolver.scope = changed_scope
+
+    replay = executor.execute(
+        session["id"],
+        plan.steps[0].action_id,
+        confirmed=False,
+        user_id=9301,
+    )
+
+    assert (replay.event_type, replay.payload["reason_code"]) == ("deny", reason_code)
+    assert replay.run_id == ""
+    assert bridge.calls == ["jvm_dashboard"]
+    persisted = store.list_events(session["id"], user_id=9301)
+    assert len(persisted) == persisted_count + 1
+    assert persisted[-1]["action_id"] == plan.steps[0].action_id
+    assert (persisted[-1]["type"], persisted[-1]["payload"]["reason_code"]) == (
+        "deny",
+        reason_code,
+    )
+
+
+@pytest.mark.parametrize(
+    ("revocation", "reason_code"),
+    [
+        ("role", "role_unavailable"),
+        ("option", "option_missing"),
+        ("scope", "stable_scope_changed"),
+    ],
+)
+def test_cpu_plan_replay_stops_when_completed_action_authorization_is_revoked(
+    cpu_database,
+    revocation,
+    reason_code,
+):
+    store = AgentSessionStore(database=cpu_database)
+    session = _session(store)
+    plan = _persist_plan(store, session)
+    executor, bridge = _executor(store)
+    first_step = plan.steps[0]
+
+    first = executor.execute(
+        session["id"],
+        first_step.action_id,
+        confirmed=False,
+        user_id=9301,
+    )
+    assert first.event_type == "evidence"
+    persisted_count = len(store.list_events(session["id"], user_id=9301))
+
+    if revocation == "role":
+        executor._registry.role_available = False
+    elif revocation == "option":
+        executor._registry.missing_source_ids.add(first_step.source_id)
+    else:
+        changed_scope = _scope()
+        changed_scope.namespace = "orders-reassigned"
+        executor._scope_resolver.scope = changed_scope
+
+    replay = executor.advance_current_cpu_plan(session["id"], user_id=9301)
+
+    assert [(event.event_type, event.action_id, event.payload.get("reason_code")) for event in replay] == [
+        ("deny", first_step.action_id, reason_code),
+    ]
+    assert bridge.calls == ["jvm_dashboard"]
+    persisted = store.list_events(session["id"], user_id=9301)
+    assert len(persisted) == persisted_count + 1
+    assert persisted[-1]["type"] == "deny"
+    assert persisted[-1]["payload"]["reason_code"] == reason_code
+
+
+def test_execute_running_replay_rechecks_current_authorization(cpu_database):
+    store = AgentSessionStore(database=cpu_database)
+    session = _session(store)
+    plan = _plan(session["id"], step_contracts=(CPU_STEPS[0],))
+    _persist_plan(store, session, plan)
+    first_step = plan.steps[0]
+    claimed = store.claim_action(
+        session["id"],
+        9301,
+        plan.plan_id,
+        first_step.action_id,
+        AgentEvent(
+            "tool_start",
+            {"action": {"action_id": first_step.action_id}},
+            session_id=session["id"],
+            status="running",
+            role_key=first_step.role_key,
+            hypothesis_id=first_step.hypothesis_id,
+            plan_step_id=first_step.plan_step_id,
+            action_id=first_step.action_id,
+        ),
+    )
+    assert claimed["status"] == "claimed"
+    persisted_count = len(store.list_events(session["id"], user_id=9301))
+    executor, bridge = _executor(store)
+    executor._registry.role_available = False
+
+    replay = executor.execute(
+        session["id"],
+        first_step.action_id,
+        confirmed=False,
+        user_id=9301,
+    )
+
+    assert (replay.event_type, replay.payload["reason_code"]) == (
+        "deny",
+        "role_unavailable",
+    )
+    assert bridge.calls == []
+    persisted = store.list_events(session["id"], user_id=9301)
+    assert len(persisted) == persisted_count + 1
+    assert persisted[-1]["type"] == "deny"
+    assert persisted[-1]["payload"]["reason_code"] == "role_unavailable"
+
+
+def test_execute_waiting_replay_rechecks_current_authorization(cpu_database):
+    store = AgentSessionStore(database=cpu_database)
+    session = _session(store)
+    plan = _plan(session["id"], step_contracts=(CPU_STEPS[4],))
+    _persist_plan(store, session, plan)
+    executor, bridge = _executor(store)
+    waiting = executor.execute(
+        session["id"],
+        plan.steps[0].action_id,
+        confirmed=False,
+        user_id=9301,
+    )
+    assert waiting.event_type == "need_confirmation"
+    persisted_count = len(store.list_events(session["id"], user_id=9301))
+    executor._registry.missing_source_ids.add(plan.steps[0].source_id)
+
+    replay = executor.execute(
+        session["id"],
+        plan.steps[0].action_id,
+        confirmed=False,
+        user_id=9301,
+    )
+
+    assert (replay.event_type, replay.payload["reason_code"]) == (
+        "deny",
+        "option_missing",
+    )
+    assert bridge.calls == []
+    persisted = store.list_events(session["id"], user_id=9301)
+    assert len(persisted) == persisted_count + 1
+    assert persisted[-1]["type"] == "deny"
+    assert persisted[-1]["payload"]["reason_code"] == "option_missing"
+
+
+def test_execute_replay_keeps_valid_success_idempotent(cpu_database):
+    store = AgentSessionStore(database=cpu_database)
+    session = _session(store)
+    plan = _plan(session["id"], step_contracts=(CPU_STEPS[0],))
+    _persist_plan(store, session, plan)
+    executor, bridge = _executor(store)
+
+    first = executor.execute(
+        session["id"],
+        plan.steps[0].action_id,
+        confirmed=False,
+        user_id=9301,
+    )
+    persisted_count = len(store.list_events(session["id"], user_id=9301))
+    replay = executor.execute(
+        session["id"],
+        plan.steps[0].action_id,
+        confirmed=False,
+        user_id=9301,
+    )
+
+    assert (replay.event_type, replay.run_id) == ("evidence", "run-jvm_dashboard")
+    assert replay.sequence_no == first.sequence_no
+    assert bridge.calls == ["jvm_dashboard"]
+    assert len(store.list_events(session["id"], user_id=9301)) == persisted_count
+
+
 def test_cpu_auto_execution_persists_explicit_skip_events_without_task_center_fallback(cpu_database):
     store = AgentSessionStore(database=cpu_database)
     session = _session(store)
@@ -473,7 +691,7 @@ class _PlanRegistry:
             return None
         return SimpleNamespace(role_key=CPU_ROLE_KEY)
 
-    def list_available(self, scope, role, user_id):
+    def list_candidates(self, scope, role, user_id):
         return []
 
 

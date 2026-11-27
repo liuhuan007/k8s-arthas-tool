@@ -1,3 +1,4 @@
+import asyncio
 import json
 import importlib
 import re
@@ -14,6 +15,7 @@ from api import mcp_proxy, task_center
 from backend.config import Config
 from models.db import Database
 from services import profiler_service as profiler_service_module
+from services import mcp_server
 from services.agent_harness.action_executor import ActionExecutor
 from services.agent_harness.capability_registry import CapabilityOption
 from services.agent_harness.contracts import (
@@ -23,7 +25,11 @@ from services.agent_harness.contracts import (
     PlanStep,
 )
 from services.agent_harness.memory_candidate_extractor import MemoryCandidateExtractor
-from services.agent_harness.report_context import ReportContextLoader
+from services.agent_harness.report_context import (
+    ReportContextError,
+    ReportContextLoader,
+    _safe_correlation_text,
+)
 from services.agent_harness.report_writer import ReportWriter
 from services.agent_harness.safety_gate import AgentEventConfirmationStore
 from services.agent_harness.session_store import AgentSessionStore
@@ -135,7 +141,7 @@ class _ControlledWorkflow:
         generated_dir.mkdir(parents=True, exist_ok=True)
         generated = generated_dir / f"profiler-output-from-workflow.{fmt}"
         content = (
-            "java/lang/Thread.run;com/example/Hot.spinCpu;100\n"
+            "java/lang/Thread.run;com/example/Hot.spinCpu 100\n"
             if fmt == "collapsed"
             else "<html>cpu profile</html>"
         )
@@ -261,13 +267,12 @@ def profiler_confirmation_env(tmp_path, monkeypatch):
     profiler_service_module._profiler_service = service
 
     digest = mcp_proxy.mcp_source_revision_digest(registration, registration["tools"][0])
-    public_tool = mcp_proxy.public_mcp_tool_definition(registration["tools"][0])
     option = CapabilityOption(
         source="mcp_tool",
         source_id=f"{REGISTRATION_ID}:profiler_cpu",
         name="profiler_cpu",
         description="CPU profiler",
-        parameters_schema=public_tool["inputSchema"],
+        parameters_schema=mcp_proxy.mcp_tool_parameters_schema(registration["tools"][0]),
         evidence_expectation=("cpu_profile",),
         risk_level="medium",
         available=False,
@@ -391,6 +396,175 @@ def _serialized_public_state(env, response_payload, run_id):
         },
         ensure_ascii=False,
     )
+
+
+def _mcp_artifact_call(tool_name, arguments, *, user_id=USER_ID, registration_id=REGISTRATION_ID):
+    with mcp_server.trusted_mcp_identity(user_id, registration_id):
+        return json.loads(asyncio.run(mcp_server.execute_tool(tool_name, arguments)))
+
+
+def test_governed_tool_schema_separates_request_from_persisted_parameters():
+    tool = _tool_definition()
+    public_tool = mcp_proxy.public_mcp_tool_definition(tool)
+    request = public_tool["inputSchema"]
+    assert set(request["properties"]) == {"session_id", "action_id", "confirmed"}
+    assert set(request["required"]) == {"session_id", "action_id"}
+    assert "duration" not in request["properties"]
+    assert "event" not in request["properties"]
+    assert "executionParametersSchema" not in public_tool
+    persisted = mcp_proxy.mcp_tool_parameters_schema(tool)
+    assert persisted == tool["executionParametersSchema"]
+    assert persisted["properties"]["duration"]["const"] == 30
+    assert persisted["properties"]["event"]["const"] == "cpu"
+    assert set(persisted["required"]) == {"duration", "event"}
+
+
+@pytest.mark.parametrize("content", ["[]", "null", '"invalid"', "1"])
+def test_cpu_facts_recovery_marks_non_object_sidecar_as_corrupt(
+    tmp_path, monkeypatch, content,
+):
+    run_id = "b" * 32
+    profiler_root = tmp_path / "profiler"
+    run_dir = profiler_root / run_id
+    run_dir.mkdir(parents=True)
+    source = run_dir / "cpu.collapsed"
+    source.write_text("java/lang/Thread.run;com/example/Hot.spinCpu 100\n", encoding="utf-8")
+    facts_path = run_dir / "cpu.facts.json"
+    facts_path.write_text(content, encoding="utf-8")
+    monkeypatch.setattr(task_center, "_PROFILER_OUTPUT_ROOT", str(profiler_root))
+
+    artifact = task_center._recover_cpu_facts_artifact(
+        run_id, f"data/profiler/{run_id}/cpu.collapsed",
+    )
+
+    payload = json.loads(facts_path.read_text(encoding="utf-8"))
+    assert payload["status"] == "corrupt"
+    assert payload["error"]
+    assert artifact["artifact_type"] == "cpu_profile_facts"
+    assert not [key for key in artifact if key.startswith("headline_")]
+
+
+def test_report_correlation_text_accepts_java_method_names_but_rejects_paths():
+    statement = (
+        "Evidence ev-1 records "
+        "attribute.headline_top_self_method=com/example/Hot.spinCpu"
+    )
+    validators = (
+        (_safe_correlation_text, ReportContextError),
+        (
+            report_writer_module._validate_narrative_text,
+            report_writer_module.ReportDataCorruptError,
+        ),
+    )
+
+    for validator, error_type in validators:
+        assert validator(statement) == statement
+        for path_text in (
+            "artifact=/etc/passwd",
+            "artifact=/var/log/app.log",
+            r"artifact=C:\logs\app.log",
+        ):
+            with pytest.raises(error_type):
+                validator(path_text)
+
+    assert report_writer_module._contains_unsafe_model_text(statement) is False
+    assert report_writer_module._contains_unsafe_model_text("artifact=/etc/passwd") is True
+
+
+def test_mcp_profiler_rejects_confirmation_without_pending_request(profiler_confirmation_env):
+    response = _mcp_artifact_call("profiler_cpu", {
+        "session_id": profiler_confirmation_env["session"]["id"],
+        "action_id": "action-profiler-cpu",
+        "confirmed": True,
+    })
+
+    assert response["status"] == "failed"
+    assert response["reason_code"] == "confirmation_not_pending"
+    assert profiler_confirmation_env["database"].count("task_logs") == 0
+
+
+def test_mcp_profiler_reuses_governed_confirmation_run_and_evidence(profiler_confirmation_env):
+    env = profiler_confirmation_env
+    session_id = env["session"]["id"]
+    arguments = {"session_id": session_id, "action_id": "action-profiler-cpu"}
+
+    pending = _mcp_artifact_call("profiler_cpu", {**arguments, "confirmed": False})
+    assert pending["status"] == "needs_confirmation"
+    assert pending["reason_code"] == "confirmation_required"
+    assert pending["risk_level"] == "medium"
+    assert env["database"].count("task_logs") == 0
+
+    app = Flask(__name__)
+    with app.test_request_context(
+        f"/api/agent/sessions/{session_id}/actions/action-profiler-cpu/confirm",
+        method="POST",
+        json={},
+    ):
+        confirmation = agent_api.confirm_agent_session_action.__wrapped__(
+            session_id,
+            "action-profiler-cpu",
+        )
+    assert confirmation.status_code == 200
+
+    running = _mcp_artifact_call("profiler_cpu", {**arguments, "confirmed": True})
+    assert running["status"] == "running"
+    run_id = running["run_id"]
+    profiler_task_id = running["profiler_task_id"]
+    assert run_id
+    assert env["started"].wait(1)
+    assert env["workflow_connections"] == ["conn-orders-new"]
+
+    replay = _mcp_artifact_call("profiler_cpu", {**arguments, "confirmed": True})
+    assert replay["run_id"] == run_id
+    database = env["database"]
+    assert len(database.fetch_all("SELECT * FROM task_logs")) == 1
+    assert len(database.fetch_all("SELECT * FROM profiler_tasks")) == 1
+    assert database.fetch_one(
+        "SELECT run_id FROM profiler_tasks WHERE id = ?", (profiler_task_id,),
+    )["run_id"] == run_id
+
+    env["release"].set()
+    assert env["service"].wait_for_task(profiler_task_id, timeout=2)
+    events = env["store"].list_events(session_id, user_id=USER_ID)
+    evidence = [event for event in events if event["type"] == "evidence" and event["run_id"] == run_id]
+    assert len(evidence) == 1
+    assert evidence[0]["payload"]["evidence"]["run_id"] == run_id
+    assert RAW_SECRET not in json.dumps({"pending": pending, "running": running, "evidence": evidence})
+
+
+def test_mcp_profiler_rejects_action_from_another_registration(profiler_confirmation_env):
+    response = _mcp_artifact_call("profiler_cpu", {
+        "session_id": profiler_confirmation_env["session"]["id"],
+        "action_id": "action-profiler-cpu",
+        "confirmed": False,
+    }, registration_id=REGISTRATION_ID + 1)
+
+    assert response["status"] == "failed"
+    assert response["reason_code"] == "mcp_tool_identity_mismatch"
+    assert profiler_confirmation_env["database"].count("task_logs") == 0
+    assert not profiler_confirmation_env["started"].wait(0.1)
+
+
+def test_mcp_profiler_rejects_cross_user_session(profiler_confirmation_env):
+    response = _mcp_artifact_call("profiler_cpu", {
+        "session_id": profiler_confirmation_env["session"]["id"],
+        "action_id": "action-profiler-cpu",
+        "confirmed": False,
+    }, user_id=USER_ID + 1)
+
+    assert response["status"] == "failed"
+    assert response["reason_code"] == "diagnosis_access_denied"
+    assert profiler_confirmation_env["database"].count("task_logs") == 0
+
+
+def test_mcp_thread_dump_refuses_until_governed_adapter_exists():
+    response = _mcp_artifact_call("thread_dump", {
+        "session_id": "session-1",
+        "action_id": "action-1",
+    })
+
+    assert response["status"] == "failed"
+    assert response["reason_code"] == "execution_adapter_missing"
 
 
 def test_execute_rejects_string_confirmation_without_starting_profiler(
@@ -537,6 +711,28 @@ def test_confirmed_profiler_starts_one_bound_running_run_and_completes_once(
     assert "conn-orders-new" not in public_state
 
 
+def test_fast_profiler_completion_is_not_overwritten_by_running_marker(
+    profiler_confirmation_env,
+):
+    env = profiler_confirmation_env
+    response = _request_confirmation(env)
+    payload = response.get_json()
+    assert "run_id" in payload, json.dumps(payload, ensure_ascii=False)
+    run_id = payload["run_id"]
+    profiler_task_id = payload["profiler_task_id"]
+
+    assert env["started"].wait(1)
+    env["release"].set()
+    assert env["service"].wait_for_task(profiler_task_id, timeout=2)
+
+    marked = task_center._mark_run_running_record(run_id, payload)
+    assert marked["status"] == "success"
+    assert env["database"].fetch_one(
+        "SELECT status FROM task_logs WHERE id = ?",
+        (run_id,),
+    )["status"] == "success"
+
+
 def test_terminal_profiler_task_reconciles_after_completion_callback_failure(
     profiler_confirmation_env,
     monkeypatch,
@@ -550,6 +746,7 @@ def test_terminal_profiler_task_reconciles_after_completion_callback_failure(
     monkeypatch.setattr(task_center, "_finish_profiler_run_record", fail_finish_once)
     response = _request_confirmation(env)
     payload = response.get_json()
+    assert "run_id" in payload, json.dumps(payload, ensure_ascii=False)
     run_id = payload["run_id"]
     profiler_task_id = payload["profiler_task_id"]
 
@@ -577,9 +774,26 @@ def test_terminal_profiler_task_reconciles_after_completion_callback_failure(
         "SELECT status FROM task_logs WHERE id = ?",
         (run_id,),
     )["status"] == "success"
+    recovered_run = env["database"].fetch_one(
+        "SELECT * FROM task_logs WHERE id = ?",
+        (run_id,),
+    )
+    recovered_artifacts = json.loads(recovered_run["result_json"])["artifact_refs"]
+    assert len(recovered_artifacts) == 2
+    assert recovered_artifacts[0]["format"] == "collapsed"
+    recovered_facts = recovered_artifacts[1]
+    assert recovered_facts["artifact_type"] == "cpu_profile_facts"
+    assert recovered_facts["format"] == "json"
+    assert recovered_facts.get("headline_total_samples", 0) > 0, recovered_facts
+    assert recovered_facts["headline_top_self_method"]
+    facts_path = env["profiler_root"] / run_id / Path(recovered_facts["path"]).name
+    assert json.loads(facts_path.read_text(encoding="utf-8"))["status"] == "success"
     events = env["store"].list_events(env["session"]["id"], user_id=USER_ID)
     final = [event for event in events if event["run_id"] == run_id and event["type"] == "evidence"]
     assert len(final) == 1
+    assert final[0]["payload"]["evidence"]["attributes"]["headline_top_self_method"] == (
+        recovered_facts["headline_top_self_method"]
+    )
     completion_audits = env["database"].fetch_all(
         """SELECT * FROM audit_logs
            WHERE user_id = ? AND action = 'task_executed'
@@ -703,23 +917,36 @@ def test_profiler_preflight_is_ready_only_for_fixed_authoritative_cpu_parameters
                     },
                     "tool_params": params,
                     "source_revision_digest": digest,
+                    "agent_context": {
+                        "session_id": "cpu-session",
+                        "plan_id": "cpu-plan",
+                        "action_id": "action-profiler-cpu",
+                        "plan_step_id": "cpu.profiler",
+                    },
                 }
             ),
         }
 
-    ready = task_center._preflight_task_definition(
+    direct = task_center._preflight_task_definition(
         task({"duration": 30, "event": "cpu"}),
         USER_ID,
     )
-    invalid_duration = task_center._preflight_task_definition(
-        task({"duration": 31, "event": "cpu"}),
-        USER_ID,
-    )
-    invalid_event = task_center._preflight_task_definition(
-        task({"duration": 30, "event": "alloc"}),
-        USER_ID,
-    )
+    with task_center.governed_agent_execution():
+        ready = task_center._preflight_task_definition(
+            task({"duration": 30, "event": "cpu"}),
+            USER_ID,
+        )
+        invalid_duration = task_center._preflight_task_definition(
+            task({"duration": 31, "event": "cpu"}),
+            USER_ID,
+        )
+        invalid_event = task_center._preflight_task_definition(
+            task({"duration": 30, "event": "alloc"}),
+            USER_ID,
+        )
 
+    assert direct["can_run"] is False
+    assert direct["reason_code"] == "execution_adapter_missing"
     assert ready["can_run"] is True
     assert ready["status"] == "ready"
     assert invalid_duration["can_run"] is False

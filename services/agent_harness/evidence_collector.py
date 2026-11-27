@@ -6,7 +6,13 @@ import re
 from datetime import datetime, timezone
 from typing import Any, Callable, Mapping, Optional
 
-from .contracts import CPU_STEP_EVIDENCE_TYPES, DiagnosisScope, Evidence, normalize_security_key
+from .contracts import (
+    CPU_STEP_EVIDENCE_TYPES,
+    DiagnosisScope,
+    Evidence,
+    _EVIDENCE_ATTRIBUTE_FIELDS,
+    normalize_security_key,
+)
 from .evidence_adapter_registry import EvidenceAdapterRegistry
 
 
@@ -81,6 +87,12 @@ _ARTIFACT_TYPE_MAP = {
     "thread_dump": "thread_dump",
     "threaddump": "thread_dump",
 }
+_FACT_HEADLINE_FIELDS = frozenset(
+    key
+    for fields in _EVIDENCE_ATTRIBUTE_FIELDS.values()
+    for key in fields
+    if key.startswith("headline_")
+)
 _ALIAS_MISSING = object()
 
 
@@ -414,9 +426,16 @@ def _artifact_metadata(artifact: Mapping[str, Any]) -> dict[str, Any]:
     if type(artifact) is not dict:
         raise ValueError("artifact must be a plain object")
     raw = dict(artifact)
+    artifact_type = raw.get("artifact_type") or raw.get("type") or ""
+    allowed_fields = set(_ARTIFACT_ALLOWED_FIELDS)
+    if artifact_type == "cpu_profile_facts":
+        allowed_fields.update(_FACT_HEADLINE_FIELDS)
+    normalized_allowed_fields = {
+        normalize_security_key(item) for item in allowed_fields
+    }
     for key in raw:
         normalized_key = normalize_security_key(key)
-        if normalized_key not in {normalize_security_key(item) for item in _ARTIFACT_ALLOWED_FIELDS}:
+        if normalized_key not in normalized_allowed_fields:
             if _is_empty_compatibility_value(raw[key]) and any(
                 marker == normalized_key or marker in set(normalized_key.split("_"))
                 for marker in _UNSAFE_INPUT_MARKERS
@@ -456,6 +475,26 @@ def _artifact_metadata(artifact: Mapping[str, Any]) -> dict[str, Any]:
         if output_key == "size" and not math.isfinite(value):
             raise ValueError("artifact.size must be finite")
         metadata[output_key] = value
+    if artifact_type == "cpu_profile_facts":
+        for key in _FACT_HEADLINE_FIELDS:
+            allowed_types = (
+                (str,)
+                if key == "headline_top_self_method"
+                else (int,)
+                if key in {"headline_total_samples", "headline_stack_count"}
+                else (int, float)
+            )
+            value = _resolve_alias(
+                raw,
+                (key,),
+                f"artifact.{key}",
+                allowed_types=allowed_types,
+            )
+            if value in (None, ""):
+                continue
+            if type(value) is float and not math.isfinite(value):
+                raise ValueError(f"artifact.{key} must be finite")
+            metadata[key] = value
     return metadata
 
 
@@ -553,6 +592,11 @@ class EvidenceCollector:
             artifact_refs = [_artifact_metadata(artifact) for artifact in artifacts]
             if artifact_refs:
                 attributes["artifact_refs"] = artifact_refs
+            for artifact in artifact_refs:
+                if artifact.get("type") == "cpu_profile_facts":
+                    for key in _FACT_HEADLINE_FIELDS:
+                        if key in artifact:
+                            attributes[key] = artifact[key]
             return self.dedupe(
                 [
                     Evidence(

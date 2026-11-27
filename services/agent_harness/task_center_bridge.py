@@ -6,7 +6,11 @@ from .capability_registry import (
     CapabilityRegistry,
     get_default_capability_registry,
 )
-from .contracts import AgentEvent, normalize_security_key
+from .contracts import (
+    AgentEvent,
+    _EVIDENCE_ATTRIBUTE_FIELDS,
+    normalize_security_key,
+)
 from .evidence_collector import EvidenceCollector
 from .safety_gate import SafetyDecision, SafetyGate
 
@@ -486,16 +490,24 @@ class AgentTaskCenterBridge:
 
     @staticmethod
     def _artifacts_from_task_center_refs(artifact_refs: list) -> list[dict]:
-        return [
-            {
+        artifacts = []
+        for index, artifact in enumerate(artifact_refs, start=1):
+            if type(artifact) is not dict:
+                continue
+            converted = {
                 "id": f"artifact-{index}",
                 "path": artifact.get("path"),
                 "artifact_type": artifact.get("artifact_type"),
                 "format": artifact.get("format"),
             }
-            for index, artifact in enumerate(artifact_refs, start=1)
-            if type(artifact) is dict
-        ]
+            allowed = _EVIDENCE_ATTRIBUTE_FIELDS.get(
+                str(artifact.get("artifact_type") or ""), frozenset()
+            )
+            for key in allowed:
+                if key.startswith("headline_") and key in artifact:
+                    converted[key] = artifact[key]
+            artifacts.append(converted)
+        return artifacts
 
     def _summary_from_run(self, run_record: Dict[str, Any], result: Dict[str, Any]) -> str:
         for value in (

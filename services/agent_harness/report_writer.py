@@ -244,7 +244,7 @@ def _validate_narrative_text(value: Any, limit: int = 1200) -> str:
         raise ReportDataCorruptError("report data is corrupt")
     if re.search(r"(?i)\brun[-_][a-z0-9][a-z0-9._-]*\b", text) or re.search(r"(?i)\bevidence[-_][a-z0-9][a-z0-9._-]*\b", text):
         raise ReportDataCorruptError("report data is corrupt")
-    if re.search(r"(?i)(?:[a-z]:[\\/]|\\\\[^\\\s]+|(?:file|https?|ftp)://|(?:/[^\s/]+){2,})", text):
+    if re.search(r"(?i)(?:[a-z]:[\\/]|\\\\[^\\\s]+|(?:file|https?|ftp)://|(?<![a-z0-9._/-])/+([^\s/]+/+)+[^\s/]*)", text):
         raise ReportDataCorruptError("report data is corrupt")
     if re.search(r"(?i)(?:^|[\s(])/[a-z0-9_.-]+(?:[\s),.;]|$)", text):
         raise ReportDataCorruptError("report data is corrupt")
@@ -708,7 +708,7 @@ def _contains_unsafe_model_text(value: str, api_key: str = "") -> bool:
         return True
     if re.search(r"(?i)\brun[-_][a-z0-9][a-z0-9._-]*\b", value) or re.search(r"(?i)\bevidence[-_][a-z0-9][a-z0-9._-]*\b", value):
         return True
-    if re.search(r"(?i)(?:[a-z]:[\\/]|\\\\[^\\\s]+|(?:file|https?|ftp)://|(?:/[^\s/]+){2,})", value):
+    if re.search(r"(?i)(?:[a-z]:[\\/]|\\\\[^\\\s]+|(?:file|https?|ftp)://|(?<![a-z0-9._/-])/+([^\s/]+/+)+[^\s/]*)", value):
         return True
     if re.search(r"(?i)(?:^|[\s(])/[a-z0-9_.-]+(?:[\s),.;]|$)", value):
         return True

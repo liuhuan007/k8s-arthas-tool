@@ -130,7 +130,7 @@ def _safe_correlation_text(value: Any, limit: int = 1000) -> str:
         raise ReportContextError("corrupt_correlation_payload")
     if re.search(r"(?i)\b(?:run|evidence)[-_][a-z0-9][a-z0-9._-]*\b", text):
         raise ReportContextError("corrupt_correlation_payload")
-    if re.search(r"(?i)(?:[a-z]:[\\/]|\\\\[^\\\s]+|(?:file|https?|ftp)://|(?:/[^\s/]+){2,})", text):
+    if re.search(r"(?i)(?:[a-z]:[\\/]|\\\\[^\\\s]+|(?:file|https?|ftp)://|(?<![a-z0-9._/-])/+([^\s/]+/+)+[^\s/]*)", text):
         raise ReportContextError("corrupt_correlation_payload")
     if re.search(r"(?i)\b(?:sk|ak|ghp|xox[baprs])-[a-z0-9_-]{8,}\b", text):
         raise ReportContextError("corrupt_correlation_payload")

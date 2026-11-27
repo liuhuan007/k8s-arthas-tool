@@ -174,6 +174,43 @@ def test_task_evidence_rejects_unsafe_or_unbounded_payloads(payload):
         EvidenceCollector(owner_id=7).from_task_run(run, _action(), _scope())
 
 
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("headline_total_samples", "900"),
+        ("headline_total_samples", True),
+        ("headline_stack_count", 3.5),
+        ("headline_top_self_method", 99),
+        ("headline_top_self_percent", "68.89"),
+        ("headline_unresolved_percent", False),
+        ("headline_top_self_percent", float("inf")),
+        ("headline_unresolved_percent", float("nan")),
+    ],
+)
+def test_cpu_profile_facts_reject_malformed_headline_types(field, value):
+    run = _run(result_json={
+        "summary": "CPU profile completed",
+        "artifacts": [{
+            "id": "facts-1",
+            "artifact_type": "cpu_profile_facts",
+            "path": "data/profiler/run-1/profile.facts.json",
+            field: value,
+        }],
+    })
+
+    with pytest.raises(ValueError, match=field):
+        EvidenceCollector(owner_id=7).from_task_run(
+            run,
+            _action(
+                execution_source="mcp_tool",
+                source_name="profiler_cpu",
+                plan_step_id="cpu.profiler",
+                evidence_expectation=["cpu_profile"],
+            ),
+            _scope(),
+        )
+
+
 def test_log_converter_requires_anchor_source_and_valid_time_range():
     collector = EvidenceCollector()
     evidence = collector.from_log_result(

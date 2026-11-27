@@ -70,6 +70,8 @@ class ActionExecutor:
         action_id: str,
         confirmed: bool,
         user_id: int,
+        *,
+        expected_source_id: Optional[str] = None,
     ) -> AgentEvent:
         session_key = str(session_id or "")
         action_key = str(action_id or "")
@@ -77,7 +79,13 @@ class ActionExecutor:
             raise ValueError("session_id and action_id are required")
         lock = self._action_lock(session_key, action_key)
         with lock:
-            return self._execute_locked(session_key, action_key, bool(confirmed), int(user_id))
+            return self._execute_locked(
+                session_key,
+                action_key,
+                bool(confirmed),
+                int(user_id),
+                expected_source_id=expected_source_id,
+            )
 
     def advance_current_cpu_plan(self, session_id: str, user_id: int) -> list[AgentEvent]:
         session_key = str(session_id or "")
@@ -112,7 +120,7 @@ class ActionExecutor:
                     user_id=user_id,
                 )
                 results.append(event)
-                if event.event_type == "tool_start" or event.status == "running":
+                if event.event_type in {"deny", "tool_start"} or event.status == "running":
                     break
                 continue
             if capability_name in CPU_DENIED_CAPABILITIES:
@@ -139,7 +147,7 @@ class ActionExecutor:
                     user_id=user_id,
                 )
                 results.append(event)
-                if event.event_type == "tool_start" or event.status == "running":
+                if event.event_type in {"deny", "tool_start"} or event.status == "running":
                     break
                 continue
             if step.risk_level in {"high", "forbidden"}:
@@ -286,7 +294,15 @@ class ActionExecutor:
             return False
         return self._latest_waiting(events, action_id, after_sequence=plan_sequence) is not None
 
-    def _execute_locked(self, session_id: str, action_id: str, confirmed: bool, user_id: int) -> AgentEvent:
+    def _execute_locked(
+        self,
+        session_id: str,
+        action_id: str,
+        confirmed: bool,
+        user_id: int,
+        *,
+        expected_source_id: Optional[str] = None,
+    ) -> AgentEvent:
         session = self._session_store.get_session(session_id, user_id=user_id)
         if not session:
             raise PermissionError("session not found or not owned by user")
@@ -311,57 +327,22 @@ class ActionExecutor:
         step = next((item for item in plan.steps if item.action_id == action_id), None)
         if step is None:
             raise ValueError("unknown or stale action_id")
-
-        attempt = self._current_attempt(events, action_id, plan_sequence)
-        terminal = self._latest_terminal(
-            events,
-            action_id,
-            after_sequence=plan_sequence,
-            attempt=attempt,
-        )
-        if terminal is not None:
-            return self._public_event(terminal)
-        waiting = self._latest_waiting(
-            events,
-            action_id,
-            after_sequence=plan_sequence,
-            attempt=attempt,
-        )
-        if not confirmed and waiting is not None:
-            return self._public_event(waiting)
-        running = self._latest_running(
-            events,
-            action_id,
-            after_sequence=plan_sequence,
-            attempt=attempt,
-        )
-        if running is not None:
-            return self._running_or_reconciliation(
-                session_id,
-                user_id,
-                plan.plan_id,
-                action_id,
-                running,
-                attempt,
-            )
-        blocked = self._blocked_step_reason(step)
-        if blocked is not None:
-            reason_code, reason = blocked
-            return self._persist_auto_skip(
-                session_id,
-                user_id,
-                step,
-                "need_action",
-                reason_code,
-                reason,
-            )
-        if confirmed and waiting is None and step.requires_confirmation:
-            return self._persist_rejection(
-                session_id,
-                user_id,
-                step,
-                "confirmation_not_pending",
-                "action has no current pending confirmation",
+        if expected_source_id is not None and (
+            step.execution_source != "mcp_tool"
+            or str(step.source_id) != expected_source_id
+        ):
+            return AgentEvent(
+                "failed",
+                {
+                    "reason_code": "mcp_tool_identity_mismatch",
+                    "message": "MCP registration does not own the persisted action",
+                },
+                session_id=session_id,
+                status="failed",
+                role_key=step.role_key,
+                action_id=step.action_id,
+                plan_step_id=step.plan_step_id,
+                hypothesis_id=step.hypothesis_id,
             )
 
         stable_scope = self._load_stable_scope(session)
@@ -421,6 +402,58 @@ class ActionExecutor:
                 step,
                 "invalid_parameters",
                 f"persisted action parameters do not match the current capability schema: {exc}",
+            )
+
+        attempt = self._current_attempt(events, action_id, plan_sequence)
+        terminal = self._latest_terminal(
+            events,
+            action_id,
+            after_sequence=plan_sequence,
+            attempt=attempt,
+        )
+        if terminal is not None:
+            return self._public_event(terminal)
+        waiting = self._latest_waiting(
+            events,
+            action_id,
+            after_sequence=plan_sequence,
+            attempt=attempt,
+        )
+        if not confirmed and waiting is not None:
+            return self._public_event(waiting)
+        running = self._latest_running(
+            events,
+            action_id,
+            after_sequence=plan_sequence,
+            attempt=attempt,
+        )
+        if running is not None:
+            return self._running_or_reconciliation(
+                session_id,
+                user_id,
+                plan.plan_id,
+                action_id,
+                running,
+                attempt,
+            )
+        blocked = self._blocked_step_reason(step)
+        if blocked is not None:
+            reason_code, reason = blocked
+            return self._persist_auto_skip(
+                session_id,
+                user_id,
+                step,
+                "need_action",
+                reason_code,
+                reason,
+            )
+        if confirmed and waiting is None and step.requires_confirmation:
+            return self._persist_rejection(
+                session_id,
+                user_id,
+                step,
+                "confirmation_not_pending",
+                "action has no current pending confirmation",
             )
 
         action = self._action_from_step(

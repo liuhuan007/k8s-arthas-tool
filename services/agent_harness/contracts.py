@@ -156,6 +156,13 @@ EVIDENCE_TYPES = frozenset(
 EVIDENCE_STATUSES = frozenset(
     {"success", "failed", "cancelled", "observed", "partial", "unavailable", "corrupt", "unknown"}
 )
+_CPU_PROFILE_HEADLINE_FIELDS = frozenset({
+    "headline_total_samples",
+    "headline_stack_count",
+    "headline_top_self_method",
+    "headline_top_self_percent",
+    "headline_unresolved_percent",
+})
 _CPU_RUN_ATTRIBUTE_FIELDS = frozenset(
     {
         "task_id",
@@ -171,7 +178,7 @@ _CPU_RUN_ATTRIBUTE_FIELDS = frozenset(
         "error_type",
         "failure_code",
     }
-)
+) | _CPU_PROFILE_HEADLINE_FIELDS
 _EVIDENCE_ATTRIBUTE_FIELDS = {
     **{evidence_type: _CPU_RUN_ATTRIBUTE_FIELDS for evidence_type in CPU_EVIDENCE_TYPES},
     "task_run": frozenset(
@@ -202,11 +209,8 @@ _EVIDENCE_ATTRIBUTE_FIELDS = {
         {
             "name", "path", "type", "format", "mime_type", "size", "sha256",
             "available", "status", "external_ref",
-            "headline_total_samples", "headline_stack_count",
-            "headline_top_self_method", "headline_top_self_percent",
-            "headline_unresolved_percent",
         }
-    ),
+    ) | _CPU_PROFILE_HEADLINE_FIELDS,
     "gc_log_facts": frozenset(
         {
             "name", "path", "type", "format", "mime_type", "size", "sha256",

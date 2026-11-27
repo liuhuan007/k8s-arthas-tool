@@ -14,7 +14,13 @@ from services.agent_harness.report_writer import (
     ReportDataCorruptError,
     ReportGenerationError,
     ReportWriter,
+    _contains_unsafe_model_text,
     _external_report_sections,
+    _validate_narrative_text,
+)
+from services.agent_harness.report_context import (
+    ReportContextError,
+    _safe_correlation_text,
 )
 from services.agent_harness.case_promoter import CasePromotionError, CasePromoter
 from services.agent_harness.session_store import AgentSessionStore
@@ -187,6 +193,20 @@ def report_env(tmp_path, monkeypatch):
 
 def _writer(database, store, gateway=None):
     return ReportWriter(database=database, session_store=store, model_gateway=gateway)
+
+
+@pytest.mark.parametrize("text", ["//srv/share/profile.txt", "/srv//share/profile.txt"])
+def test_report_text_guards_reject_repeated_slash_paths(text):
+    with pytest.raises(ReportDataCorruptError):
+        _validate_narrative_text(text)
+    with pytest.raises(ReportContextError):
+        _safe_correlation_text(text)
+
+
+def test_report_text_guards_allow_java_method_paths():
+    text = "com/example/Hot.spinCpu"
+    assert _contains_unsafe_model_text(text) is False
+    assert _safe_correlation_text(text) == text
 
 
 def test_not_generated_is_virtual_and_owner_filtered(report_env):
