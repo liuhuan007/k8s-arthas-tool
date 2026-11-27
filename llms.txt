@@ -27,7 +27,7 @@
 
 ### 1. MCP over stdio —— 本地 Agent 客户端首选
 
-`[repo] services/mcp_server.py`，MCP Server 名为 `arthas-diagnosis`。该 stdio 面暴露全部 21 个工具，**仅适用于可信同机或内网客户端**；下文 HolmesGPT 的四工具白名单属于客户端过滤，不是服务端权限边界。
+`[repo] services/mcp_server.py`，MCP Server 名为 `arthas-diagnosis`。该 stdio 面暴露全部 21 个工具，**仅适用于可信同机或内网客户端**；下文 HolmesGPT 的四工具白名单属于客户端过滤，不是服务端权限边界。受治理工具与 Evidence Hub 默认要求可信身份；单租户 PoC 必须同时设置有效的 `MCP_STDIO_USER_ID` 与 `MCP_STDIO_REGISTRATION_ID`，缺任一项都会 fail closed。
 
 ```bash
 python services/mcp_server.py     # 需先 pip install "mcp>=1.0,<2"（2.x 移除了本服务用的 1.x Server API）
@@ -39,7 +39,7 @@ python services/mcp_server.py     # 需先 pip install "mcp>=1.0,<2"（2.x 移�
 `diagnosis_list_sessions`、`diagnosis_get_evidence_bundle`、`diagnosis_get_scope_context`、`diagnosis_submit_analysis`。
 已验证工具加载、健康检查与四个工具的原生调用；证据 ID 校验、`external_mcp` 来源和人工确认标记均保留。
 完整配置与 Windows 注意事项见 `[repo] docs/references/holmesgpt-integration.md`。
-这证明传输与治理闭环可用，**不等于真实 LLM 诊断质量已验收**；平台主动向 HolmesGPT 推送任务的 webhook / SSE 尚未实现。
+这证明传输与治理闭环可用，**不等于真实 LLM 诊断质量已验收**。平台已实现通用的 `evidence_bundle_ready` Webhook 通知，但 HolmesGPT 自动领单的专用 webhook / SSE 尚未实现。
 
 ### 2. MCP over HTTP —— 远端 Agent 首选
 
@@ -70,9 +70,9 @@ python services/mcp_server.py     # 需先 pip install "mcp>=1.0,<2"（2.x 移�
 
 `[repo] api/mcp_standard.py`。**同时需要**登录会话**和**一个自有稳定作用域令牌（`token_id` 查询参数）；只返回该令牌 allowlist 内的工具。
 
-工具发现和 `diagnosis_*` 证据工具调用**不要求实时 Pod**，但仍校验令牌归属、启用/过期状态、allowlist 与稳定作用域；其他工具调用必须成功解析实时目标，无降级旁路。错误契约：无效稳定作用域为 HTTP 409 + `mcp_scope_invalid`，目标越权为 403 + `mcp_scope_forbidden`，目标缺失或解析失败为 409 + `mcp_scope_target_unavailable`。
+工具发现、`diagnosis_*` 证据工具和受治理 `profiler_cpu` 调用**不要求实时 Pod**，但仍校验令牌归属、启用/过期状态、allowlist 与稳定作用域；其他工具调用必须成功解析实时目标，无降级旁路。错误契约：无效稳定作用域为 HTTP 409 + `mcp_scope_invalid`，目标越权为 403 + `mcp_scope_forbidden`，目标缺失或解析失败为 409 + `mcp_scope_target_unavailable`。
 
-平台 MCP 工具自身返回结构化错误：连接不可用为 `status=need_action` + `connection_unavailable`，工具执行异常为 `status=failed` + `tool_execution_failed`，证据服务异常为 `status=failed` + `evidence_hub_failed`，Arthas 返回失败为 `status=failed` + `arthas_command_failed`，Arthas 要求确认为 `status=needs_confirmation` + `arthas_confirmation_required`，采样或线程 dump 采集失败为 `status=failed` + `artifact_collection_failed`。这些结果不回显内部 `connection_id`、原始命令、密钥、地址、底层 message 或原始异常/解析详情；详细原因只保留在服务端日志，成功诊断输出与结构化 facts 不受影响。
+平台 MCP 工具自身返回结构化错误：连接不可用为 `status=need_action` + `connection_unavailable`，工具执行异常为 `status=failed` + `tool_execution_failed`，证据服务异常为 `status=failed` + `evidence_hub_failed`，Arthas 返回失败为 `status=failed` + `arthas_command_failed`，Arthas 要求确认为 `status=needs_confirmation` + `arthas_confirmation_required`。受治理 CPU 采样以 `needs_confirmation` / `running` / `evidence` 返回，并携带与 Task Center 一致的 `run_id`；`thread_dump` 尚未接入适配器，返回 `execution_adapter_missing`。这些结果不回显内部 `connection_id`、原始命令、密钥、地址、底层 message 或原始异常/解析详情；详细原因只保留在服务端日志，成功诊断输出与结构化 facts 不受影响。
 
 ```
 [HTTP] GET  /api/mcp/v1/tools?token_id=<id>              # 列出可用工具
@@ -82,7 +82,7 @@ python services/mcp_server.py     # 需先 pip install "mcp>=1.0,<2"（2.x 移�
 
 ### 4. 完整 REST API（人工工作台与深度集成）
 
-304 条路由，分布在下列蓝图。除非需要 MCP 未覆盖的能力，Agent 应优先用上面三条路径。
+当前 Flask 应用注册的路由分布在下列蓝图。除非需要 MCP 未覆盖的能力，Agent 应优先用上面三条路径。
 
 | 前缀 | 蓝图 | 职责 |
 |---|---|---|
@@ -112,13 +112,13 @@ Agent 会话与诊断推进：
 
 ## 安全边界：受治理动作链（**Agent 必读**）
 
-任何入口——诊断中心页面、Agent 计划、MCP 受控调用——的真实执行都**必须**收敛到这一条链，不存在旁路：
+任何入口——诊断中心页面、Agent 计划、MCP 受控调用——的真实执行都**必须**收敛到这一条链；尚未适配的工具应 fail closed，不得另建执行旁路：
 
 ```
 CapabilityRegistry → SafetyGate → ActionExecutor → Task Center → task_logs.id（对外 run_id）→ Evidence
 ```
 
-**当前实现缺口（Agent 必读）**：上述是治理契约，但当前 MCP 采集工具仍直接调用 Arthas/`ProfilerWorkflow`，尚未普遍接收持久化 `session_id` / `action_id`，也不产生 Task Center `run_id`；其中 `profiler_cpu` 与 `thread_dump` 还直接实例化 `ProfilerWorkflow`。外部 Agent 当前应只通过 `diagnosis_*` 读取证据、回传分析，不得把 MCP 采集分支当作受治理入口；`confirmed=true` 不等于通过 SafetyGate。统一适配仍需受信用户/注册身份、动作与工具匹配校验，以及 `thread_dump` 的 Task Center 执行适配。
+**当前实现边界（Agent 必读）**：MCP `profiler_cpu` 已接入上述治理链，只接受持久化 `session_id` / `action_id` 与确认位；传输层注入用户和 token registration 身份，ActionExecutor 在锁内校验 `registration_id:tool_name` 与计划动作完全一致，并复用确认、幂等、`run_id` 和 Evidence。调用方不能覆盖目标、`duration`、`event` 或输出格式；stdio/无身份调用被拒绝。MCP `thread_dump` 尚无 Task Center 适配器，显式返回 `execution_adapter_missing`，不会采样。`jvm_dashboard`、`thread_top`、`thread_stack`、`deadlock_detect`、`memory_info`、`jvm_info`、`trace_method`、`watch_method`、`jad_class`、`search_class`、`stack_trace`、`monitor_method`、`execute_arthas` 这 13 个旧版 MCP 直连工具在解析连接前统一 fail closed，返回 `governed_execution_required`；它们只能通过 Task Center 中已注册且获授权的诊断计划执行。外部 Agent 应只通过 `diagnosis_*` 读取证据、回传分析；`confirmed=true` 本身不等于通过 SafetyGate。
 
 含义与后果：
 
@@ -127,7 +127,7 @@ CapabilityRegistry → SafetyGate → ActionExecutor → Task Center → task_lo
   - 低风险自动执行集：`jvm_dashboard`、`thread_top`、`thread_stack`、`jvm_info`
   - `profiler_cpu` 属中风险，**必须经用户显式确认**，Agent 不得自主执行
   - 确认卡由服务端下发 `action_id`；客户端只能提交确认，**不得改写参数或目标**
-- **幂等**：同一已持久化 `action_id` 的并发、重复确认或页面重试，最多产生一个真实 run；重放已完成请求返回原终态，不再次执行。
+- **幂等**：同一已持久化 `action_id` 的并发、重复确认或页面重试，最多产生一个真实 run；重放已完成请求返回原终态，不再次执行。重放前仍重新校验当前角色、能力与稳定作用域授权；授权已撤销或作用域改变时返回持久化拒绝，不沿用旧成功。
 - **模型输出不是事实**。报告强制分层为 `facts` / `inferences` / `unresolved_items`；模型或角色产生的文本只能作为 `inference`，不能独立成为事实。
 - **不得泄露**：公共 API、AgentEvent、Evidence 与报告中都不允许出现 MCP token、模型密钥、`connection_id`、原始敏感命令输出或 provider 错误详情。
 
@@ -145,7 +145,7 @@ CapabilityRegistry → SafetyGate → ActionExecutor → Task Center → task_lo
 
 **GC 事实落库**：`/api/gc/analyze` 在请求体带 `session_id` 时，会把解析出的 `gc_log_facts` 写入该会话 Evidence 并返回 `evidence_id`；它仍不产生 Task Center `run_id`——这是对日志文本的分析，不是受治理的命令执行（与 `/api/gc/download` 同口径审计）。`/api/gc/*` 路由定义在 `server.py` 而非独立蓝图，早期文档与索引曾因此漏记。
 
-**主动发现与自动预检**：`[repo] services/anomaly_detector.py` 的阈值检测命中 warning 及以上异常、且不在 15 分钟冷却窗口时，委托 `[repo] services/agent_harness/evidence_hub.py` 幂等创建诊断会话并推进低风险预检；结果经 WebSocket 事件 `proactive_diagnosis_brief` 与可选 Webhook（`AGENT_WEBHOOK_URLS`）推送。外部 Agent 可从 `diagnosis_list_sessions` / `diagnosis_get_evidence_bundle` / REST `bundle` 拉取脱敏证据，再经 `diagnosis_submit_analysis` / REST `feedback` 回传；回传的 `supporting_evidence_ids` 必须真实存在于当前会话，`suggested_actions` 只接受能力 ID + 参数形式。已有报告时，回传会生成新版本；外部结论只作为带来源和当前计划证据引用的 `inference`，无有效引用则进入 `unresolved_items`，不改写 `facts` 或确定性关联结论；响应返回 `report_status` / `report_id` / `report_version`。
+**主动发现与自动预检**：`[repo] services/anomaly_detector.py` 的阈值检测命中 warning 及以上异常、且不在 15 分钟冷却窗口时，委托 `[repo] services/agent_harness/evidence_hub.py` 幂等创建诊断会话并推进低风险预检；结果经 WebSocket 事件 `proactive_diagnosis_brief` 与可选 Webhook（`AGENT_WEBHOOK_URLS`）推送。分析回传或新增证据时广播 `agent_session_update`；WebSocket 客户端将这两种消息分别映射为同名 `window.CustomEvent`，诊断工作台无需刷新即可更新简报与当前会话。外部 Agent 可从 `diagnosis_list_sessions` / `diagnosis_get_evidence_bundle` / REST `bundle` 拉取脱敏证据，再经 `diagnosis_submit_analysis` / REST `feedback` 回传；回传的 `supporting_evidence_ids` 必须真实存在于当前会话，`suggested_actions` 只接受能力 ID + 参数形式。已有报告时，回传会生成新版本；外部结论只作为带来源和当前计划证据引用的 `inference`，无有效引用则进入 `unresolved_items`，不改写 `facts` 或确定性关联结论；响应返回 `report_status` / `report_id` / `report_version`。
 
 因此 Agent 可以自主完成：低风险快照采集与编排、collapsed 热点归因、线程状态与死锁/锁竞争分析、GC 暂停与吞吐分析（在有日志文本时）、heap dump 的按类浅层排名与 retained top-N、阈值型异常检测、跨 Pod 横向对比、证据归集与报告骨架生成。
 Agent **不应**声称能自主完成：JFR 分析、泄漏的**业务归因**（retained 排名只是线索，"这个 HashMap 为什么涨"需要业务语义）、锁竞争的**业务因果**判断。给出这类结论时必须注明证据缺口。
@@ -158,12 +158,12 @@ Agent **不应**声称能自主完成：JFR 分析、泄漏的**业务归因**�
 
 `[repo] services/mcp_server.py`
 
-- **JVM 概览与线程**：`jvm_dashboard`、`jvm_info`、`memory_info`、`thread_top`、`thread_stack`、`thread_dump`、`deadlock_detect`、`stack_trace`
-- **方法级观测**：`trace_method`（调用链耗时）、`watch_method`（入参/返回/异常）、`monitor_method`（方法统计）、`jad_class`（反编译）、`search_class`
-- **采样**：`profiler_cpu`（async-profiler CPU 采样；默认 `output_format=collapsed` 并返回结构化热点事实，`html` 可显式选择以取火焰图；**需确认**）、`thread_dump`（返回死锁环、锁竞争排名、状态分布等结构化事实）
-- **Kubernetes**：`pod_metrics`、`pod_status`
+- **JVM 概览与线程**：`jvm_dashboard`、`jvm_info`、`memory_info`、`thread_top`、`thread_stack`、`deadlock_detect`、`stack_trace`（仅保留工具发现；MCP 直连返回 `governed_execution_required`，须走 Task Center）
+- **方法级观测**：`trace_method`（调用链耗时）、`watch_method`（入参/返回/异常）、`monitor_method`（方法统计）、`jad_class`（反编译）、`search_class`（仅保留工具发现；MCP 直连返回 `governed_execution_required`，须走 Task Center）
+- **采样**：`profiler_cpu`（受治理 CPU 采样；只接受持久化诊断上下文，需确认，产出 collapsed 与受治理 Evidence；MCP 不提供 `output_format` 覆盖）、`thread_dump`（结构化解析能力已具备，但 MCP 执行适配尚未接入，调用返回 `execution_adapter_missing`）
+- **Kubernetes**：`pod_metrics`、`pod_status`（结构化只读 Pod 信息）
 - **证据上下文与分析回传**：`diagnosis_list_sessions`、`diagnosis_get_evidence_bundle`、`diagnosis_get_scope_context`、`diagnosis_submit_analysis`（支持外部 Agent 拉取脱敏证据并回传经 `evidence_id` 校验的分析建议）
-- **兜底**：`execute_arthas`
+- **兜底**：`execute_arthas`（已禁用直连，返回 `governed_execution_required`）
 
 ### 诊断能力（`diagnosis_capabilities`，14 条）
 
@@ -182,7 +182,7 @@ Agent **不应**声称能自主完成：JFR 分析、泄漏的**业务归因**�
 jvm_dashboard → thread_top → thread_stack → jvm_info → profiler_cpu
 ```
 
-前四步低风险自动执行，`profiler_cpu` 中风险需确认。受治理链的采样产物为 **collapsed**（解析为结构化事实后进入 Evidence 与报告）；需要可视化火焰图时，当前只能使用既有诊断/任务中心路径。MCP 旧 `profiler_cpu` 直连分支仍支持 `output_format=html`，但它不属于上述受治理链（见「当前实现缺口」），不能作为 Agent 自主采样入口。若 Profiler 被拒绝或不可用，仍会产出**降级报告**，但必须标记 `cpu_profile` 缺失、降低置信度并列出下一步。
+前四步低风险自动执行，`profiler_cpu` 中风险需确认。受治理链的采样产物为 **collapsed**（解析为结构化事实后进入 Evidence 与报告）；需要可视化火焰图时，当前只能使用既有诊断/任务中心路径。MCP `profiler_cpu` 与 REST 共用同一 ActionExecutor，确认、重放与 `run_id` 语义一致，且不能通过 `output_format=html` 旁路。Task Center 保留 ActionExecutor 所需的内部 CPU 适配器，但只接受进程内受信 Agent 执行上下文与完整持久化动作引用；通用 `mcp_tool` 请求即使伪造这些字段也会 fail closed。若 Profiler 被拒绝或不可用，仍会产出**降级报告**，但必须标记 `cpu_profile` 缺失、降低置信度并列出下一步。
 
 ### 诊断角色（13 个，`published`）
 
@@ -190,7 +190,7 @@ jvm_dashboard → thread_top → thread_stack → jvm_info → profiler_cpu
 
 **能力绑定**：角色侧 `skill` / `mcp_tool` / `tool` 已映射到能力网关的 `diagnosis_capability` / `mcp_tool` / `platform_tool`（含 `tool_package`、`script_template`）命名空间。无法绑定的请求会进入 `unbound_capability_requests` 并暴露原因，不会静默生成空计划。症状分类由 `[repo] data/config/agents/diagnosis/ontology.json` 驱动（19 实体类型 / 13 关系类型 / 5 意图 / 9 症状）。
 
-**发布状态评估（2026-11-22）**：13 个角色均保持 `published`——`REQUIRED_PRODUCTION_ROLE_KEYS` 与症状路由按这一集合约定，降级会直接改变生产路由契约。其中 cpu-performance / application-performance / gc / thread-concurrency / memory-oom 有 `services/evidence_parsers/` 结构化事实支撑；log-analysis / k8s-workload 依赖 `container_log` / `kubernetes_event` 轻量适配；system-resource / inspection 的 `tool_refs` 尚无注册实现来源，计划中会以 `unbound_capability_requests` 显式暴露，不会静默执行。`published` 只表示可被症状路由命中，不表示对应诊断域已端到端可用。
+**发布状态评估（2026-11-26）**：13 个角色均保持 `published`——`REQUIRED_PRODUCTION_ROLE_KEYS` 与症状路由按这一集合约定，降级会直接改变生产路由契约，不能只改 YAML。专用工件解析器直接支撑 cpu-performance / memory-oom / gc / thread-concurrency；application-performance 复用 collapsed、线程等已有证据事实，没有独立的应用延迟解析器。jvm-diagnosis 由真实 MCP 工具支撑；log-analysis / k8s-workload 使用 `container_log` / `kubernetes_event` 轻量证据适配，不等同于 `services/evidence_parsers/` 的专用解析器；diagnosis-orchestrator / report-correlation / knowledge-memory 属于编排、报告与记忆职责，不以专用工件解析器为发布前提。system-resource / inspection 的 `tool_refs` 尚无生产 provider 注册来源；生产一致性测试使用真实目录转换器与新建 schema 的种子数据，证明角色声明可解析并绑定到目录选项，不证明这些工具已可执行。普通 Task Center 目录仍排除不可用的 draft 工具；需要时由 `unbound_capability_requests` 或不可用原因码显式暴露。`published` 只表示可被症状路由命中，不表示对应诊断域已端到端可用；若要按解析器成熟度收敛角色，须同步迁移生产角色集合、症状路由、绑定测试和文档。
 
 ---
 

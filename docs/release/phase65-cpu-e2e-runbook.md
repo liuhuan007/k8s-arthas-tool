@@ -119,7 +119,7 @@ jvm_dashboard -> thread_top -> thread_stack -> jvm_info -> profiler_cpu
 - `task_logs.id == API run_id == Evidence.run_id/source run ref`。
 - Profiler 产生非空、可解析的 collapsed 产物；harness 从确认响应取得 `profiler_task_id`，并通过公共 `/api/profile/<profiler_task_id>/download` 下载，禁止把 Evidence 内部 `data/profiler/...` 路径当作 URL。harness 用 `services/evidence_parsers` 解析该产物，并要求 top self 方法命中 `E2E_EXPECTED_HOT_METHOD_REGEX`，解析事实以 `artifacts/cpu-profile-facts.json` 入 bundle。
 - thread stack、Evidence 或报告中命中固定热点方法。
-- 报告响应必须从 `report.report_json` 解包，并分离 `facts`、`inferences`、`unresolved_items`；每个 fact 有 Evidence source。
+- 报告响应必须从 `report.report_json` 解包，并分离 `facts`、`inferences`、`unresolved_items`；每个 fact 有 Evidence source。报告投影与 `report_json` 的 `generation_mode` 都必须是 `model_gateway`，且两层 `version` 都必须为 `1`；确定性兜底报告、非首版报告、无 Evidence 来源的 fact，以及未在 facts 中命中固定热点方法的报告均判定为 `FAIL`。
 - stable service scope 下，harness 调用 `/memory-candidates` 两次验证候选始终为 `pending_review`、同一 candidate ID 且第二次不重复追加；不得自动 confirmed。
 - 公共输出和 bundle 不含 password、secret、token、authorization、cookie 或 connection id。
 

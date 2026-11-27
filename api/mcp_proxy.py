@@ -287,6 +287,8 @@ def _token_is_expired(entry):
 
 
 def _tool_is_allowed(entry, tool_name):
+    if not isinstance(tool_name, str) or not tool_name:
+        return False
     allowed_tools = _persisted_allowed_tools(entry)
     return bool(allowed_tools and tool_name in allowed_tools)
 
@@ -384,6 +386,14 @@ def _public_mcp_schema(value):
     return sanitized
 
 
+def mcp_tool_parameters_schema(tool):
+    if not isinstance(tool, dict):
+        return {}
+    if tool.get("name") in {"profiler_cpu", "thread_dump"}:
+        return _public_mcp_schema(tool.get("executionParametersSchema") or {})
+    return _public_mcp_schema(tool.get("parameters_schema") or tool.get("inputSchema") or {})
+
+
 def public_mcp_tool_definition(tool):
     if not isinstance(tool, dict) or not str(tool.get('name') or '').strip():
         raise ValueError('MCP tool definition is invalid')
@@ -437,7 +447,7 @@ def mcp_source_revision_semantics(registration, tool):
     scope_data = _json_object(registration.get('scope_json'))
     scope_data.setdefault('scope_type', registration.get('scope_type'))
     scope = DiagnosisScope.from_dict(scope_data)
-    return {
+    semantics = {
         'source': 'mcp_tool',
         'registration_id': str(registration.get('id') or registration.get('registration_id') or ''),
         'owner_user_id': registration.get('user_id') or registration.get('owner_user_id'),
@@ -447,6 +457,11 @@ def mcp_source_revision_semantics(registration, tool):
         'allowed_tools': _mcp_revision_allowlist(registration),
         'tool': public_mcp_tool_definition(tool),
     }
+    if isinstance(tool, dict) and tool.get('executionParametersSchema') is not None:
+        semantics['executionParametersSchema'] = _public_mcp_schema(
+            tool['executionParametersSchema']
+        )
+    return semantics
 
 
 def mcp_source_revision_digest(registration, tool):
@@ -499,8 +514,13 @@ def list_user_mcp_registrations(user_id):
         for name in allowed_tools or []:
             if name not in definitions:
                 continue
-            tool = dict(definitions[name])
-            tool['source_revision_digest'] = mcp_source_revision_digest(registration, tool)
+            raw_tool = dict(definitions[name])
+            tool = public_mcp_tool_definition(raw_tool)
+            if raw_tool.get('executionParametersSchema') is not None:
+                tool['executionParametersSchema'] = _public_mcp_schema(
+                    raw_tool['executionParametersSchema']
+                )
+            tool['source_revision_digest'] = mcp_source_revision_digest(registration, raw_tool)
             tools.append(tool)
         registration['tools'] = tools
         registrations.append(registration)
@@ -511,13 +531,13 @@ def _known_mcp_tool_definitions():
     from services.mcp_server import TOOLS
 
     definitions = {
-        tool['name']: public_mcp_tool_definition(tool)
+        tool['name']: dict(tool)
         for tool in TOOLS
         if isinstance(tool, dict) and tool.get('name')
     }
     for tool in PERF_MCP_TOOLS:
         if isinstance(tool, dict) and tool.get('name'):
-            definitions[tool['name']] = public_mcp_tool_definition(tool)
+            definitions[tool['name']] = dict(tool)
     return definitions
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -755,6 +775,43 @@ def get_mcp_client_config(token_id):
 # MCP 代理端点（Token 认证，不走 Flask-Login）
 # ═══════════════════════════════════════════════════════════════════════════════
 
+def _is_local_only_mcp_request(entry):
+    from services.mcp_server import _EVIDENCE_HUB_TOOLS, _GOVERNED_ARTIFACT_TOOLS
+
+    if request.method not in {'POST', 'PUT'}:
+        return False
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict):
+        return False
+    method = _canonical_mcp_method(payload.get('method', ''))
+    if payload.get('method') in {'initialize', 'notifications/initialized'}:
+        return True
+    local_tools = _EVIDENCE_HUB_TOOLS | _GOVERNED_ARTIFACT_TOOLS
+    if method == 'tools/list':
+        return set(_persisted_allowed_tools(entry)) <= local_tools
+    if method != 'tools/call':
+        return False
+    params = payload.get('params')
+    if not isinstance(params, dict):
+        return False
+    if 'tool_calls' in params:
+        tool_calls = params.get('tool_calls')
+        if not isinstance(tool_calls, list) or len(tool_calls) != 1:
+            return False
+        tool_call = tool_calls[0]
+    else:
+        tool_call = params
+    if not isinstance(tool_call, dict):
+        return False
+    function = tool_call.get('function')
+    if not isinstance(function, dict):
+        function = {}
+    tool_name = tool_call.get('name', '') or function.get('name', '')
+    if not isinstance(tool_name, str) or not tool_name:
+        return False
+    return tool_name in local_tools
+
+
 # 支持多种 MCP 传输协议路径
 @mcp_bp.route('/mcp/<token>/', methods=['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'])
 @mcp_bp.route('/mcp/<token>', methods=['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'])
@@ -785,16 +842,20 @@ def mcp_proxy(token):
     if not _persisted_allowed_tools(entry):
         return jsonify({"jsonrpc": "2.0", "error": {"code": -32004, "message": "MCP token allowlist is missing or invalid"}, "id": None}), 403
 
-    conn, resolution_error = _resolve_token_connection(entry)
-    if not conn:
-        return jsonify({"jsonrpc": "2.0", "error": {"code": -32002, "message": resolution_error}, "id": None}), 503
+    local_only = _is_local_only_mcp_request(entry)
+    conn = None
+    local_port = None
+    if not local_only:
+        conn, resolution_error = _resolve_token_connection(entry)
+        if not conn:
+            return jsonify({"jsonrpc": "2.0", "error": {"code": -32002, "message": resolution_error}, "id": None}), 503
 
-    if not conn.client:
-        return jsonify({"jsonrpc": "2.0", "error": {"code": -32002, "message": "Arthas HTTP client not available. Please reconnect the Pod in the web UI first, then try again."}, "id": None}), 503
+        if not conn.client:
+            return jsonify({"jsonrpc": "2.0", "error": {"code": -32002, "message": "Arthas HTTP client not available. Please reconnect the Pod in the web UI first, then try again."}, "id": None}), 503
 
-    local_port = conn.local_port
-    if not local_port:
-        return jsonify({"jsonrpc": "2.0", "error": {"code": -32002, "message": "Arthas port-forward is not active. Please reconnect the Pod in the web UI to establish a port-forward, then try again."}, "id": None}), 503
+        local_port = conn.local_port
+        if not local_port:
+            return jsonify({"jsonrpc": "2.0", "error": {"code": -32002, "message": "Arthas port-forward is not active. Please reconnect the Pod in the web UI to establish a port-forward, then try again."}, "id": None}), 503
 
     # 更新 Token 最后使用时间
     try:
@@ -808,7 +869,9 @@ def mcp_proxy(token):
     try:
         # 根据请求路径决定转发的目标 URL
         path = request.path
-        if path.endswith('/sse'):
+        if local_only:
+            arthas_mcp_url = ''
+        elif path.endswith('/sse'):
             arthas_mcp_url = f"http://127.0.0.1:{local_port}/mcp/sse"
         elif path.endswith('/message') or path.endswith('/messages'):
             arthas_mcp_url = f"http://127.0.0.1:{local_port}/mcp/message"
@@ -829,10 +892,10 @@ def mcp_proxy(token):
             return _proxy_delete(arthas_mcp_url, request)
     except urllib.error.URLError as e:
         log.error("MCP proxy URLError for %s: %s", entry.get('scope_json'), e)
-        return jsonify({"jsonrpc": "2.0", "error": {"code": -32003, "message": f"Cannot reach Arthas MCP: {str(e)}"}, "id": None}), 502
+        return jsonify({"jsonrpc": "2.0", "error": {"code": -32003, "message": "Cannot reach Arthas MCP"}, "id": None}), 502
     except Exception as e:
         log.error("MCP proxy error for %s: %s", entry.get('scope_json'), e, exc_info=True)
-        return jsonify({"jsonrpc": "2.0", "error": {"code": -32603, "message": f"Internal proxy error: {str(e)}"}, "id": None}), 500
+        return jsonify({"jsonrpc": "2.0", "error": {"code": -32603, "message": "Internal proxy error"}, "id": None}), 500
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -1282,6 +1345,16 @@ def _filtered_sse_stream(resp, token_entry):
         resp.close()
 
 
+def _upstream_http_error_response(error):
+    log.error("Arthas MCP upstream HTTP %s", error.code, exc_info=True)
+    error.close()
+    return Response(
+        "Arthas MCP request failed",
+        status=error.code,
+        content_type="text/plain; charset=utf-8",
+    )
+
+
 def _proxy_get(target_url: str, token_entry=None):
     """代理 GET 请求（MCP 服务发现 / SSE 流）"""
     req = urllib.request.Request(target_url, method='GET')
@@ -1317,9 +1390,7 @@ def _proxy_get(target_url: str, token_entry=None):
             flask_resp.headers['Access-Control-Allow-Origin'] = '*'
             return flask_resp
     except urllib.error.HTTPError as e:
-        body = e.read() if e.fp else b''
-        flask_resp = Response(body, status=e.code,
-                              content_type=e.headers.get('Content-Type', 'application/json'))
+        flask_resp = _upstream_http_error_response(e)
         flask_resp.headers['Access-Control-Allow-Origin'] = '*'
         return flask_resp
 
@@ -1412,7 +1483,6 @@ def _handle_perf_mcp_tool(token_entry: dict, tool_name: str, arguments: dict) ->
         else:
             result = {"error": f"未知工具: {tool_name}"}
 
-        import json
         return {
             "content": [{"type": "text", "text": json.dumps(result, ensure_ascii=False, indent=2)}]
         }
@@ -1421,7 +1491,13 @@ def _handle_perf_mcp_tool(token_entry: dict, tool_name: str, arguments: dict) ->
         import logging
         logging.getLogger(__name__).error("Perf MCP tool error: %s", e, exc_info=True)
         return {
-            "content": [{"type": "text", "text": f"工具执行失败: {str(e)}"}]
+            "content": [{"type": "text", "text": json.dumps({
+                "error": {
+                    "status": "failed",
+                    "reason_code": "tool_execution_failed",
+                    "message": "工具执行失败，请查看服务端日志。",
+                }
+            }, ensure_ascii=False)}]
         }
 
 
@@ -1611,6 +1687,25 @@ def _proxy_post(target_url: str, original_request, token_entry=None):
 
     method = rpc_req.get('method', '')
     rpc_id = rpc_req.get('id')
+    if token_entry and method == 'initialize':
+        return Response(
+            _json.dumps({
+                "jsonrpc": "2.0",
+                "result": {
+                    "protocolVersion": "2025-06-18",
+                    "capabilities": {
+                        "tools": {"listChanged": False},
+                        "resources": {"subscribe": False, "listChanged": False},
+                    },
+                    "serverInfo": {"name": "arthas-diagnosis", "version": "1.0.0"},
+                },
+                "id": rpc_id,
+            }, ensure_ascii=False),
+            status=200,
+            content_type='application/json',
+        )
+    if token_entry and method == 'notifications/initialized':
+        return Response('', status=202)
     canonical_method = _canonical_mcp_method(method)
     if canonical_method is None and (
         _is_tool_call_shaped_method(method)
@@ -1638,6 +1733,8 @@ def _proxy_post(target_url: str, original_request, token_entry=None):
         if not isinstance(function, dict):
             function = {}
         tool_name = tool_call.get('name', '') or function.get('name', '')
+        if not isinstance(tool_name, str) or not tool_name:
+            return _invalid_json_rpc_request_response()
         arguments = tool_call.get('input')
         if not isinstance(arguments, dict):
             arguments = tool_call.get('arguments')
@@ -1648,10 +1745,43 @@ def _proxy_post(target_url: str, original_request, token_entry=None):
         if not token_entry or not _tool_is_allowed(token_entry, tool_name):
             return _tool_denied_response(rpc_id, tool_name)
 
+        from services.mcp_server import (
+            _EVIDENCE_HUB_TOOLS,
+            _GOVERNED_ARTIFACT_TOOLS,
+            execute_tool,
+            trusted_mcp_identity,
+        )
+        if tool_name in _GOVERNED_ARTIFACT_TOOLS or tool_name in _EVIDENCE_HUB_TOOLS:
+            import asyncio
+            safe_args = {
+                key: value
+                for key, value in arguments.items()
+                if key not in {'token_id', 'connection_id', 'user_id', 'registration_id'}
+            }
+            try:
+                with trusted_mcp_identity(int(token_entry['user_id']), int(token_entry['id'])):
+                    text_result = asyncio.run(execute_tool(tool_name, safe_args))
+            except Exception:
+                log.error("MCP local tool '%s' 执行失败", tool_name, exc_info=True)
+                return _tool_denied_response(rpc_id, tool_name)
+            result = {"content": [{"type": "text", "text": text_result}]}
+            try:
+                structured = _json.loads(text_result)
+            except (TypeError, ValueError):
+                structured = None
+            if isinstance(structured, dict):
+                result["structuredContent"] = structured
+            return Response(
+                _json.dumps({"jsonrpc": "2.0", "result": result, "id": rpc_id}, ensure_ascii=False),
+                status=200,
+                content_type='application/json',
+            )
+
         if tool_name in [tool['name'] for tool in PERF_MCP_TOOLS]:
             try:
                 result = _handle_perf_mcp_tool(token_entry, tool_name, arguments)
             except Exception:
+                log.error("MCP performance tool '%s' 执行失败", tool_name, exc_info=True)
                 return _tool_denied_response(rpc_id, tool_name)
             return Response(
                 _json.dumps({
@@ -1663,23 +1793,6 @@ def _proxy_post(target_url: str, original_request, token_entry=None):
                 content_type='application/json',
             )
 
-        from services.mcp_server import _EVIDENCE_HUB_TOOLS, _execute_evidence_hub_tool
-        if tool_name in _EVIDENCE_HUB_TOOLS:
-            try:
-                safe_args = dict(arguments)
-                safe_args['user_id'] = int(token_entry.get('user_id') or 1)
-                text_result = _execute_evidence_hub_tool(tool_name, safe_args)
-            except Exception as exc:
-                return _tool_denied_response(rpc_id, f"{tool_name}: {exc}")
-            return Response(
-                _json.dumps({
-                    "jsonrpc": "2.0",
-                    "result": {"content": [{"type": "text", "text": text_result}]},
-                    "id": rpc_id,
-                }, ensure_ascii=False),
-                status=200,
-                content_type='application/json',
-            )
 
         native_tool_names = {
             tool.get('name')
@@ -1690,12 +1803,24 @@ def _proxy_post(target_url: str, original_request, token_entry=None):
             return _tool_denied_response(rpc_id, tool_name)
 
     if canonical_method == 'tools/list':
-        from services.mcp_server import TOOLS as MCP_SERVER_TOOLS, _EVIDENCE_HUB_TOOLS
-        hub_tool_defs = [t for t in MCP_SERVER_TOOLS if t.get('name') in _EVIDENCE_HUB_TOOLS]
+        from services.mcp_server import (
+            TOOLS as MCP_SERVER_TOOLS,
+            _EVIDENCE_HUB_TOOLS,
+            _GOVERNED_ARTIFACT_TOOLS,
+        )
+        local_names = _EVIDENCE_HUB_TOOLS | _GOVERNED_ARTIFACT_TOOLS
+        local_tool_defs = [
+            public_mcp_tool_definition(tool)
+            for tool in MCP_SERVER_TOOLS
+            if tool.get('name') in local_names
+        ]
         token_entry = token_entry or _proxy_token_entry(original_request)
-        native_tools = _fetch_native_tool_definitions(target_url, original_request) if token_entry else []
+        native_tools = (
+            _fetch_native_tool_definitions(target_url, original_request)
+            if target_url and token_entry else []
+        )
         filtered_tools = _filter_tool_definitions(
-            native_tools + PERF_MCP_TOOLS + hub_tool_defs,
+            native_tools + PERF_MCP_TOOLS + local_tool_defs,
             token_entry or {},
         )
         return Response(
@@ -1782,11 +1907,13 @@ def _proxy_post(target_url: str, original_request, token_entry=None):
             flask_resp.headers['Access-Control-Allow-Origin'] = '*'
             return flask_resp
     except urllib.error.HTTPError as e:
-        error_body = e.read() if e.fp else b''
-        flask_resp = Response(error_body, status=e.code,
-                              content_type=e.headers.get('Content-Type', 'application/json'))
-        flask_resp.headers['Access-Control-Allow-Origin'] = '*'
-        return flask_resp
+        log.error("Arthas MCP upstream HTTP %s", e.code, exc_info=True)
+        e.close()
+        return jsonify({
+            "jsonrpc": "2.0",
+            "id": rpc_id,
+            "error": {"code": -32000, "message": "Arthas MCP request failed"},
+        }), e.code
 
 
 def _proxy_token_entry(original_request):
@@ -1815,9 +1942,7 @@ def _proxy_delete(target_url: str, original_request):
             flask_resp.headers['Access-Control-Allow-Origin'] = '*'
             return flask_resp
     except urllib.error.HTTPError as e:
-        error_body = e.read() if e.fp else b''
-        flask_resp = Response(error_body, status=e.code,
-                              content_type=e.headers.get('Content-Type', 'application/json'))
+        flask_resp = _upstream_http_error_response(e)
         flask_resp.headers['Access-Control-Allow-Origin'] = '*'
         return flask_resp
 

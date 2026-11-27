@@ -502,7 +502,9 @@ def test_standard_mcp_hub_call_does_not_require_a_live_pod(fresh_db, monkeypatch
     executed = []
 
     async def fake_execute(tool_name, arguments):
-        executed.append((tool_name, dict(arguments)))
+        from services.mcp_server import get_trusted_mcp_identity
+
+        executed.append((tool_name, dict(arguments), get_trusted_mcp_identity()))
         return "ok"
 
     monkeypatch.setattr(mcp_standard, "execute_tool", fake_execute)
@@ -515,7 +517,11 @@ def test_standard_mcp_hub_call_does_not_require_a_live_pod(fresh_db, monkeypatch
 
     assert response.status_code == 200
     assert response.get_json()["result"] == "ok"
-    assert executed == [("diagnosis_list_sessions", {"user_id": user_id})]
+    assert executed == [(
+        "diagnosis_list_sessions",
+        {},
+        {"user_id": user_id, "registration_id": token_id},
+    )]
 
 
 def test_standard_mcp_missing_pod_returns_structured_conflict(fresh_db, monkeypatch):
@@ -872,17 +878,7 @@ def test_proxy_post_sse_filters_allowlisted_tools_in_one_chunk(monkeypatch):
     ])
     monkeypatch.setattr(mcp_proxy.urllib.request, "urlopen", lambda *args, **kwargs: response)
 
-    app = Flask(__name__)
-    with app.test_request_context(
-        "/mcp/service-token",
-        method="POST",
-        json={"jsonrpc": "2.0", "method": "notifications/initialized", "id": 3},
-    ):
-        body = mcp_proxy._proxy_post(
-            "http://127.0.0.1:8563/mcp",
-            request,
-            token_entry=_token_entry(7),
-        ).get_data(as_text=True)
+    body = b''.join(mcp_proxy._filtered_sse_stream(response, _token_entry(7))).decode('utf-8')
 
     assert '"name": "jvm_dashboard"' in body
     assert '"name": "thread_top"' not in body

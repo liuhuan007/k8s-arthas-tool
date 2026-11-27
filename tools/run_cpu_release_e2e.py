@@ -392,6 +392,51 @@ class CpuReleaseHarness:
                 )
             if not all(key in report for key in ("facts", "inferences", "unresolved_items")):
                 return self._finish(FAIL, "report_layering_invalid", failed=["report_layers"])
+            if (
+                report_projection.get("generation_mode") != "model_gateway"
+                or report.get("generation_mode") != "model_gateway"
+            ):
+                return self._finish(
+                    FAIL,
+                    "report_not_model_generated",
+                    failed=["report_generation_mode"],
+                )
+            if (
+                type(report_projection.get("version")) is not int
+                or report_projection["version"] != 1
+                or type(report.get("version")) is not int
+                or report["version"] != 1
+            ):
+                return self._finish(
+                    FAIL,
+                    "report_version_not_initial",
+                    failed=["report_version"],
+                )
+            report_facts = report.get("facts")
+            if (
+                not isinstance(report_facts, list)
+                or not report_facts
+                or not all(
+                    isinstance(fact, dict)
+                    and isinstance(fact.get("evidence_ids"), list)
+                    and bool(fact["evidence_ids"])
+                    for fact in report_facts
+                )
+            ):
+                return self._finish(
+                    FAIL,
+                    "report_fact_evidence_missing",
+                    failed=["report_fact_evidence"],
+                )
+            if not re.search(
+                self.config.expected_hot_method_regex,
+                json.dumps(report_facts, ensure_ascii=False),
+            ):
+                return self._finish(
+                    FAIL,
+                    "report_hotspot_facts_missing",
+                    failed=["report_hotspot_facts"],
+                )
             if first_run_id not in set(report.get("evidence_run_ids") or []):
                 return self._finish(
                     FAIL,

@@ -32,7 +32,11 @@ def list_tools():
     if error_response:
         return error_response
     allowed = set(mcp_policy._persisted_allowed_tools(entry) or [])
-    tools = [_sanitize_tool(tool) for tool in TOOLS if tool.get('name') in allowed]
+    tools = [
+        mcp_policy.public_mcp_tool_definition(tool)
+        for tool in TOOLS
+        if tool.get('name') in allowed
+    ]
     return jsonify({
         "tools": tools,
         "count": len(tools),
@@ -56,18 +60,37 @@ def call_tool(tool_name):
         return jsonify({"error": f"未知工具: {tool_name}"}), 404
 
     d = request.json or {}
-    entry, resolution, error_response = _authorized_token(d, tool_name=tool_name)
+    from services.mcp_server import _EVIDENCE_HUB_TOOLS, _GOVERNED_ARTIFACT_TOOLS
+    governed = tool_name in _GOVERNED_ARTIFACT_TOOLS
+    entry, resolution, error_response = _authorized_token(
+        d,
+        tool_name=tool_name,
+        resolve_target=not governed and tool_name not in _EVIDENCE_HUB_TOOLS,
+    )
     if error_response:
         return error_response
     arguments = {
         key: value
         for key, value in d.items()
-        if key not in {'token_id', 'connection_id', 'user_id'}
+        if key not in {'token_id', 'connection_id', 'user_id', 'registration_id'}
     }
-    from services.mcp_server import _EVIDENCE_HUB_TOOLS
-    if tool_name in _EVIDENCE_HUB_TOOLS:
-        arguments['user_id'] = int(current_user.id)
-    else:
+    if governed or tool_name in _EVIDENCE_HUB_TOOLS:
+        from services.mcp_server import trusted_mcp_identity
+        try:
+            with trusted_mcp_identity(int(current_user.id), int(entry["id"])):
+                result = asyncio.run(execute_tool(tool_name, arguments))
+        except Exception as e:
+            log.error("MCP governed tool '%s' 调用失败: %s", tool_name, e, exc_info=True)
+            return jsonify({
+                "error": {
+                    "status": "failed",
+                    "reason_code": "tool_execution_failed",
+                    "message": "工具执行失败，请查看服务端日志。",
+                },
+                "tool": tool_name,
+            }), 500
+        return jsonify({"result": result, "tool": tool_name})
+    if tool_name not in _EVIDENCE_HUB_TOOLS:
         arguments['connection_id'] = resolution['connection_id']
 
     try:
@@ -138,15 +161,3 @@ def _authorized_token(payload, tool_name='', resolve_target=True):
             },
         }), 403 if forbidden else 409)
     return entry, resolution, None
-
-
-def _sanitize_tool(tool):
-    sanitized = json.loads(json.dumps(tool))
-    schema = sanitized.get('inputSchema') or {}
-    properties = schema.get('properties') if isinstance(schema, dict) else None
-    if isinstance(properties, dict):
-        properties.pop('connection_id', None)
-    required = schema.get('required') if isinstance(schema, dict) else None
-    if isinstance(required, list):
-        schema['required'] = [name for name in required if name != 'connection_id']
-    return sanitized

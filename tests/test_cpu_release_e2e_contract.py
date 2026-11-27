@@ -33,10 +33,16 @@ class FakeApi:
         *,
         plan_order: tuple[str, ...] | None = None,
         model_configs: list[dict] | None = None,
+        generation_mode: str = "model_gateway",
+        report_version: int = 1,
+        report_fact_text: str = "com.example.phase65.HotCpuApplication.spinCpu is hot",
     ) -> None:
         self.model_configs = (
             [{"id": 1, "is_enabled": 1}] if model_configs is None else model_configs
         )
+        self.generation_mode = generation_mode
+        self.report_version = report_version
+        self.report_fact_text = report_fact_text
         names = plan_order or (
             "jvm_dashboard",
             "thread_top",
@@ -137,9 +143,11 @@ class FakeApi:
         if path.endswith("/report"):
             report_json = {
                 "report_id": "report-1",
+                "version": self.report_version,
+                "generation_mode": self.generation_mode,
                 "facts": [
                     {
-                        "text": "hot method confirmed",
+                        "text": self.report_fact_text,
                         "evidence_ids": ["evidence-profiler"],
                     }
                 ],
@@ -159,6 +167,8 @@ class FakeApi:
                 "success": True,
                 "report": {
                     "report_id": "report-1",
+                    "version": self.report_version,
+                    "generation_mode": self.generation_mode,
                     "status": "generated",
                     "report_json": report_json,
                 },
@@ -294,6 +304,50 @@ def test_complete_fake_flow_validates_state_machine_without_claiming_real_g5(tmp
     artifact_entry = next(item for item in manifest["files"] if item["path"].endswith("cpu-profile.collapsed"))
     assert artifact_entry["size"] > 0
     assert len(artifact_entry["sha256"]) == 64
+
+
+@pytest.mark.parametrize(
+    ("generation_mode", "report_version", "reason_code", "failed_invariant"),
+    [
+        (
+            "deterministic_fallback",
+            1,
+            "report_not_model_generated",
+            "report_generation_mode",
+        ),
+        ("model_gateway", 2, "report_version_not_initial", "report_version"),
+    ],
+)
+def test_release_requires_first_model_generated_report(
+    tmp_path: Path,
+    generation_mode: str,
+    report_version: int,
+    reason_code: str,
+    failed_invariant: str,
+) -> None:
+    api = FakeApi(
+        generation_mode=generation_mode,
+        report_version=report_version,
+    )
+
+    result = CpuReleaseHarness(_config(tmp_path), api_client=api, kubectl=FakeKubectl()).run()
+
+    assert result.status == FAIL
+    assert result.exit_code == 1
+    assert result.reason_code == reason_code
+    assert result.failed_invariants == [failed_invariant]
+
+
+def test_report_hotspot_must_be_present_in_facts(tmp_path: Path) -> None:
+    result = CpuReleaseHarness(
+        _config(tmp_path),
+        api_client=FakeApi(report_fact_text="hot method confirmed"),
+        kubectl=FakeKubectl(),
+    ).run()
+
+    assert result.status == FAIL
+    assert result.reason_code == "report_hotspot_facts_missing"
+    assert result.failed_invariants == ["report_hotspot_facts"]
 
 
 def test_evidence_writer_can_record_file_already_in_bundle(tmp_path: Path) -> None:

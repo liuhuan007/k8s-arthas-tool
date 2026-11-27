@@ -40,12 +40,24 @@ REQUIRED_FACTS = (
     "mcp_scope_invalid",
     "mcp_scope_forbidden",
     "mcp_scope_target_unavailable",
+    "diagnosis_list_sessions",
+    "diagnosis_get_evidence_bundle",
+    "diagnosis_get_scope_context",
+    "diagnosis_submit_analysis",
+    "evidence_bundle_ready",
+    "proactive_diagnosis_brief",
+    "agent_session_update",
+    "POST /api/toolbox/probe-pod",
+    "POST /api/toolbox/cleanup-pod",
+    "diagnosis://sessions/<session_id>/evidence-bundle",
     "connection_unavailable",
     "tool_execution_failed",
     "evidence_hub_failed",
     "arthas_command_failed",
     "arthas_confirmation_required",
-    "artifact_collection_failed",
+    "execution_adapter_missing",
+    "governed_execution_required",
+    "needs_confirmation",
     "CapabilityRegistry → SafetyGate → ActionExecutor → Task Center",
     "facts",
     "inferences",
@@ -59,6 +71,24 @@ FORBIDDEN_PATTERNS = (
     r"BEGIN [A-Z ]*PRIVATE KEY",
     r"Bearer\s+[A-Za-z0-9_.\-]{20,}",
     r"(?i)(password|passwd|secret|api[_-]?key)\s*[:=]\s*['\"]?[A-Za-z0-9_\-]{8,}",
+)
+
+DOCUMENTED_ROUTES = (
+    ("GET", "/api/health"),
+    ("POST", "/api/auth/login"),
+    ("GET", "/api/mcp/v1/tools"),
+    ("POST", "/api/mcp/v1/tools/<tool_name>/call"),
+    ("POST", "/api/mcp/v1/execute"),
+    ("POST", "/api/toolbox/probe-pod"),
+    ("POST", "/api/toolbox/cleanup-pod"),
+    ("POST", "/api/gc/analyze"),
+    ("POST", "/api/gc/download"),
+    ("POST", "/api/gc/info"),
+    ("POST", "/api/agent/sessions"),
+    ("GET", "/api/agent/sessions"),
+    ("POST", "/api/agent/sessions/<session_id>/run"),
+    ("GET", "/api/agent/sessions/<session_id>/bundle"),
+    ("POST", "/api/agent/sessions/<session_id>/feedback"),
 )
 
 
@@ -113,6 +143,39 @@ def test_every_referenced_repo_path_exists():
     assert referenced, "应至少引用一个 [repo] 路径"
     missing = [path for path in referenced if not (PROJECT_ROOT / path).exists()]
     assert not missing, f"llms.txt 引用了不存在的仓库路径: {missing}"
+
+
+def test_documented_routes_exist_with_the_declared_methods():
+    missing = [
+        f"{method} {route}"
+        for method, route in DOCUMENTED_ROUTES
+        if not any(
+            rule.rule == route and method in rule.methods
+            for rule in app.url_map.iter_rules()
+        )
+    ]
+    assert not missing, f"llms.txt 声明的路由不存在或方法不匹配: {missing}"
+
+
+def test_documented_mcp_tool_inventory_matches_runtime():
+    from services.mcp_server import TOOLS
+
+    text = LLMS_TXT.read_text(encoding="utf-8")
+    section = text.split("### MCP 工具（", 1)[1].split("### 诊断能力", 1)[0]
+    declared_count = int(section.split(" 个）", 1)[0])
+    runtime_names = [tool["name"] for tool in TOOLS]
+
+    assert len(runtime_names) == len(set(runtime_names))
+    assert declared_count == len(runtime_names)
+    assert all(re.search(rf"`{re.escape(name)}`", section) for name in runtime_names)
+
+
+def test_rest_route_summary_does_not_pin_a_stale_absolute_count():
+    text = LLMS_TXT.read_text(encoding="utf-8")
+
+    assert not re.search(r"\d+\s*条路由", text), (
+        "路由总数会随注册变化；文档应描述蓝图边界并逐项校验关键路由"
+    )
 
 
 def test_document_leaks_no_credentials():

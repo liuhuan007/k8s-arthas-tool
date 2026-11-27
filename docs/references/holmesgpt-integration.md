@@ -20,15 +20,19 @@ MCP Server（`services/mcp_server.py`，21 个工具，含 4 个为外部 Agent 
 | 表面 | 位置 | 内容 | 适用 |
 |---|---|---|---|
 | stdio MCP Server | `python services/mcp_server.py` | 21 个工具：采集类 17 个 + `diagnosis_list_sessions` / `diagnosis_get_evidence_bundle` / `diagnosis_get_scope_context` / `diagnosis_submit_analysis` | 同机/可信环境，或经 Supergateway 转 HTTP |
-| REST 形 shim | `/api/mcp/v1/tools`、`/call` | 会话 + token 鉴权，按 token allowlist 过滤工具；`/execute` 已拒绝 | 工具发现与 `diagnosis_*` 证据工具不要求存活 Pod；采集类工具仍需实时目标，缺失时返回结构化 409 |
-| token 代理 | `/mcp/<token>`、`/mcp/<token>/sse`、`/message[s]` | **仅转发 Pod 内 Arthas MCP**，需先在 Web 端连上 Pod；不是平台工具面 | HolmesGPT 直连 Pod 内 Arthas 时用 |
+| REST 形 shim | `/api/mcp/v1/tools`、`/call` | 会话 + token 鉴权，按 token allowlist 过滤工具；`diagnosis_*` 不要求存活 Pod；受治理 `profiler_cpu` 复用持久化动作与 Task Center，不解析实时连接；其他采集类工具仍需实时目标 |
+| token 代理 | `/mcp/<token>`、`/mcp/<token>/sse`、`/message[s]` | 平台 Evidence Hub 与受治理 CPU 采样在本地执行；其他 native 工具转发 Pod 内 Arthas；不是所有工具都只是 Arthas 转发 |
 
-注意区分：`/mcp/<token>` 暴露的是 Pod 内 Arthas，不是 `diagnosis_*` 工具；
-外部 Agent 要拿证据包/回传结论，走 stdio 或 REST shim。
+`/mcp/<token>` 的 `diagnosis_*` 与 `profiler_cpu` 属于平台本地工具面；其他 native 工具可能转发到 Pod 内 Arthas。外部 Agent 取证优先使用四个 `diagnosis_*` 工具。
 
 ## 接入路径
 
-### A. stdio（推荐 PoC：同机、零代码改动）
+### A. stdio（仅限显式配置可信租户的同机 PoC）
+
+stdio 不再接受请求体 `user_id`。未配置可信身份时，四个 `diagnosis_*` 工具返回
+`trusted_identity_required`，不会读取 Evidence Hub。仅在同机、单租户可信环境中显式设置
+`MCP_STDIO_USER_ID` 与 `MCP_STDIO_REGISTRATION_ID`（均为正整数）；多租户或服务端部署应使用
+HTTP token 代理，不要用 stdio 环境变量代替服务端鉴权。
 
 HolmesGPT CLI 的 `~/.holmes/config.yaml`：
 
@@ -49,6 +53,8 @@ mcp_servers:
         SECRET_KEY: "{{ 与平台一致 }}"        # 模型凭据解密需要；不提供则跳过
         PYTHONUTF8: "1"                     # Windows 下避免中文 scope/JSON 编码异常
         PYTHONIOENCODING: "utf-8"
+        MCP_STDIO_USER_ID: "1"                # 仅可信单租户 PoC；多租户改用 HTTP token
+        MCP_STDIO_REGISTRATION_ID: "1"        # 审计来源标识，不是认证凭据
       health_check_tool: diagnosis_list_sessions  # config 内；以空参数调用，验证连接可用
     allowed_tools:                            # 客户端侧再收窄一次（fnmatch）
       - diagnosis_*
@@ -93,8 +99,7 @@ Windows 自定义 toolset 文件可用 `CUSTOM_TOOLSET_LOCATION` 指定，值必
 
 - HolmesGPT 官方对 stdio 在 K8s 的方案是 [Supergateway](https://github.com/supercorp-ai/supergateway)：
   独立 Pod 把 stdio 转成 `streamable-http`，Holmes 用 `mode: streamable-http` + `url` 连接。
-- 平台目前**没有**原生 streamable-http 工具端点（`/mcp/<token>` 只是 Arthas 转发）——
-  若要免 Supergateway，需要新增，属任务书 Milestone 2.5 的范围。
+- 平台原生 HTTP token 代理已实现（`/mcp/<token>`）；Supergateway 仍是纯 stdio 客户端在 K8s 中的可选包装方案。
 
 ## 回传闭环（Feedback 契约）
 
@@ -124,27 +129,24 @@ Windows 自定义 toolset 文件可用 `CUSTOM_TOOLSET_LOCATION` 指定，值必
 
 ## 治理边界（接入前必读）
 
-1. **stdio 面不带 token 白名单**——它暴露全部 21 个工具，只适合可信同机/内网；
-   要服务端白名单治理，走 token 面或等 Milestone 2.5 的 resources 端点。
+1. **stdio 身份必须显式配置**——未设置 `MCP_STDIO_USER_ID` 与
+   `MCP_STDIO_REGISTRATION_ID` 时 Evidence Hub 失败关闭；设置后仅访问该单一租户。
+   服务端白名单与多租户隔离必须走 HTTP token 面；MCP over HTTP 的 `resources/list` /
+   `resources/read` 按 Token 用户作用域校验证据资源。
 2. HolmesGPT 自带的 `kubernetes` 等 toolset 会绕过平台治理链直连集群，
    建议只启用本平台 toolset，把取数约束在平台已治理的证据内。
 3. HolmesGPT 用自己的 LLM 配置，不走平台 model gateway；结论一律按
    `external_mcp` 来源入库，不混入内置角色输出（P0-09 分层）。
 4. 集群/服务名含中文时平台侧 scope 匹配依赖 437dab6 的修复（UTF-8 字节比较），
    升级到该提交之后的版本再接入；计划阶段的 memory 目录段校验同样依赖 5504ae5。
-5. REST shim 已分离稳定作用域校验与实时目标解析：工具发现和 `diagnosis_*` 调用不依赖 Pod；
-   采集类工具在目标缺失/解析失败时返回 409 + `mcp_scope_target_unavailable`，越权为 403 +
-   `mcp_scope_forbidden`，无效稳定作用域为 409 + `mcp_scope_invalid`，不会降级或回传 500。
-6. **采样治理缺口尚未收口**：当前 MCP `profiler_cpu` / `thread_dump` 旧分支直接调用
-   `ProfilerWorkflow`，没有持久化诊断动作与 Task Center `run_id`；`confirmed=true` 只表示客户端
-   确认，不等于经过 SafetyGate。HolmesGPT 当前应仅使用四个 `diagnosis_*` 工具取证和回传，不应使用
-   这两个旧分支采样。统一接入需传受信身份、持久化 `session_id` / `action_id`、校验动作与工具匹配，
-   并为 `thread_dump` 补齐 Task Center 适配。
+5. REST shim 已分离稳定作用域校验与实时目标解析：工具发现、`diagnosis_*` 和受治理 `profiler_cpu` 不依赖 Pod；其他采集类工具在目标缺失/解析失败时返回 409 + `mcp_scope_target_unavailable`，越权为 403 + `mcp_scope_forbidden`，无效稳定作用域为 409 + `mcp_scope_invalid`，不会降级或回传 500。
+6. **CPU 采样治理已收口，线程 dump 尚未接入**：MCP `profiler_cpu` 只接受持久化 `session_id` / `action_id` 与确认位；用户和 registration 身份由认证传输层注入，ActionExecutor 在锁内匹配 `registration_id:tool_name`，随后复用 SafetyGate、Task Center `run_id`、Evidence 和幂等重放。Task Center 内部 CPU 适配器仅允许进程内受信 Agent 执行上下文和完整持久化动作引用，通用 `mcp_tool` 请求不能伪造该边界。`thread_dump` 尚无 Task Center 适配器，返回 `execution_adapter_missing`。其他 MCP 采集分支仍未统一接入该链；HolmesGPT 当前应只使用四个 `diagnosis_*` 工具取证和回传。
 
 ## 未就绪项
 
-- 触发方向（平台 → HolmesGPT 自动领单）：任务书 T2.6 的 webhook / SSE 尚未实现，
-  目前只能 `holmes ask` 手动触发，或由外部告警源（AlertManager 等）触发。
+- 触发方向（平台 → HolmesGPT 自动领单）：通用 `evidence_bundle_ready` Webhook 已实现，
+  但 HolmesGPT 自动领单的专用 webhook / SSE 尚未实现；目前只能 `holmes ask` 手动触发，
+  或由外部告警源（AlertManager 等）触发。
 - HolmesGPT 侧版本需支持 `mcp_servers` 新格式（url/config 分节）、stdio `config` 与 `allowed_tools`；
   本次实测版本为 0.47.0。
 - 尚需用 HolmesGPT 配置的真实模型执行一次 `holmes ask`，验证模型会选择工具、正确引用证据并生成

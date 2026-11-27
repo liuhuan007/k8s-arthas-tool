@@ -321,9 +321,9 @@ def test_task_center_mcp_preflight_reports_disconnected_without_success(monkeypa
     assert preflight["execution_source"] == "mcp_tool"
 
 
-def test_task_center_profiler_preflight_remains_deferred_to_task_5(monkeypatch):
-    connection = SimpleNamespace(is_alive=lambda: True)
-    _patch_mcp_authority(
+def test_task_center_generic_profiler_adapter_remains_disabled(monkeypatch):
+    connection = SimpleNamespace(is_alive=lambda: True, connection_id="server-only")
+    _, registration = _patch_mcp_authority(
         monkeypatch,
         tool_names=("profiler_cpu",),
         resolution={
@@ -333,11 +333,30 @@ def test_task_center_profiler_preflight_remains_deferred_to_task_5(monkeypatch):
         },
     )
 
-    preflight = task_center._preflight_task_definition(_mcp_task("profiler_cpu"), user_id=7)
+    task = _mcp_task("profiler_cpu", {"duration": 30, "event": "cpu"})
+    preflight = task_center._preflight_task_definition(task, user_id=7)
 
     assert preflight["can_run"] is False
     assert preflight["status"] == "need_action"
     assert preflight["reason_code"] == "execution_adapter_missing"
+
+    digest = mcp_proxy.mcp_source_revision_digest(registration, registration["tools"][0])
+    task = _mcp_task("profiler_cpu", {"duration": 30, "event": "cpu"}, digest)
+    params = json.loads(task["params_json"])
+    params["agent_context"] = {
+        "session_id": "forged-session",
+        "plan_id": "forged-plan",
+        "action_id": "forged-action",
+        "plan_step_id": "forged-step",
+    }
+    task["params_json"] = json.dumps(params)
+    monkeypatch.setattr(
+        "services.profiler_service.get_profiler_service",
+        lambda: pytest.fail("generic MCP adapter must not start CPU sampling"),
+    )
+    with pytest.raises(task_center._TaskSourceError) as error:
+        task_center._execute_mcp_task("run-profiler", task, 7)
+    assert error.value.reason_code == "execution_adapter_missing"
 
 
 def test_task_center_mcp_execution_re_resolves_replacement_pod_and_never_injects_connection_id(monkeypatch):
