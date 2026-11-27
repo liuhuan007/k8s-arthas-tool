@@ -55,12 +55,40 @@ def _load_class(serial, cid, name_sid):
     return _record(0x02, _u4(serial) + _id(cid) + _u4(0) + _id(name_sid))
 
 
-def _class_dump(cid, super_id, instance_size, fields):
-    body = _id(cid) + _u4(0) + _id(super_id) + _id(0) * 5 + _u4(instance_size)
-    body += _u2(0) + _u2(0) + _u2(len(fields))
+def _class_dump(
+    cid,
+    super_id,
+    instance_size,
+    fields,
+    static_fields=(),
+    *,
+    loader_id=0,
+    signers_id=0,
+    protection_domain_id=0,
+    constant_pool=(),
+):
+    body = (
+        _id(cid) + _u4(0) + _id(super_id) + _id(loader_id)
+        + _id(signers_id) + _id(protection_domain_id) + _id(0) * 2
+        + _u4(instance_size)
+    )
+    body += _u2(len(constant_pool))
+    for _, type_code, value in constant_pool:
+        body += _u2(0) + _u1(type_code) + value
+    body += _u2(len(static_fields))
+    for name_sid, type_code, value in static_fields:
+        body += _id(name_sid) + _u1(type_code) + value
+    body += _u2(len(fields))
     for name_sid, type_code in fields:
         body += _id(name_sid) + _u1(type_code)
     return _u1(0x20) + body
+
+
+def _object_array(iid, cid, elements):
+    return (
+        _u1(0x22) + _id(iid) + _u4(0) + _u4(len(elements))
+        + _id(cid) + b"".join(_id(value) for value in elements)
+    )
 
 
 def _instance(iid, cid, values):
@@ -171,6 +199,89 @@ def test_unreachable_objects_are_excluded_from_retained():
     # 但不可达对象仍计入已解析对象与浅层总量，不能被悄悄丢弃
     assert facts.object_count == 4
     assert facts.total_shallow_bytes == 158
+
+
+def test_sticky_class_root_reaches_objects_through_static_fields():
+    segment = (
+        _u1(0x05) + _id(HOLDER)
+        + _class_dump(HOLDER, 0, 4, [], [(S_FIELD, 2, _id(OBJ_P))])
+        + _primitive_array(OBJ_P, b"x" * 100)
+    )
+    data = (
+        b"JAVA PROFILE 1.0.2\x00" + _u4(4) + _u8(0)
+        + _string(S_HOLDER, "com/example/Holder")
+        + _string(S_FIELD, "CACHE")
+        + _load_class(1, HOLDER, S_HOLDER)
+        + _record(0x0C, segment)
+    )
+
+    facts = parse_hprof_bytes(data)
+
+    assert facts.object_count == 1
+    assert facts.total_shallow_bytes == 100
+    assert facts.retained_available is True
+    assert facts.top_retained[0].object_id == HOLDER
+    assert facts.top_retained[0].class_name == "com.example.Holder"
+    assert facts.top_retained[0].retained_bytes == 100
+
+
+@pytest.mark.parametrize("reference_kind", [
+    "superclass", "loader", "signers", "protection_domain", "constant_pool",
+])
+def test_sticky_class_root_follows_each_class_level_reference(reference_kind):
+    kwargs = {}
+    if reference_kind == "constant_pool":
+        kwargs["constant_pool"] = [(1, 2, _id(LEAF))]
+    elif reference_kind == "superclass":
+        kwargs["super_id"] = LEAF
+    else:
+        kwargs[f"{reference_kind}_id"] = LEAF
+    segment = (
+        _u1(0x05) + _id(HOLDER)
+        + _class_dump(HOLDER, kwargs.pop("super_id", 0), 4, [], **kwargs)
+        + _class_dump(LEAF, 0, 4, [], [(S_FIELD, 2, _id(OBJ_P))])
+        + _primitive_array(OBJ_P, b"x" * 100)
+    )
+    data = (
+        b"JAVA PROFILE 1.0.2\x00" + _u4(4) + _u8(0)
+        + _string(S_HOLDER, "com/example/Holder")
+        + _string(S_LEAF, "com/example/Leaf")
+        + _string(S_FIELD, "CACHE")
+        + _load_class(1, HOLDER, S_HOLDER)
+        + _load_class(2, LEAF, S_LEAF)
+        + _record(0x0C, segment)
+    )
+
+    facts = parse_hprof_bytes(data)
+    retained = {item.object_id: item.retained_bytes for item in facts.top_retained}
+
+    assert facts.retained_available is True
+    assert retained == {HOLDER: 100, LEAF: 100, OBJ_P: 100}
+
+
+def test_multiple_roots_do_not_double_count_a_shared_child():
+    left, right = 0x5000, 0x6000
+    segment = (
+        _u1(0xFF) + _id(left)
+        + _u1(0xFF) + _id(right)
+        + _class_dump(HOLDER, 0, 4, [])
+        + _object_array(left, HOLDER, [OBJ_P])
+        + _object_array(right, HOLDER, [OBJ_P])
+        + _primitive_array(OBJ_P, b"x" * 100)
+    )
+    data = (
+        b"JAVA PROFILE 1.0.2\x00" + _u4(4) + _u8(0)
+        + _string(S_HOLDER, "com/example/Holder")
+        + _load_class(1, HOLDER, S_HOLDER)
+        + _record(0x0C, segment)
+    )
+
+    facts = parse_hprof_bytes(data)
+    retained = {item.object_id: item.retained_bytes for item in facts.top_retained}
+
+    assert facts.root_count == 2
+    assert facts.retained_available is True
+    assert retained == {OBJ_P: 100, left: 4, right: 4}
 
 
 def test_retained_is_capped_rather_than_faked():

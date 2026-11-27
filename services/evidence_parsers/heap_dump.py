@@ -373,11 +373,12 @@ def parse_hprof_bytes(
             f"{max_objects_for_retained}; retained sizes not computed in-process"
         )
     else:
-        idom, reachable = _dominators(tuple(shallow.keys()), edges, roots)
+        graph_nodes = tuple(set(shallow) | set(classes))
+        idom, reachable = _dominators(graph_nodes, edges, roots)
         if not reachable:
             retained_reason = "no GC root reaches any parsed object; retained sizes undefined"
         else:
-            retained = {oid: shallow[oid] for oid in reachable}
+            retained = {oid: shallow.get(oid, 0) for oid in reachable}
             children: Dict[int, List[int]] = {}
             for child, parent in idom.items():
                 children.setdefault(parent, []).append(child)
@@ -400,7 +401,9 @@ def parse_hprof_bytes(
             top_retained = tuple(
                 RetainedShare(
                     object_id=object_id,
-                    class_name=_class_name(class_of.get(object_id, 0)),
+                    class_name=_class_name(
+                        object_id if object_id in classes else class_of.get(object_id, 0)
+                    ),
                     retained_bytes=bytes_total,
                     percent=round(bytes_total * 100.0 / total, 2),
                 )
@@ -452,7 +455,7 @@ def _parse_heap_segment(
             sub.u4()
             sub.u4()
         elif tag == _SUB_CLASS_DUMP:
-            _parse_class_dump(sub, identifier_size, classes)
+            _parse_class_dump(sub, identifier_size, classes, edges)
         elif tag == _SUB_INSTANCE_DUMP:
             object_id = sub.identifier(identifier_size)
             sub.u4()  # stack trace serial
@@ -489,27 +492,53 @@ def _parse_heap_segment(
             )
 
 
-def _parse_class_dump(sub: _Reader, identifier_size: int, classes: Dict[int, _ClassRecord]) -> None:
+def _parse_class_dump(
+    sub: _Reader,
+    identifier_size: int,
+    classes: Dict[int, _ClassRecord],
+    edges: Dict[int, List[int]],
+) -> None:
     class_id = sub.identifier(identifier_size)
     sub.u4()  # stack trace serial
     super_id = sub.identifier(identifier_size)
-    for _ in range(5):
-        sub.identifier(identifier_size)  # loader, signers, domain, reserved x2
+    loader_id = sub.identifier(identifier_size)
+    signers_id = sub.identifier(identifier_size)
+    protection_domain_id = sub.identifier(identifier_size)
+    sub.identifier(identifier_size)  # reserved
+    sub.identifier(identifier_size)  # reserved
     instance_size = sub.u4()
 
-    for _ in range(sub.u2()):  # constant pool
+    refs = [value for value in (super_id, loader_id, signers_id, protection_domain_id) if value]
+    constant_pool_count = sub.u2()
+    for _ in range(constant_pool_count):  # constant pool
         sub.u2()
-        sub.skip(_type_size(sub.u1(), identifier_size))
-    for _ in range(sub.u2()):  # static fields
+        type_code = sub.u1()
+        if type_code == 2:
+            value = sub.identifier(identifier_size)
+            if value:
+                refs.append(value)
+        else:
+            sub.skip(_type_size(type_code, identifier_size))
+    static_field_count = sub.u2()
+    for _ in range(static_field_count):  # static fields
         sub.identifier(identifier_size)
-        sub.skip(_type_size(sub.u1(), identifier_size))
+        type_code = sub.u1()
+        if type_code == 2:
+            value = sub.identifier(identifier_size)
+            if value:
+                refs.append(value)
+        else:
+            sub.skip(_type_size(type_code, identifier_size))
 
     fields = []
-    for _ in range(sub.u2()):
+    field_count = sub.u2()
+    for _ in range(field_count):
         name_id = sub.identifier(identifier_size)
         fields.append((name_id, sub.u1()))
 
     classes[class_id] = _ClassRecord(instance_size=instance_size, fields=fields, super_id=super_id)
+    if refs:
+        edges.setdefault(class_id, []).extend(refs)
 
 
 def _collect_instance_references(
