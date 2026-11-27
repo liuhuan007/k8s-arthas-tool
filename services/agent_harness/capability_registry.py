@@ -742,7 +742,7 @@ class CapabilityRegistry:
         authorized: bool,
         authorization_message: str,
     ) -> list[CapabilityOption]:
-        from api.mcp_proxy import mcp_source_revision_digest
+        from api.mcp_proxy import mcp_source_revision_digest, mcp_tool_parameters_schema
 
         options = []
         for raw in rows or []:
@@ -791,10 +791,7 @@ class CapabilityRegistry:
                         tool.get("risk_level"),
                         default=self._infer_tool_risk(tool_name),
                     ),
-                    "parameters_schema": _first_plain_object(
-                        tool.get("inputSchema"),
-                        tool.get("parameters_schema"),
-                    ),
+                    "parameters_schema": mcp_tool_parameters_schema(tool),
                     "evidence_expectation": _first_public_value(
                         tool.get("evidence_expectation"),
                         default=["mcp_result"],
@@ -1098,7 +1095,10 @@ class CapabilityRegistry:
     def _default_task_center_provider(self, user_id: int, **_: Any) -> Iterable[Mapping[str, Any]]:
         from api.task_center import get_user_tool_options
 
-        return get_user_tool_options(user_id=user_id)
+        return get_user_tool_options(
+            user_id=user_id,
+            include_unavailable=True,
+        )
 
     def _default_skill_provider(self, user_id: int, **_: Any) -> Iterable[Mapping[str, Any]]:
         from api.task_center import get_user_tool_options

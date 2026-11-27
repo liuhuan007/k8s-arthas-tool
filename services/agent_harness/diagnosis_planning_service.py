@@ -163,7 +163,7 @@ class DiagnosisPlanningService:
             for task in tasks:
                 role = registry.get_role(task.role_key)
                 if role is not None:
-                    capabilities.extend(registry.list_available(runtime_scope, role, int(user_id)))
+                    capabilities.extend(registry.list_candidates(runtime_scope, role, int(user_id)))
             plan = self._planner_factory().build_plan(context, list(role_results), capabilities)
             self._session_store.append_event(
                 session_id,

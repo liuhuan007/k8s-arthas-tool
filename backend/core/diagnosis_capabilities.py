@@ -431,6 +431,64 @@ BUILTIN_SKILLS = [
 ]
 
 
+ROLE_ANALYSIS_SKILLS = [
+    {
+        "name": name,
+        "version": "1.0.0",
+        "description": f"Diagnosis role analysis contract: {name}",
+        "category": "diagnosis",
+        "level": 3,
+        "risk_level": "low",
+        "estimated_duration": 30,
+        "status": "draft",
+        "parameters_schema": json.dumps({
+            "type": "object",
+            "properties": {
+                "problem": {"type": "string"},
+                "scope": {"type": "object"},
+                "context": {"type": "object"},
+            },
+            "additionalProperties": False,
+        }),
+    }
+    for name in (
+        "cpu-hotspot-analysis",
+        "memory-leak-analysis",
+        "gc-log-analysis",
+        "thread-concurrency-analysis",
+        "application-latency-analysis",
+        "log-pattern-analysis",
+        "workload-health-analysis",
+        "system-resource-analysis",
+        "routine-inspection-analysis",
+        "report-correlation-analysis",
+        "knowledge-candidate-analysis",
+        "jvm-runtime-diagnosis",
+    )
+]
+
+ROLE_ANALYSIS_TOOL_PACKAGES = tuple(sorted({
+    "artifact.gc_log",
+    "inspection.snapshot",
+    "jvm.classloader_snapshot",
+    "jvm.gc_snapshot",
+    "jvm.memory_snapshot",
+    "jvm.runtime_snapshot",
+    "jvm.thread_snapshot",
+    "log.snapshot",
+    "profiler.allocation_profile",
+    "profiler.lock_profile",
+    "system.cpu_snapshot",
+    "system.disk_snapshot",
+    "system.memory_snapshot",
+    "system.network_snapshot",
+    "workload.event_snapshot",
+    "workload.memory_snapshot",
+    "workload.resource_snapshot",
+    "workload.status_snapshot",
+}))
+
+
 def _seed_skills(cursor, skills, source="builtin"):
     """通用 skill 种子函数"""
     inserted = 0
@@ -457,7 +515,7 @@ def _seed_skills(cursor, skills, source="builtin"):
                 skill.get("risk_level", "low"),
                 skill.get("estimated_duration", 10),
                 source,
-                "published",
+                skill.get("status", "published"),
                 skill.get("dsl"),
                 skill.get("parameters_schema", "{}"),
                 skill.get("llm_prompt"),

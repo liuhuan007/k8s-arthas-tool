@@ -29,6 +29,8 @@ import time
 import urllib.error
 import urllib.request
 import uuid
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import datetime, timedelta
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from types import SimpleNamespace
@@ -51,6 +53,16 @@ from services.task_execution_gateway import TaskExecutionGateway, task_execution
 
 task_bp = Blueprint('task_center', __name__, url_prefix='/api/tasks')
 log = logging.getLogger(__name__)
+_GOVERNED_AGENT_EXECUTION = ContextVar('governed_agent_execution', default=False)
+
+
+@contextmanager
+def governed_agent_execution():
+    token = _GOVERNED_AGENT_EXECUTION.set(True)
+    try:
+        yield
+    finally:
+        _GOVERNED_AGENT_EXECUTION.reset(token)
 
 # ═══════════════════════════════════════════════════════════════════════════════
 # 诊断能力 API
@@ -888,10 +900,10 @@ def _mcp_params_contain_secret(value: Any) -> bool:
 
 
 def _mcp_public_tool_schema(tool: Dict[str, Any]) -> Dict[str, Any]:
-    from api.mcp_proxy import public_mcp_tool_definition
+    from api.mcp_proxy import mcp_tool_parameters_schema
 
     try:
-        raw_schema = public_mcp_tool_definition(tool).get('inputSchema') or {}
+        raw_schema = mcp_tool_parameters_schema(tool)
     except ValueError as exc:
         raise _TaskSourceError('tool_definition_invalid', str(exc)) from exc
     if raw_schema.get('type') not in (None, 'object'):
@@ -1087,7 +1099,7 @@ def _resolve_mcp_task_source(
         'tool_params': tool_params,
         'source_revision_digest': mcp_proxy.mcp_source_revision_digest(
             revision_registration,
-            public_tool,
+            tool,
         ),
     }
     if resolve_connection:
@@ -3268,10 +3280,21 @@ def _validate_profiler_cpu_params(metadata: Dict[str, Any]) -> Dict[str, Any]:
             'profiler_parameters_invalid',
             'profiler_cpu requires persisted duration=30 and event=cpu',
         )
-    # collapsed 而非 html：受治理链的采样产物要能被解析为结构化事实进入
-    # Evidence 与报告（Phase B / C3 验收）。火焰图可视化改由 MCP 工具以
-    # output_format=html 显式请求。
     return {'duration': 30, 'event': 'cpu', 'format': 'collapsed'}
+
+
+def _ensure_governed_profiler_action(task: Dict[str, Any]) -> None:
+    params = _json_loads(task.get('params_json'), {})
+    context = params.get('agent_context') if isinstance(params, dict) else {}
+    context = context if isinstance(context, dict) else {}
+    if not _GOVERNED_AGENT_EXECUTION.get() or not all(
+        str(context.get(key) or '').strip()
+        for key in ('session_id', 'plan_id', 'action_id', 'plan_step_id')
+    ):
+        raise _TaskSourceError(
+            'execution_adapter_missing',
+            'CPU profiler execution requires a governed persisted Agent action',
+        )
 
 
 def _execute_profiler_task(
@@ -3280,6 +3303,7 @@ def _execute_profiler_task(
     user_id: int,
     resolved: Dict[str, Any],
 ) -> Dict[str, Any]:
+    _ensure_governed_profiler_action(task)
     metadata = task_execution_metadata(task)
     profiler_params = _validate_profiler_cpu_params(metadata)
     connection = resolved.get('connection')
@@ -3420,12 +3444,23 @@ def _mark_run_running_record(run_id: str, result: Dict[str, Any]) -> Dict[str, A
         'status': 'running',
         'result_json': _json_dumps(payload),
         'log_path': payload['log_ref']['path'],
-    }, 'id = ?', (run_id,))
+    }, 'id = ? AND status = ?', (run_id, 'running'))
     row = db.fetch_one('SELECT * FROM task_logs WHERE id = ?', (run_id,))
     row['profiler_task_id'] = profiler_task_id
     return row
 
 
+_PROFILER_FACT_HEADLINE_FIELDS = frozenset({
+    'headline_total_samples',
+    'headline_stack_count',
+    'headline_top_self_method',
+    'headline_top_self_percent',
+    'headline_unresolved_percent',
+    'headline_thread_count',
+    'headline_blocked_count',
+    'headline_deadlock_count',
+    'headline_top_blocked_lock',
+})
 _PROFILER_ARTIFACT_FORMATS = {"collapsed", "html", "jfr", "txt", "bin"}
 _PROFILER_FACTS_TYPES = {
     "cpu_profile_facts": {"json"},
@@ -3435,7 +3470,7 @@ _PROFILER_FACTS_TYPES = {
 }
 
 
-def _validated_profiler_artifact_refs(run_id: str, artifacts: Any) -> list[Dict[str, str]]:
+def _validated_profiler_artifact_refs(run_id: str, artifacts: Any) -> list[Dict[str, Any]]:
     refs = []
     expected_prefix = f'data/profiler/{run_id}/'
     for artifact in artifacts or []:
@@ -3459,11 +3494,17 @@ def _validated_profiler_artifact_refs(run_id: str, artifacts: Any) -> list[Dict[
             or len(posix_path.parts) != 4
         ):
             raise ValueError('invalid profiler artifact reference')
-        refs.append({
+        ref = {
             'artifact_type': artifact_type,
             'path': path,
             'format': artifact_format,
-        })
+        }
+        if artifact_type in _PROFILER_FACTS_TYPES:
+            for key in _PROFILER_FACT_HEADLINE_FIELDS:
+                value = artifact.get(key)
+                if isinstance(value, (str, int, float, bool)):
+                    ref[key] = value
+        refs.append(ref)
     return refs
 
 
@@ -3592,17 +3633,84 @@ def _complete_profiler_run(
     _append_profiler_completion_event(run_record, user_id)
 
 
+def _recover_cpu_facts_artifact(run_id: str, output_path: str) -> Dict[str, Any]:
+    from services.evidence_parsers.cpu_profile import CpuProfileParseError, parse_collapsed_file
+
+    run_dir = (Path(_PROFILER_OUTPUT_ROOT) / run_id).resolve(strict=False)
+    source_name = PurePosixPath(output_path).name
+    source = (run_dir / source_name).resolve(strict=False)
+    facts_name = f'{Path(source_name).stem}.facts.json'
+    facts_path = (run_dir / facts_name).resolve(strict=False)
+    try:
+        source.relative_to(run_dir)
+        facts_path.relative_to(run_dir)
+    except ValueError as exc:
+        raise ValueError('profile facts destination escape rejected') from exc
+
+    try:
+        if facts_path.is_file():
+            payload = json.loads(facts_path.read_text(encoding='utf-8'))
+            if not isinstance(payload, dict):
+                raise ValueError('cpu profile facts sidecar must be a JSON object')
+        else:
+            facts = parse_collapsed_file(source, event='cpu')
+            payload = {
+                'schema': 'cpu-profile-facts-v1',
+                'status': 'success',
+                'facts': facts.to_dict(),
+            }
+            facts_path.write_text(
+                json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(',', ':')),
+                encoding='utf-8',
+            )
+    except (CpuProfileParseError, OSError, TypeError, ValueError) as error:
+        payload = {
+            'schema': 'cpu-profile-facts-v1',
+            'status': 'corrupt',
+            'error': str(error)[:200],
+        }
+        facts_path.write_text(
+            json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(',', ':')),
+            encoding='utf-8',
+        )
+
+    artifact = {
+        'artifact_type': 'cpu_profile_facts',
+        'path': f'data/profiler/{run_id}/{facts_name}',
+        'format': 'json',
+    }
+    facts = payload.get('facts')
+    if payload.get('status') == 'success' and isinstance(facts, dict):
+        top_self_methods = facts.get('top_self_methods')
+        top_self = top_self_methods[0] if isinstance(top_self_methods, list) and top_self_methods else {}
+        if not isinstance(top_self, dict):
+            top_self = {}
+        artifact.update({
+            'headline_total_samples': facts.get('total_samples') or 0,
+            'headline_stack_count': facts.get('stack_count') or 0,
+            'headline_top_self_method': top_self.get('method') or '',
+            'headline_top_self_percent': top_self.get('percent') or 0.0,
+            'headline_unresolved_percent': facts.get('unresolved_percent') or 0.0,
+        })
+    return artifact
+
+
 def _profiler_recovery_result(profiler_task: Dict[str, Any]) -> Dict[str, Any]:
     run_id = RunLogStore.validate_run_id(profiler_task.get('run_id'))
     status = 'success' if profiler_task.get('status') == 'completed' else 'failed'
     artifacts = []
     output_path = str(profiler_task.get('output_path') or '').strip()
     if status == 'success' and output_path:
+        artifact_format = str(profiler_task.get('format') or Path(output_path).suffix.lstrip('.')).lower()
+        if artifact_format not in _PROFILER_ARTIFACT_FORMATS:
+            raise ValueError('invalid profiler artifact format')
         artifacts.append({
             'artifact_type': 'profiler_artifact',
             'path': output_path,
-            'format': 'html',
+            'format': artifact_format,
         })
+        if artifact_format == 'collapsed':
+            artifacts.append(_recover_cpu_facts_artifact(run_id, output_path))
     result = {
         'status': status,
         'stdout': '',
@@ -3887,6 +3995,16 @@ def _preflight_task_definition(task: Dict[str, Any], user_id: int) -> Dict[str, 
                 'message': f"Task Center MCP execution is not enabled for tool: {resolved['tool_name']}",
             }
         if resolved['tool_name'] == 'profiler_cpu':
+            try:
+                _ensure_governed_profiler_action(task)
+            except _TaskSourceError as exc:
+                return {
+                    **base,
+                    'can_run': False,
+                    'status': 'need_action',
+                    'reason_code': exc.reason_code,
+                    'message': str(exc),
+                }
             connection = resolved.get('connection')
             if not str(getattr(connection, 'connection_id', '') or '').strip():
                 return {
@@ -4409,6 +4527,7 @@ def get_user_tool_options(
     query: str = '',
     limit: int = 200,
     offset: int = 0,
+    include_unavailable: bool = False,
 ) -> list[Dict[str, Any]]:
     """Return Task Center option metadata without loopback HTTP or Flask globals.
 
@@ -4434,12 +4553,12 @@ def get_user_tool_options(
     options = []
 
     if source_filter in {'all', 'tool_package'}:
+        status_clause = "" if include_unavailable else " AND COALESCE(p.status, 'active') = 'active'"
         rows = db.fetch_all('''
             SELECT p.*, COUNT(t.id) AS template_count
             FROM tool_packages p
             LEFT JOIN script_templates t ON t.tool_package_id = p.id
-            WHERE COALESCE(p.status, 'active') = 'active'
-            ''' + like_clause + '''
+            WHERE 1=1''' + status_clause + like_clause + '''
             GROUP BY p.id
             ORDER BY p.is_builtin DESC, p.updated_at DESC, p.id DESC
             LIMIT ? OFFSET ?
@@ -4448,7 +4567,7 @@ def get_user_tool_options(
         selectable_packages = []
         package_options = []
         for package in (_row_to_tool_package(row) for row in rows):
-            if not _tool_package_is_task_selectable(package, allow_metadata_only):
+            if not include_unavailable and not _tool_package_is_task_selectable(package, allow_metadata_only):
                 continue
             option = _tool_package_to_option(package)
             selectable_packages.append(package)

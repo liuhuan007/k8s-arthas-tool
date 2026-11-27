@@ -1112,13 +1112,15 @@ def _agent_task_preflight_runner(draft: dict, user_id: int) -> dict:
         }
 
     from api import task_center
-    return task_center._preflight_task_definition(task, user_id)
+    with task_center.governed_agent_execution():
+        return task_center._preflight_task_definition(task, user_id)
 
 
 def _agent_task_execution_runner(draft: dict, user_id: int, execution_mode: str) -> dict:
     from api import task_center
     task = _build_task_center_task_from_agent_draft(draft, user_id=user_id)
-    return task_center._execute_task_definition(task, user_id, execution_mode)
+    with task_center.governed_agent_execution():
+        return task_center._execute_task_definition(task, user_id, execution_mode)
 
 
 def _build_task_center_task_from_agent_draft(draft: dict, user_id: int | None = None) -> dict:

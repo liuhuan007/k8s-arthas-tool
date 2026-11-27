@@ -263,10 +263,10 @@ def test_cpu_high_plan_records_missing_and_risk_conflicted_mcp_capabilities_with
     ]
     assert [step.source_id for step in plan.steps] == [
         "registration-1:jvm_dashboard",
-        "thread_top",
+        "registration-1:thread_top",
         "registration-1:thread_stack",
         "registration-1:jvm_info",
-        "profiler_cpu",
+        "registration-1:profiler_cpu",
     ]
     assert [(step.risk_level, step.requires_confirmation) for step in plan.steps] == [
         ("low", False),
@@ -277,16 +277,16 @@ def test_cpu_high_plan_records_missing_and_risk_conflicted_mcp_capabilities_with
     ]
     assert [(step.execution_state, step.blocking_reason_code) for step in plan.steps] == [
         ("ready", ""),
-        ("blocked", "capability_unavailable"),
+        ("blocked", "scope_not_supported"),
         ("ready", ""),
         ("blocked", "risk_policy_conflict"),
-        ("blocked", "capability_unavailable"),
+        ("blocked", "capability_forbidden"),
     ]
     assert all("availability" not in step.display and "reason_code" not in step.display for step in plan.steps)
     assert plan.to_dict()["metadata"]["need_actions"] == [
-        {"capability_id": "thread_top", "reason_code": "capability_unavailable"},
+        {"capability_id": "thread_top", "reason_code": "scope_not_supported"},
         {"capability_id": "jvm_info", "reason_code": "risk_policy_conflict"},
-        {"capability_id": "profiler_cpu", "reason_code": "capability_unavailable"},
+        {"capability_id": "profiler_cpu", "reason_code": "capability_forbidden"},
     ]
 
 
@@ -522,7 +522,7 @@ def _bind_option(source, reference_id, role_key, registration_id="registration-1
         ),
         name=reference_id,
         role_key=role_key,
-        reference_type="mcp_tool" if source == "mcp_tool" else "tool",
+        reference_type={"mcp_tool": "mcp_tool", "diagnosis_capability": "skill"}.get(source, "tool"),
         reference_id=reference_id,
         risk_level="low",
         available=True,

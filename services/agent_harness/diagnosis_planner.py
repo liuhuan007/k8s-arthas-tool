@@ -61,9 +61,10 @@ class DiagnosisPlanner:
         if not isinstance(context, ContextBundle):
             raise ValueError("context must be a ContextBundle")
         hypotheses = self._hypotheses(context, role_results)
-        options = self._options(capabilities)
+        all_options = self._options(capabilities)
+        options = self._available_options(all_options)
         if self._is_cpu_high(context):
-            return self._build_cpu_high_plan(context, hypotheses, options)
+            return self._build_cpu_high_plan(context, hypotheses, all_options)
         candidates = []
         unbound_requests: list[dict[str, str]] = []
         for result in role_results or []:
@@ -95,7 +96,7 @@ class DiagnosisPlanner:
                             result.role_key,
                             source,
                             source_id,
-                            self._binding_failure_reason(options, source, source_id, result.role_key),
+                            self._binding_failure_reason(all_options, source, source_id, result.role_key),
                         )
                     )
                     continue
@@ -225,27 +226,72 @@ class DiagnosisPlanner:
         return matched
 
     @staticmethod
+    def _registry_sources(source: str) -> tuple[str, ...]:
+        if source in CAPABILITY_SOURCES:
+            return (source,)
+        return _ROLE_SOURCE_TO_REGISTRY.get(source, ())
+
+    @classmethod
+    def _matching_candidates(
+        cls,
+        options: Mapping[tuple, CapabilityOption],
+        source: str,
+        source_id: str,
+        role_key: str,
+    ) -> list[CapabilityOption]:
+        registry_sources = cls._registry_sources(source)
+        matches = []
+        for candidate in options.values():
+            if candidate.role_key != role_key or candidate.source not in registry_sources:
+                continue
+            if source not in CAPABILITY_SOURCES and candidate.reference_type != source:
+                continue
+            identifiers = {candidate.reference_id, f"{candidate.source}:{candidate.source_id}"}
+            if source in CAPABILITY_SOURCES:
+                identifiers.add(candidate.source_id)
+            if source_id in identifiers:
+                matches.append(candidate)
+        return sorted(matches, key=lambda candidate: candidate.source_id)
+
+    @staticmethod
+    def _is_usable(option: CapabilityOption) -> bool:
+        return option.available and option.scope_allowed and option.risk_level != "forbidden"
+
+    @classmethod
     def _resolve_option(
+        cls,
         options: Mapping[tuple, CapabilityOption],
         source: str,
         source_id: str,
         role_key: str,
     ) -> CapabilityOption | None:
-        option = options.get((source, source_id, role_key))
-        if option is not None:
-            return option
-        for registry_source in _ROLE_SOURCE_TO_REGISTRY.get(source, ()):
-            for candidate in options.values():
-                if (
-                    candidate.source == registry_source
-                    and candidate.role_key == role_key
-                    and source_id in {
-                        candidate.reference_id,
-                        f"{candidate.source}:{candidate.source_id}",
-                    }
-                ):
-                    return candidate
-        return None
+        matches = [
+            candidate
+            for candidate in cls._matching_candidates(options, source, source_id, role_key)
+            if cls._is_usable(candidate)
+        ]
+        return matches[0] if len(matches) == 1 else None
+
+    @classmethod
+    def _candidate_failure_reason(cls, candidates: list[CapabilityOption]) -> str:
+        usable = [candidate for candidate in candidates if cls._is_usable(candidate)]
+        if len(usable) > 1:
+            return "ambiguous_capability_reference"
+        if len(usable) == 1:
+            return ""
+        if len(candidates) > 1:
+            return "ambiguous_capability_reference"
+        if not candidates:
+            return ""
+        candidate = candidates[0]
+        if not candidate.available:
+            reason_code = candidate.unavailable_reason.get("code")
+            return str(reason_code) if reason_code else "capability_unavailable"
+        if not candidate.scope_allowed:
+            return "scope_not_supported"
+        if candidate.risk_level == "forbidden":
+            return "capability_forbidden"
+        return ""
 
     @staticmethod
     def _unbound(role_key: str, source: str, source_id: str, reason: str) -> dict[str, str]:
@@ -256,15 +302,22 @@ class DiagnosisPlanner:
             "reason": reason,
         }
 
-    @staticmethod
+    @classmethod
     def _binding_failure_reason(
+        cls,
         options: Mapping[tuple, CapabilityOption],
         source: str,
         source_id: str,
         role_key: str,
     ) -> str:
-        if source not in CAPABILITY_SOURCES and source not in _ROLE_SOURCE_TO_REGISTRY:
+        if not cls._registry_sources(source):
             return "unknown_source_namespace"
+        candidates = cls._matching_candidates(options, source, source_id, role_key)
+        candidate_reason = cls._candidate_failure_reason(candidates)
+        if candidate_reason:
+            return candidate_reason
+        if candidates:
+            return ""
         same_reference = [
             candidate
             for candidate in options.values()
@@ -451,13 +504,14 @@ class DiagnosisPlanner:
                 ),
                 key=lambda option: option.source_id,
             )
-            option = matching[0] if matching else None
+            usable = [option for option in matching if self._is_usable(option)]
+            option = usable[0] if len(usable) == 1 else None
             if option is None:
-                reason_code = "capability_unavailable"
+                reason_code = self._candidate_failure_reason(matching) or "capability_unavailable"
                 need_actions.append(
                     {"capability_id": reference_id, "reason_code": reason_code}
                 )
-                source_id = reference_id
+                source_id = matching[0].source_id if len(matching) == 1 else reference_id
                 normalized_params = dict(params)
                 timeout = 60
                 display = {
@@ -560,11 +614,16 @@ class DiagnosisPlanner:
                 continue
             if option.source not in CAPABILITY_SOURCES:
                 continue
-            if not option.available or not option.scope_allowed or option.risk_level == "forbidden":
-                continue
             key = (option.source, option.source_id, option.role_key)
             options.setdefault(key, option)
         return options
+
+    @classmethod
+    def _available_options(
+        cls,
+        options: Mapping[tuple, CapabilityOption],
+    ) -> dict[tuple, CapabilityOption]:
+        return {key: option for key, option in options.items() if cls._is_usable(option)}
 
     def _hypotheses(self, context: ContextBundle, results: list[DiagnosisRoleResult]) -> dict[str, dict[str, Any]]:
         raw = context.problem_analysis.get("hypotheses")

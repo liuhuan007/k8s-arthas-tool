@@ -12,6 +12,7 @@ role runtime 与真实 DiagnosisPlanner，仅把模型网关替换为确定性 s
 """
 from __future__ import annotations
 
+from backend.agent.diagnosis_role_contracts import DiagnosisRoleResult
 from services.agent_harness.capability_registry import CapabilityOption
 from services.agent_harness.agent_coordinator import AgentCoordinator
 from services.agent_harness.contracts import ContextBundle
@@ -53,7 +54,7 @@ class _StubGateway:
         return dict(ROLE_OUTPUT)
 
 
-def _context():
+def _context(symptom="application_slow"):
     return ContextBundle(
         session_id="session-c1",
         user_id=7,
@@ -68,7 +69,7 @@ def _context():
         problem="接口响应变慢，怀疑某个依赖拖慢",
         scene="diagnosis",
         problem_analysis={
-            "symptom": {"type": "application_slow"},
+            "symptom": {"type": symptom},
             "hypotheses": [
                 {"hypothesis_id": "h1", "title": "Downstream latency", "confidence": 70,
                  "required_evidence": ["trace"]},
@@ -153,3 +154,131 @@ def test_unoffered_capability_is_reported_through_the_real_chain():
     unbound = [dict(item) for item in plan.metadata["unbound_capability_requests"]]
     assert {item["source_id"] for item in unbound} == {"jvm_dashboard", "thread_top"}
     assert all(item["reason"] == "capability_not_offered_to_role" for item in unbound)
+
+
+def _role_result(role_key, requests):
+    return DiagnosisRoleResult(
+        role_key=role_key,
+        role_version="1.0.0",
+        hypotheses=[{"hypothesis_id": "h1", "title": "Runtime health"}],
+        capability_requests=requests,
+    )
+
+
+def test_duplicate_bare_capability_reference_is_blocked_as_ambiguous():
+    context = _context()
+    role_key = "cpu-performance-role"
+    result = _role_result(role_key, [{
+        "source": "mcp_tool",
+        "source_id": "jvm_dashboard",
+        "params": {"refresh_count": 1},
+    }])
+    options = [
+        _option("jvm_dashboard", role_key),
+        CapabilityOption(
+            source="mcp_tool",
+            source_id="registration-2:jvm_dashboard",
+            name="jvm_dashboard",
+            role_key=role_key,
+            reference_type="mcp_tool",
+            reference_id="jvm_dashboard",
+            parameters_schema=_option("jvm_dashboard", role_key).parameters_schema,
+        ),
+    ]
+
+    plan = DiagnosisPlanner().build_plan(context, [result], options)
+
+    assert plan.steps == ()
+    assert plan.metadata["unbound_capability_requests"] == ({
+        "role_key": role_key,
+        "source": "mcp_tool",
+        "source_id": "jvm_dashboard",
+        "reason": "ambiguous_capability_reference",
+    },)
+
+
+def test_unavailable_candidate_keeps_its_authoritative_reason():
+    context = _context()
+    role_key = "cpu-performance-role"
+    result = _role_result(role_key, [
+        {"source": "mcp_tool", "source_id": "jvm_dashboard", "params": {"refresh_count": 1}},
+        {"source": "mcp_tool", "source_id": "thread_top", "params": {"count": 10}},
+    ])
+    unavailable = CapabilityOption(
+        source="mcp_tool",
+        source_id="registration-1:jvm_dashboard",
+        name="jvm_dashboard",
+        role_key=role_key,
+        reference_type="mcp_tool",
+        reference_id="jvm_dashboard",
+        available=False,
+        unavailable_reason={"code": "target_unresolved", "message": "target unavailable"},
+        parameters_schema=_option("jvm_dashboard", role_key).parameters_schema,
+    )
+
+    plan = DiagnosisPlanner().build_plan(
+        context,
+        [result],
+        [unavailable, _option("thread_top", role_key)],
+    )
+
+    assert [step.source_id for step in plan.steps] == ["registration-1:thread_top"]
+    assert plan.metadata["unbound_capability_requests"] == ({
+        "role_key": role_key,
+        "source": "mcp_tool",
+        "source_id": "jvm_dashboard",
+        "reason": "target_unresolved",
+    },)
+
+
+def test_cpu_plan_blocks_duplicate_reference_instead_of_selecting_first():
+    context = _context("cpu_high")
+    role_key = "cpu-performance-role"
+    options = [
+        _option(reference, role_key)
+        for reference in ("jvm_dashboard", "thread_top", "thread_stack", "jvm_info", "profiler_cpu")
+    ]
+    duplicate = CapabilityOption(
+        source="mcp_tool",
+        source_id="registration-2:jvm_dashboard",
+        name="jvm_dashboard",
+        role_key=role_key,
+        reference_type="mcp_tool",
+        reference_id="jvm_dashboard",
+        parameters_schema=options[0].parameters_schema,
+    )
+    options.append(duplicate)
+
+    plan = DiagnosisPlanner().build_plan(context, [], options)
+
+    blocked = next(step for step in plan.steps if step.plan_step_id == "cpu.jvm_overview")
+    assert blocked.execution_state == "blocked"
+    assert blocked.blocking_reason_code == "ambiguous_capability_reference"
+    assert {"capability_id": "jvm_dashboard", "reason_code": "ambiguous_capability_reference"} in plan.metadata["need_actions"]
+
+
+def test_cpu_plan_preserves_unavailable_capability_reason():
+    context = _context("cpu_high")
+    role_key = "cpu-performance-role"
+    options = [
+        _option(reference, role_key)
+        for reference in ("thread_top", "thread_stack", "jvm_info", "profiler_cpu")
+    ]
+    options.append(CapabilityOption(
+        source="mcp_tool",
+        source_id="registration-1:jvm_dashboard",
+        name="jvm_dashboard",
+        role_key=role_key,
+        reference_type="mcp_tool",
+        reference_id="jvm_dashboard",
+        available=False,
+        unavailable_reason={"code": "target_unresolved", "message": "target unavailable"},
+        parameters_schema=_option("jvm_dashboard", role_key).parameters_schema,
+    ))
+
+    plan = DiagnosisPlanner().build_plan(context, [], options)
+
+    blocked = next(step for step in plan.steps if step.plan_step_id == "cpu.jvm_overview")
+    assert blocked.execution_state == "blocked"
+    assert blocked.blocking_reason_code == "target_unresolved"
+    assert {"capability_id": "jvm_dashboard", "reason_code": "target_unresolved"} in plan.metadata["need_actions"]

@@ -1070,6 +1070,7 @@ class SchemaInstaller:
                 connection.execute(statement)
             _seed_system_configs(connection)
             _seed_diagnosis_capabilities(connection)
+            _seed_role_analysis_catalog(connection)
             _seed_script_templates(connection)
             seed_default_alert_rules(connection)
             _seed_default_admin(connection, bootstrap.admin_password)
@@ -1154,6 +1155,29 @@ def _seed_diagnosis_capabilities(connection: sqlite3.Connection) -> None:
                 capability["category"],
             ),
         )
+
+
+def _seed_role_analysis_catalog(connection: sqlite3.Connection) -> None:
+    from backend.core.diagnosis_capabilities import (
+        ROLE_ANALYSIS_SKILLS,
+        ROLE_ANALYSIS_TOOL_PACKAGES,
+        _seed_skills,
+    )
+
+    _seed_skills(connection.cursor(), ROLE_ANALYSIS_SKILLS, "builtin")
+    connection.executemany(
+        """INSERT INTO tool_packages
+           (name, description, source_type, version, tool_type, is_builtin, status)
+           VALUES (?, ?, 'builtin', '1.0.0', 'diagnosis', 1, 'draft')
+           ON CONFLICT(name) DO NOTHING""",
+        (
+            (
+                name,
+                "Declared diagnosis role capability; execution adapter is not implemented",
+            )
+            for name in ROLE_ANALYSIS_TOOL_PACKAGES
+        ),
+    )
 
 
 def _seed_script_templates(connection: sqlite3.Connection) -> None:
