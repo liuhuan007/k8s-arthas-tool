@@ -1,11 +1,13 @@
+import json
+import sys
 from types import SimpleNamespace
 
 import pytest
 from flask import Flask
 
 from api import agent as agent_module
+from api import task_center as task_center_module
 from backend.config import Config
-from models import db as db_module
 from models.db import Database
 from services.agent_harness.contracts import DiagnosisPlan, PlanStep, ServiceKey
 from services.agent_harness.capability_registry import CapabilityRegistry
@@ -29,8 +31,11 @@ def _response_json(response):
 def agent_store(tmp_path, monkeypatch):
     original_db_file = Config.DB_FILE
     Config.DB_FILE = str(tmp_path / "agent-task-center.db")
+    # models/__init__.py rebinds ``db`` to a _DbProxy; only the sys.modules
+    # handle reaches the real get_db() global that the proxy resolves through.
+    models_db_module = sys.modules["models.db"]
     Database._instance = None
-    db_module._db_instance = None
+    models_db_module._db_instance = None
     database = Database()
     database.initialize()
     for user_id in (8101, 8102):
@@ -42,7 +47,7 @@ def agent_store(tmp_path, monkeypatch):
     monkeypatch.setattr(agent_module, "get_agent_session_store", lambda database=None: store)
     yield store
     Database._instance = None
-    db_module._db_instance = None
+    models_db_module._db_instance = None
     Config.DB_FILE = original_db_file
 
 
@@ -291,3 +296,49 @@ def test_agent_confirm_endpoint_rejects_client_action_field_overrides(field):
 
     assert _response_status(response) == 400
     assert _response_json(response)["success"] is False
+
+
+@pytest.mark.parametrize(
+    "params",
+    [
+        {
+            "execution_source": "tool_package",
+            "source_id": "12",
+            "tool_name": "k8s_scan",
+        },
+        {
+            "execution_source": "mcp_tool",
+            "registration_id": 7,
+            "tool_name": "jvm_jvm_info",
+        },
+    ],
+    ids=["tool_package", "low_risk_mcp_tool"],
+)
+def test_task_run_record_traces_low_risk_agent_action_to_session(agent_store, params):
+    _, session = _create_session(agent_store, 8101)
+    agent_context = {
+        "session_id": session["session_id"],
+        "plan_step_id": "step-low-risk",
+        "action_id": "action-low-risk",
+    }
+    params["agent_context"] = agent_context
+    task_id = agent_store._db.insert("task_definitions", {
+        "name": "low-risk-task",
+        "execution_source": params["execution_source"],
+        "params_json": json.dumps(params),
+        "target_json": "{}",
+    })
+    task = {
+        "id": task_id,
+        "params_json": json.dumps(params),
+        "target_json": "{}",
+    }
+
+    run_id = task_center_module._create_run_record(task, 8101, "agent")
+
+    row = agent_store._db.fetch_one("SELECT * FROM task_logs WHERE id = ?", (run_id,))
+    assert row["session_id"] == session["session_id"]
+    assert row["plan_step_id"] == "step-low-risk"
+    assert row["action_id"] == "action-low-risk"
+    assert row["execution_mode"] == "agent"
+    assert row["user_id"] == 8101
