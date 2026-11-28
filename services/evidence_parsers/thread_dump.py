@@ -34,6 +34,16 @@ _WAITING_STATES = frozenset({"BLOCKED", "WAITING", "TIMED_WAITING"})
 
 # "java.lang.Object@1a2b3c4d" or "lock@0x1a2b3c4d"
 _IDENTITY_IN_LOCK_NAME = re.compile(r"@0?x?([0-9a-fA-F]+)\s*$")
+_THREAD_HEADER = re.compile(r'^"(?P<name>.+)"\s+#(?P<id>\d+)(?P<rest>.*)$')
+_THREAD_STATE = re.compile(r"^\s*java\.lang\.Thread\.State:\s*([A-Z_]+)")
+_STACK_FRAME = re.compile(
+    r"^\s*at\s+(?:[^\s/]+/)?(?P<class>[\w.$]+)\.(?P<method>[\w$<>]+)\((?P<location>.*)\)\s*$"
+)
+_LOCK_LINE = re.compile(
+    r"^\s*-\s*(?P<kind>waiting to lock|locked)\s+<(?P<identity>0x[0-9a-fA-F]+)>\s+\(a\s+(?P<class>[^)]+)\)"
+)
+_DEADLOCK_LOCK = re.compile(r"^[\w.$]+@(0x[0-9a-fA-F]+)\s*$")
+_DEADLOCK_HOLDER = re.compile(r"^\s*held by:\s*(.+?)\s*$")
 
 
 class ThreadDumpParseError(ValueError):
@@ -241,6 +251,90 @@ def _find_cycles(edges: Mapping[str, str]) -> List[Tuple[str, ...]]:
                 seen_cycle_keys.add(key)
                 cycles.append(cycle)
     return cycles
+
+
+def parse_jstack_text(text: str) -> List[Dict[str, Any]]:
+    """Parse HotSpot ``jstack`` text into the structured thread contract."""
+    if not isinstance(text, str) or not text.strip():
+        raise ThreadDumpParseError("thread dump text is required")
+
+    threads: List[Dict[str, Any]] = []
+    current: Optional[Dict[str, Any]] = None
+    deadlock_lock = ""
+    in_deadlock = False
+
+    def finish_waiting_lock(identity: str, holder_name: str) -> None:
+        for thread in threads:
+            if _lock_identity(thread.get("lockName")) == _normalize_identity(identity):
+                thread["lockOwnerName"] = holder_name
+                thread["lockOwnerId"] = next(
+                    (item["id"] for item in threads if item.get("name") == holder_name),
+                    -1,
+                )
+
+    for line in text.splitlines():
+        if line.startswith("Found ") and "deadlock" in line.lower():
+            in_deadlock = True
+        if in_deadlock:
+            lock_match = _DEADLOCK_LOCK.match(line.strip())
+            if lock_match:
+                deadlock_lock = lock_match.group(1)
+                continue
+            holder_match = _DEADLOCK_HOLDER.match(line)
+            if holder_match and deadlock_lock:
+                finish_waiting_lock(deadlock_lock, holder_match.group(1))
+                deadlock_lock = ""
+                continue
+
+        header = _THREAD_HEADER.match(line)
+        if header:
+            rest = header.group("rest")
+            current = {
+                "id": int(header.group("id")),
+                "name": header.group("name"),
+                "daemon": " daemon " in f" {rest} ",
+                "priority": int(match.group(1)) if (match := re.search(r"\bprio=(\d+)", rest)) else 5,
+                "state": "UNKNOWN",
+                "stackTrace": [],
+                "lockedMonitors": [],
+            }
+            threads.append(current)
+            continue
+        if current is None:
+            continue
+
+        state_match = _THREAD_STATE.match(line)
+        if state_match:
+            current["state"] = state_match.group(1)
+            continue
+        frame_match = _STACK_FRAME.match(line)
+        if frame_match:
+            location = frame_match.group("location")
+            line_match = re.search(r":(\d+)\)?$", location)
+            native = location == "Native Method"
+            unknown = location in {"Unknown Source", "Compiled Code"}
+            current["stackTrace"].append({
+                "className": frame_match.group("class"),
+                "methodName": frame_match.group("method"),
+                "fileName": "" if native or unknown else location.rsplit(":", 1)[0],
+                "lineNumber": int(line_match.group(1)) if line_match else (-2 if native else -1),
+            })
+            continue
+        lock_match = _LOCK_LINE.match(line)
+        if lock_match:
+            identity = lock_match.group("identity")
+            class_name = lock_match.group("class").strip()
+            if lock_match.group("kind") == "waiting to lock":
+                current["lockName"] = f"{class_name}@{identity}"
+            else:
+                current["lockedMonitors"].append({
+                    "identityHashCode": identity,
+                    "className": class_name,
+                })
+
+    if not threads or any(thread["state"] == "UNKNOWN" for thread in threads):
+        raise ThreadDumpParseError("input does not contain recognizable jstack thread records")
+    return threads
 
 
 def analyze_thread_dump(threads: Any, *, top_locks: int = 10) -> ThreadDumpFacts:

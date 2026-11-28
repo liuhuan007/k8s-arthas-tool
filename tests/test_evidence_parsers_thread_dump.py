@@ -15,6 +15,7 @@ from services.evidence_parsers import (
     ThreadDumpParseError,
     aggregate_hot_frames,
     analyze_thread_dump,
+    parse_jstack_text,
 )
 
 
@@ -263,3 +264,62 @@ def test_real_arthas_deadlock_is_detected_with_holders():
         "java.lang.Object@190080c7": "deadlock-thread-2",
         "java.lang.Object@652a4a4c": "deadlock-thread-1",
     }
+
+
+JSTACK_DEADLOCK = '''2026-11-27 15:23:27
+Full thread dump OpenJDK 64-Bit Server VM (25.512-b08 mixed mode):
+
+"worker-A" #11 prio=5 tid=0x01 nid=0x1 waiting for monitor entry [0x0000000000000000]
+   java.lang.Thread.State: BLOCKED (on object monitor)
+        at com.example.Worker.run(Worker.java:20)
+        - waiting to lock <0x0000000086a802b0> (a java.lang.Object)
+        - locked <0x0000000086a80038> (a java.lang.Object)
+
+"worker-B" #22 prio=5 tid=0x02 nid=0x2 waiting for monitor entry [0x0000000000000000]
+   java.lang.Thread.State: BLOCKED (on object monitor)
+        at com.example.Worker.run(Worker.java:30)
+        - waiting to lock <0x0000000086a80038> (a java.lang.Object)
+        - locked <0x0000000086a802b0> (a java.lang.Object)
+
+Found one Java-level deadlock:
+java.lang.Object@0x0000000086a802b0
+  waiting for: worker-A
+  held by: worker-B
+java.lang.Object@0x0000000086a80038
+  waiting for: worker-B
+  held by: worker-A
+'''
+
+
+def test_parse_jstack_text_detects_real_wait_for_cycle():
+    facts = analyze_thread_dump(parse_jstack_text(JSTACK_DEADLOCK))
+
+    assert facts.thread_count == 2
+    assert facts.state_counts == {"BLOCKED": 2}
+    assert facts.deadlock_count == 1
+    assert set(facts.deadlock_cycles[0].thread_names) == {"worker-A", "worker-B"}
+    assert facts.unresolved_wait_edges == 0
+
+
+def test_parse_jstack_text_preserves_frames_and_ignores_parking_without_owner():
+    text = '''Full thread dump OpenJDK 64-Bit Server VM (25.512-b08 mixed mode):
+"pool-1" #2 daemon prio=5 tid=0x02 nid=0x2 waiting on condition [0x0]
+   java.lang.Thread.State: TIMED_WAITING (parking)
+        at sun.misc.Unsafe.park(Native Method)
+        - parking to wait for  <0x0000000086a802b0> (a java.util.concurrent.locks.AbstractQueuedSynchronizer$ConditionObject)
+        at java.util.concurrent.ThreadPoolExecutor.getTask(ThreadPoolExecutor.java:1073)
+'''
+
+    threads = parse_jstack_text(text)
+    facts = analyze_thread_dump(threads)
+
+    assert threads[0]["stackTrace"][0]["className"] == "sun.misc.Unsafe"
+    assert threads[0]["stackTrace"][0]["methodName"] == "park"
+    assert facts.unresolved_wait_edges == 0
+    assert facts.lock_contention == ()
+
+
+@pytest.mark.parametrize("bad", ["", "not a thread dump", '"name" #1\n'])
+def test_parse_jstack_text_fails_closed_on_unrecognized_input(bad):
+    with pytest.raises(ThreadDumpParseError):
+        parse_jstack_text(bad)

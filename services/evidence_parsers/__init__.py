@@ -37,6 +37,7 @@ from .thread_dump import (
     ThreadDumpParseError,
     aggregate_hot_frames,
     analyze_thread_dump,
+    parse_jstack_text,
 )
 
 __all__ = [
@@ -56,4 +57,5 @@ __all__ = [
     "parse_collapsed_stacks",
     "parse_gc_log",
     "parse_hprof_bytes",
+    "parse_jstack_text",
 ]
