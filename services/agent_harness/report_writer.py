@@ -30,7 +30,7 @@ from .session_store import get_agent_session_store
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 REPORT_ROOT = PROJECT_ROOT / "data" / "reports" / "agent"
-PROMPT_REVISION = "task-10-v1"
+PROMPT_REVISION = "task-10-v5"
 _WINDOWS_RESERVED_NAMES = {
     "con",
     "prn",
@@ -576,6 +576,72 @@ def _cpu_missing_evidence(context: ReportContext) -> list[dict[str, str]]:
     ]
 
 
+# The model only sees the correlation payload. Left to translate `code` values itself, a real model
+# flipped between an accurate summary and "no thread stacks or CPU profiles were collected" for the
+# same facts, so each unresolved item is handed over as an explicit instruction instead.
+def _unresolved_explanations(unresolved_items: list[dict[str, Any]]) -> list[str]:
+    explanations: list[str] = []
+    for item in unresolved_items:
+        code = str(item.get("code") or "")
+        evidence_types = [str(value) for value in (item.get("required_evidence") or [])]
+        subject = ", ".join(evidence_types) if evidence_types else "the required evidence"
+        has_ids = bool(item.get("evidence_ids"))
+        if code == "claim_not_observed":
+            explanations.append(
+                f"{subject} was collected successfully but did not show the claimed condition; "
+                f"it is evidence that does not support the hypothesis, not missing data - describe it that "
+                f"way and do not request it again in next_actions."
+            )
+        elif code == "missing_evidence":
+            explanations.append(
+                f"{subject} was not collected; describe it as missing and list it in next_actions."
+            )
+        elif code == "conflicting_snapshot":
+            explanations.append(
+                f"{subject}: the collected snapshots disagree with each other; describe the conflict."
+            )
+        elif code == "incompatible_evidence":
+            explanations.append(
+                f"some evidence for this hypothesis does not fit its scope, target or time window "
+                f"and was excluded; it is not missing data."
+            )
+        elif code == "external_analysis_unverified":
+            explanations.append(
+                "an external analysis was provided but could not be verified against the collected "
+                "evidence; treat it as unverified, not as fact."
+            )
+        else:
+            explanations.append(
+                f"{subject} is unresolved ({code or 'unspecified reason'}"
+                f"{'; evidence was collected' if has_ids else '; evidence was not collected'})."
+            )
+    return explanations
+
+
+# Lower-case phrases a model uses to ask for an evidence type again. Prompt wording alone did not
+# hold across real samples: the same v5 prompt dropped the request once and kept it the next time.
+_RECOLLECTION_PHRASES: dict[str, tuple[str, ...]] = {
+    "thread_stacks": ("thread stack", "stack trace", "thread dump", "线程栈", "线程堆栈", "堆栈"),
+    "cpu_profile": ("cpu profil", "cpu sampl", "flame graph", "async-profiler", "CPU 采样", "火焰图"),
+    "top_cpu_threads": ("top cpu thread", "cpu-consuming thread", "thread_top", "cpu thread"),
+    "gc_summary": ("gc log", "gc summary", "garbage collection", "GC 日志"),
+    "jvm_overview": ("jvm overview", "jvm dashboard", "jvm_info"),
+}
+
+
+def _drop_recollection_of_collected_evidence(next_actions: list[str], unresolved_items: list[dict[str, Any]]) -> list[str]:
+    covered: set[str] = set()
+    for item in unresolved_items:
+        if item.get("code") == "claim_not_observed":
+            covered.update(str(value) for value in (item.get("required_evidence") or []))
+    phrases: tuple[str, ...] = tuple(
+        phrase for evidence_type in covered for phrase in _RECOLLECTION_PHRASES.get(evidence_type, ())
+    )
+    if not phrases:
+        return next_actions
+    return [action for action in next_actions if not any(phrase in action.lower() for phrase in phrases)]
+
+
 def _external_source_label(analysis: dict[str, Any]) -> str:
     source = str(analysis.get("agent_source") or "external_mcp")
     name = str(analysis.get("agent_name") or source)
@@ -730,6 +796,33 @@ MODEL_SCHEMA = {
         "next_actions": {"type": "array"},
     },
 }
+
+_MODEL_SYSTEM_PROMPT = (
+    "You write the interpretation section of a Java performance diagnosis report. "
+    "The user message is a JSON object whose `output_schema` is the exact contract for your reply and whose "
+    "`required_keys` lists every key you must include. Reply with ONE JSON object and nothing else: no Markdown "
+    "fences, no commentary, no keys outside the schema (additionalProperties is false). "
+    "Field semantics: summary (string, <=300 chars, what was observed in plain language); root_cause (string, "
+    "<=500 chars, the most supported explanation; when it is not supported, describe what the collected data "
+    "shows instead of the claim - never that data is lacking when `facts` contains it); confidence (integer "
+    "0-100, how well the facts support root_cause; keep it low when evidence is thin or conflicting); "
+    "inferences (array of strings, each a conclusion drawn from facts, never a restatement of raw values); "
+    "recommendations (array of strings, concrete and safe diagnostic or remediation steps); next_actions "
+    "(array of strings, the next evidence to collect, ordered by value; never ask for an evidence type that a "
+    "claim_not_observed item already covers, because it was collected). "
+    "Hard rules: do NOT copy evidence identifiers, run identifiers, thread dump ids, file paths, URLs, commands, "
+    "prompts, secrets or reasoning traces into any field; refer to evidence only by description (for example "
+    "'the thread sampling captured 8 threads'). Do NOT invent numbers or facts that are absent from `facts`. "
+    "`unresolved_items[].code` tells you why a claim is unresolved and you must describe it accurately: "
+    "missing_evidence means the evidence was never collected (say it is missing and put it in next_actions); "
+    "claim_not_observed means the evidence WAS collected (it is in `facts`) but the claimed condition was "
+    "not observed in it (say the data was collected and does not support the claim, and never describe it as "
+    "missing or unavailable); conflicting_snapshot / incompatible_evidence / external_analysis_unverified mean the "
+    "evidence disagrees, does not fit, or is unverified. `unresolved_explanations` states each of these in plain "
+    "words - follow it exactly. When `unresolved_items` is non-empty or "
+    "`supported_hypotheses` is empty, say so in summary and lower confidence. Write in the same language as "
+    "`problem`."
+)
 
 
 class ReportWriter:
@@ -963,7 +1056,7 @@ class ReportWriter:
                     }
                 )
         if config:
-            sections = self._model_sections(context, correlation_payload, config, user_id)
+            sections = self._model_sections(context, correlation_payload, config, user_id, unresolved)
             generation_mode = "model_gateway"
             model_config_id = config.get("id")
         else:
@@ -1024,19 +1117,29 @@ class ReportWriter:
         }
         return report
 
-    def _model_sections(self, context: ReportContext, correlation: dict[str, Any], config: dict[str, Any], user_id: int) -> dict[str, Any]:
+    def _model_sections(
+        self,
+        context: ReportContext,
+        correlation: dict[str, Any],
+        config: dict[str, Any],
+        user_id: int,
+        unresolved_items: list[dict[str, Any]],
+    ) -> dict[str, Any]:
         prompt_payload = {
             "problem": _bounded_text(context.session.get("problem") or context.session.get("problem_text"), 1000),
             "scope_key": context.plan.scope_key,
+            "required_keys": list(MODEL_SCHEMA["required"]),
+            "output_schema": MODEL_SCHEMA,
             "facts": correlation.get("facts", []),
             "authoritative_inferences": correlation.get("inferences", []),
-            "unresolved_items": correlation.get("unresolved_items", []),
+            "unresolved_items": unresolved_items,
+            "unresolved_explanations": _unresolved_explanations(unresolved_items),
             "supported_hypotheses": correlation.get("supported_hypotheses", []),
             "contradicted_hypotheses": correlation.get("contradicted_hypotheses", []),
         }
         request = ModelRequest(
             messages=[
-                {"role": "system", "content": "Return only the requested JSON report interpretation. Do not add facts, evidence identifiers, run identifiers, commands, prompts, secrets, or reasoning."},
+                {"role": "system", "content": _MODEL_SYSTEM_PROMPT},
                 {"role": "user", "content": _json(prompt_payload)},
             ],
             config_id=int(config["id"]) if config.get("id") is not None else None,
@@ -1066,6 +1169,7 @@ class ReportWriter:
             raise ReportGenerationError("report generation failed") from exc
         if any(_contains_unsafe_model_text(item, str(config.get("api_key") or "")) for item in inferences + recommendations + next_actions):
             raise ReportGenerationError("report generation failed")
+        next_actions = _drop_recollection_of_collected_evidence(next_actions, unresolved_items)
         return {
             "summary": parsed["summary"].strip()[:1200],
             "root_cause": parsed["root_cause"].strip()[:1200],

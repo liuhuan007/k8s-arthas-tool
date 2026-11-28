@@ -21,6 +21,7 @@ from services.agent_harness.report_writer import (
 from services.agent_harness.report_context import (
     ReportContextError,
     _safe_correlation_text,
+    load_hypotheses,
 )
 from services.agent_harness.case_promoter import CasePromotionError, CasePromoter
 from services.agent_harness.session_store import AgentSessionStore
@@ -59,8 +60,8 @@ def _plan(session_id, plan_id="plan-1", action_id="action-1"):
     )
 
 
-def _evidence(session_id, plan_id, evidence_id="ev-1", run_id="run-1"):
-    return Evidence(
+def _evidence(session_id, plan_id, evidence_id="ev-1", run_id="run-1", **overrides):
+    fields = dict(
         evidence_id=evidence_id,
         evidence_type="metric_snapshot",
         source="kubelet",
@@ -80,6 +81,8 @@ def _evidence(session_id, plan_id, evidence_id="ev-1", run_id="run-1"):
         attributes={"measurements": {"cpu_percent": 88}},
         status="success",
     )
+    fields.update(overrides)
+    return Evidence(**fields)
 
 
 class _Gateway:
@@ -95,14 +98,286 @@ class _Gateway:
         self.callback = callback
         self.error = error
         self.calls = 0
+        self.requests = []
 
     def complete(self, request, user_id):
         self.calls += 1
+        self.requests.append(request)
         if self.callback:
             self.callback()
         if self.error:
             raise self.error
         return SimpleNamespace(content=json.dumps(self.content, ensure_ascii=False), raw_metadata={})
+
+def test_hypothesis_required_evidence_unions_every_plan_step_sharing_it():
+    """A cpu_high plan binds five steps (each with its own evidence_expectation) to one
+    hypothesis. required_evidence must be the union, otherwise the correlation analyzer
+    marks the plan's own evidence as incompatible and never supports the hypothesis."""
+    steps = [
+        PlanStep(
+            action_id=f"action-{index}",
+            plan_step_id=step_id,
+            hypothesis_id="business_thread_hotspot",
+            role_key="cpu-performance-role",
+            execution_source="mcp_tool",
+            source_id=f"mcp-{index}",
+            params={},
+            risk_level="low",
+            requires_confirmation=False,
+            evidence_expectation=(expected,),
+            timeout_seconds=60,
+            execution_state="ready",
+            blocking_reason_code="",
+            display={"name": expected, "description": "", "category": "cpu_diagnosis", "version": ""},
+        )
+        for index, (step_id, expected) in enumerate(
+            [
+                ("cpu.jvm_overview", "jvm_overview"),
+                ("cpu.thread_top", "top_cpu_threads"),
+                ("cpu.thread_stack", "thread_stacks"),
+                ("cpu.jvm_info", "gc_summary"),
+                ("cpu.profiler", "cpu_profile"),
+            ]
+        )
+    ]
+    plan = DiagnosisPlan(
+        plan_id="plan-cpu",
+        session_id="session-1",
+        scope_key=_scope().stable_key(),
+        version=1,
+        status="active",
+        created_at=datetime.now(timezone.utc).isoformat(),
+        steps=steps,
+        metadata={},
+    )
+    second = PlanStep(
+        action_id="action-heap",
+        plan_step_id="mem.heap",
+        hypothesis_id="heap_pressure",
+        role_key="memory-role",
+        execution_source="mcp_tool",
+        source_id="mcp-heap",
+        params={},
+        risk_level="low",
+        requires_confirmation=False,
+        evidence_expectation=("heap_facts",),
+        timeout_seconds=60,
+        execution_state="ready",
+        blocking_reason_code="",
+        display={"name": "heap", "description": "", "category": "memory_diagnosis", "version": ""},
+    )
+    other = DiagnosisPlan(
+        plan_id="plan-both",
+        session_id="session-1",
+        scope_key=_scope().stable_key(),
+        version=1,
+        status="active",
+        created_at=datetime.now(timezone.utc).isoformat(),
+        steps=steps + [second],
+        metadata={},
+    )
+
+    hypotheses = load_hypotheses({"payload": {"plan": plan.to_dict()}}, plan)
+    assert [item["hypothesis_id"] for item in hypotheses] == ["business_thread_hotspot"]
+    assert hypotheses[0]["required_evidence"] == [
+        "jvm_overview", "top_cpu_threads", "thread_stacks", "gc_summary", "cpu_profile",
+    ]
+
+    both = load_hypotheses({"payload": {"plan": other.to_dict()}}, other)
+    assert {item["hypothesis_id"]: item["required_evidence"] for item in both} == {
+        "business_thread_hotspot": ["jvm_overview", "top_cpu_threads", "thread_stacks", "gc_summary", "cpu_profile"],
+        "heap_pressure": ["heap_facts"],
+    }
+
+    explicit = [{"hypothesis_id": "h1", "required_evidence": ["metric_snapshot"]}]
+    assert load_hypotheses({"payload": {"plan": plan.to_dict(), "hypotheses": explicit}}, plan) == explicit
+
+
+def test_report_prompt_states_the_json_contract_and_forbids_identifiers(report_env, monkeypatch):
+    """D1: the model only sees messages, never response_schema. The contract must be in the prompt."""
+    database, store, session = report_env
+    monkeypatch.setattr(report_writer_module, "load_default_model_config", lambda user_id, database=None: {"id": 9})
+    gateway = _Gateway()
+    _writer(database, store, gateway).generate(session["id"], 1001)
+
+    assert gateway.calls == 1
+    request = gateway.requests[0]
+    system = request.messages[0]["content"]
+    user = json.loads(request.messages[1]["content"])
+    assert request.messages[0]["role"] == "system"
+    for key in ("summary", "root_cause", "confidence", "inferences", "recommendations", "next_actions"):
+        assert key in system
+    assert "additionalProperties" in system or "no additional" in system.lower()
+    assert "evidence" in system and "identifier" in system.lower()
+    assert user["problem"] == "CPU is high"
+    assert sorted(user["required_keys"]) == sorted(report_writer_module.MODEL_SCHEMA["required"])
+    assert user["output_schema"] == report_writer_module.MODEL_SCHEMA
+
+
+def _seed_idle_cpu_run(store, session):
+    """Mirror a real idle-pod cpu_high run: five steps collected successfully, none reaches the
+    hotspot thresholds, so the analyzer yields claim_not_observed (never missing)."""
+    steps = [
+        PlanStep(
+            action_id=f"action-{index}",
+            plan_step_id=step_id,
+            hypothesis_id="business_thread_hotspot",
+            role_key="cpu-performance-role",
+            execution_source="mcp_tool",
+            source_id=f"mcp-{index}",
+            params={},
+            risk_level="low",
+            requires_confirmation=False,
+            evidence_expectation=(expected,),
+            timeout_seconds=60,
+            execution_state="ready",
+            blocking_reason_code="",
+            display={"name": expected, "description": "", "category": "cpu_diagnosis", "version": ""},
+        )
+        for index, (step_id, expected) in enumerate(
+            [
+                ("cpu.jvm_overview", "jvm_overview"),
+                ("cpu.thread_top", "top_cpu_threads"),
+                ("cpu.thread_stack", "thread_stacks"),
+                ("cpu.jvm_info", "gc_summary"),
+                ("cpu.profiler", "cpu_profile"),
+            ]
+        )
+    ]
+    plan = DiagnosisPlan(
+        plan_id="plan-d10",
+        session_id=session["id"],
+        scope_key=_scope().stable_key(),
+        version=1,
+        status="active",
+        created_at=datetime.now(timezone.utc).isoformat(),
+        steps=steps,
+        metadata={},
+    )
+    store.append_event(
+        session["id"],
+        AgentEvent(
+            "plan",
+            {"plan": plan.to_dict(), "hypotheses": [{"hypothesis_id": "business_thread_hotspot", "title": "Business thread hotspot", "required_evidence": ["jvm_overview", "top_cpu_threads", "thread_stacks", "gc_summary", "cpu_profile"]}]},
+            status="completed",
+        ),
+        user_id=1001,
+    )
+    for index, (step_id, evidence_type, attributes) in enumerate(
+        [
+            ("cpu.jvm_overview", "jvm_overview", {"headline_heap_used_percent": 41.2}),
+            ("cpu.thread_top", "top_cpu_threads", {"headline_top_thread_cpu_percent": 0.32}),
+            ("cpu.thread_stack", "thread_stacks", {"headline_top_thread_cpu_percent": 0.3}),
+            ("cpu.jvm_info", "gc_summary", {"headline_gc_total_ms": 120.0}),
+            ("cpu.profiler", "cpu_profile", {"headline_top_self_percent": 17.9, "headline_top_self_method": "/lib/ld-musl-x86_64.so.1", "headline_total_samples": 39}),
+        ]
+    ):
+        store.append_event(
+            session["id"],
+            AgentEvent(
+                "evidence",
+                {
+                    "plan_id": plan.plan_id,
+                    "run_id": f"run-{index}",
+                    "status": "success",
+                    "evidence_items": [
+                        _evidence(
+                            session["id"],
+                            plan.plan_id,
+                            f"ev-{index}",
+                            f"run-{index}",
+                            evidence_type=evidence_type,
+                            hypothesis_id="business_thread_hotspot",
+                            plan_step_id=step_id,
+                            action_id=f"action-{index}",
+                            role_key="cpu-performance-role",
+                            attributes=attributes,
+                        ).to_dict()
+                    ],
+                },
+                status="completed",
+                run_id=f"run-{index}",
+                action_id=f"action-{index}",
+                plan_step_id=step_id,
+            ),
+            user_id=1001,
+        )
+    return plan
+
+
+def test_report_prompt_explains_that_collected_but_unobserved_evidence_is_not_missing(report_env, monkeypatch):
+    """D10: a real cpu_high run collected thread stacks and a CPU profile successfully, yet the
+    analyzer reported `claim_not_observed` for both (idle pod, no business hotspot). The prompt only
+    said "say so when unresolved_items is non-empty", so the model wrote "no stack traces or CPU
+    profiles are available" - a factual contradiction of `facts`. The prompt must define the codes."""
+    database, store, session = report_env
+    monkeypatch.setattr(report_writer_module, "load_default_model_config", lambda user_id, database=None: {"id": 9})
+    gateway = _Gateway()
+    _seed_idle_cpu_run(store, session)
+
+    result = _writer(database, store, gateway).generate(session["id"], 1001)
+
+    unresolved = result["report_json"]["unresolved_items"]
+    assert {item["code"] for item in unresolved} == {"claim_not_observed"}
+    assert sorted(item["required_evidence"][0] for item in unresolved) == ["cpu_profile", "thread_stacks", "top_cpu_threads"]
+    assert not result["report_json"]["missing_evidence"]
+    assert not result["report_json"]["supported_hypotheses"]
+    request = gateway.requests[0]
+    system = request.messages[0]["content"]
+    user = json.loads(request.messages[1]["content"])
+    assert user["unresolved_items"] and all(item["code"] == "claim_not_observed" for item in user["unresolved_items"])
+    assert "claim_not_observed" in system
+    assert "missing_evidence" in system
+    assert "collected" in system and "not observed" in system.lower()
+    assert "do not" in system.lower() and "missing" in system.lower()
+    # The real model fixed its summary but still wrote "lacks thread_stacks and cpu_profile data" in
+    # root_cause and asked to re-collect both in next_actions, because root_cause's field definition
+    # said "or state that evidence is insufficient" and next_actions had no constraint at all.
+    assert "never that data is lacking" in system
+    assert "claim_not_observed item already covers" in system
+    # Prompt wording alone did not hold: two real regenerations of the same facts flipped between an
+    # accurate summary and "no thread stacks or CPU profiles were collected". The model must not have
+    # to translate machine codes itself - the user content carries each unresolved item as a plain
+    # instruction that names what was collected and how to describe it.
+    explanations = user["unresolved_explanations"]
+    assert len(explanations) == 3
+    joined = " ".join(explanations)
+    for evidence_type in ("thread_stacks", "cpu_profile", "top_cpu_threads"):
+        assert evidence_type in joined
+    assert "was collected" in joined and "did not show" in joined
+    assert "not missing" in joined and "do not request" in joined
+
+
+def test_next_actions_never_recollect_evidence_that_claim_not_observed_covers(report_env, monkeypatch):
+    """D12: on a second real idle-pod run the v5 prompt produced an accurate summary and root_cause,
+    but still listed "Obtain extended thread stack traces over time" in next_actions although
+    thread_stacks was a claim_not_observed item (collected, no hotspot). Prompt wording is not a
+    reliable guard across samples; the writer must drop such entries deterministically."""
+    database, store, session = report_env
+    monkeypatch.setattr(report_writer_module, "load_default_model_config", lambda user_id, database=None: {"id": 9})
+    gateway = _Gateway(content={
+        "summary": "No thread-level hotspot was identified in the collected evidence.",
+        "root_cause": "The top CPU thread was a Kafka consumer at 0.25% CPU.",
+        "confidence": 40,
+        "inferences": ["The Kafka consumer thread is not a significant CPU consumer."],
+        "recommendations": ["Inspect Kafka consumer lag for potential backpressure."],
+        "next_actions": [
+            "Collect detailed GC logs to assess pause duration and frequency.",
+            "Obtain extended thread stack traces over time to detect transient high-CPU spikes.",
+            "Run another CPU profile over a longer window.",
+            "Analyze application logs during peak load periods.",
+        ],
+    })
+    _seed_idle_cpu_run(store, session)
+
+    result = _writer(database, store, gateway).generate(session["id"], 1001)
+
+    unresolved = result["report_json"]["unresolved_items"]
+    assert {item["code"] for item in unresolved} == {"claim_not_observed"}
+    assert result["report_json"]["next_actions"] == [
+        "Collect detailed GC logs to assess pause duration and frequency.",
+        "Analyze application logs during peak load periods.",
+    ]
 
 
 @pytest.fixture
@@ -503,14 +778,19 @@ def test_uncited_holmes_feedback_stays_unresolved_and_does_not_create_a_fact(rep
 
 
 def test_feedback_refreshes_a_v1_report_without_marking_it_corrupt(report_env, monkeypatch):
+    """A report written by the current prompt revision stays readable; a report written by a
+    different revision fails closed (prompt changed => interpretation cannot be trusted as-is)."""
     database, store, session = report_env
     monkeypatch.setattr(report_writer_module, "load_default_model_config", lambda user_id, database=None: None)
     writer = _writer(database, store)
     first = writer.generate(session["id"], 1001)
-    payload = dict(first["report_json"], prompt_revision="task-10-v1")
+    assert first["report_json"]["prompt_revision"] == report_writer_module.PROMPT_REVISION
+    payload = dict(first["report_json"], prompt_revision="task-10-v0-stale")
     database.execute("UPDATE diagnosis_reports SET report_json = ? WHERE id = ?", (json.dumps(payload), first["report_id"]))
 
-    assert writer.get_report(first["report_id"], 1001)["prompt_revision"] == "task-10-v1"
+    with pytest.raises(ReportDataCorruptError):
+        writer.get_report(first["report_id"], 1001)
+    database.execute("UPDATE diagnosis_reports SET report_json = ? WHERE id = ?", (json.dumps(first["report_json"]), first["report_id"]))
     result = EvidenceHub(database=database, session_store=store).ingest_analysis_feedback(
         session["id"], 1001, {"root_cause": "A compatible follow-up conclusion", "supporting_evidence_ids": ["ev-1"]}
     )
