@@ -314,10 +314,10 @@
 
   function _getLevelBadge (level) {
     var badges = {
-      1: '<span class="badge" style="font-size:10px;background:rgba(0,122,255,.1);color:var(--a)">⚡快捷</span>',
-      2: '<span class="badge" style="font-size:10px;background:rgba(167,139,250,.1);color:#a78bfa">🔍模板</span>',
-      3: '<span class="badge" style="font-size:10px;background:rgba(251,191,36,.1);color:#fbbf24">📋场景</span>',
-      4: '<span class="badge" style="font-size:10px;background:rgba(52,199,89,.1);color:var(--a3)">🤖AI</span>',
+      1: '<span class="badge" style="font-size:10px;background:var(--soft-bg);color:var(--a2)">⚡快捷</span>',
+      2: '<span class="badge" style="font-size:10px;background:var(--soft-bg);color:var(--a2)">🔍模板</span>',
+      3: '<span class="badge" style="font-size:10px;background:var(--warn-soft);color:var(--a6)">📋场景</span>',
+      4: '<span class="badge" style="font-size:10px;background:var(--ok-soft);color:var(--ok)">🤖AI</span>',
     };
     return badges[level] || '';
   }

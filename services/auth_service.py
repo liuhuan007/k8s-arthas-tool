@@ -4,6 +4,7 @@ from typing import Optional, Tuple, Dict
 import bcrypt
 from models.db import db
 from models.user import User
+from services.agent_harness.proactive_access import PROACTIVE_SYSTEM_USERNAME
 from services.audit_service import AuditService
 from services.ldap_service import LdapService
 
@@ -32,6 +33,9 @@ class AuthService:
         if not username or not password:
             return None, "用户名和密码必填"
 
+        if username == PROACTIVE_SYSTEM_USERNAME:
+            return None, "系统服务账户不可登录"
+
         # LDAP 登录通道
         if auth_type == 'ldap':
             return LdapService.authenticate(username, password)
@@ -47,12 +51,12 @@ class AuthService:
         # 检查账户状态
         if not user.is_active:
             AuditService.log_login_failed(user.id, username, "账户已停用")
-            return None, "账户已被停用"
+            return None, "用户名或密码错误"
 
         # LDAP 账号禁止走本地密码登录
         if user.auth_source == 'ldap':
             AuditService.log_login_failed(user.id, username, "LDAP 账号尝试本地登录")
-            return None, "该账号为 LDAP 账号，请使用 LDAP 登录"
+            return None, "用户名或密码错误"
 
         # 验证密码
         if not verify_password(password, user.password_hash):

@@ -182,6 +182,28 @@ function setMainShellMode(mode) {
   }
 }
 
+function setMobileNavOpen(open) {
+  document.body.classList.toggle('mobile-nav-open', Boolean(open));
+  var toggle = document.getElementById('mobileNavToggle');
+  if (toggle) {
+    toggle.setAttribute('aria-expanded', String(Boolean(open)));
+    toggle.setAttribute('aria-label', open ? '关闭主导航' : '打开主导航');
+  }
+}
+
+function toggleMobileNav() {
+  setMobileNavOpen(!document.body.classList.contains('mobile-nav-open'));
+}
+
+document.addEventListener('keydown', function (event) {
+  if (event.key === 'Escape') setMobileNavOpen(false);
+});
+document.addEventListener('click', function (event) {
+  if (event.target.closest && event.target.closest('.side-nav-item')) setMobileNavOpen(false);
+});
+window.setMobileNavOpen = setMobileNavOpen;
+window.toggleMobileNav = toggleMobileNav;
+
 function navigateTo(tabId) {
   if (typeof switchTab === 'function' && document.getElementById('panel-' + tabId)) {
     setMainShellMode('legacy');
@@ -411,17 +433,9 @@ function openMcpCenter() {
 }
 
 function syncFrameTheme(frame) {
-  if (!frame) return;
-  try {
-    const theme = (window.OpsTheme && OpsTheme.current && OpsTheme.current()) || localStorage.getItem('ops_ui_theme') || 'apm';
-    try {
-      if (frame.contentDocument && frame.contentDocument.documentElement) {
-        if (theme === 'devops') frame.contentDocument.documentElement.setAttribute('data-ops-theme', 'devops');
-        else frame.contentDocument.documentElement.removeAttribute('data-ops-theme');
-      }
-    } catch (_) {}
-    frame.contentWindow?.postMessage({ type: 'ops-ui-theme', theme }, window.location.origin);
-  } catch (e) {}
+  if (window.OpsTheme && typeof window.OpsTheme.syncFrame === 'function') {
+    window.OpsTheme.syncFrame(frame);
+  }
 }
 
 function bindFrameThemeSync(frame) {
@@ -1231,9 +1245,26 @@ function fmtNowTs() {
 }
 
 function formatProfilerLogTime(timestamp) {
-  const d = timestamp ? new Date(String(timestamp).replace(' ', 'T')) : new Date();
-  if (Number.isNaN(d.getTime())) return String(timestamp).slice(11, 19) || new Date().toLocaleTimeString('zh-CN', {hour12:false});
+  if (!timestamp) return new Date().toLocaleTimeString('zh-CN', {hour12:false});
+  const raw = String(timestamp).trim();
+  if (/^\d{2}:\d{2}:\d{2}$/.test(raw)) return raw;
+  const d = new Date(raw.replace(' ', 'T'));
+  if (Number.isNaN(d.getTime())) {
+    return raw.slice(11, 19) || new Date().toLocaleTimeString('zh-CN', {hour12:false});
+  }
   return d.toLocaleTimeString('zh-CN', {hour12:false});
+}
+
+function profilerElapsedSeconds(status) {
+  const serverElapsed = Number(status && status.elapsed_seconds);
+  if (Number.isFinite(serverElapsed) && serverElapsed >= 0) return serverElapsed;
+  const startedAt = status && status.sampling_started_at;
+  if (startedAt) {
+    const startedMs = new Date(String(startedAt).replace(' ', 'T')).getTime();
+    if (Number.isFinite(startedMs)) return Math.max(0, (Date.now() - startedMs) / 1000);
+  }
+  if (_pfStart) return Math.max(0, (Date.now() - _pfStart) / 1000);
+  return 0;
 }
 
 function profilerTargetPayload(t) {
@@ -2039,7 +2070,7 @@ function showArthasLogModal(logContent) {
     left: 0;
     width: 100%;
     height: 100%;
-    background: rgba(0, 0, 0, 0.85);
+    background: var(--scrim);
     display: flex;
     align-items: center;
     justify-content: center;
@@ -2048,24 +2079,25 @@ function showArthasLogModal(logContent) {
   
   const content = document.createElement('div');
   content.style.cssText = `
-    background: var(--bg-2);
-    border: 1px solid var(--br);
+    background: var(--bg2);
+    border: 1px solid var(--ln);
     border-radius: 8px;
     width: 80%;
     max-width: 900px;
     max-height: 80%;
     display: flex;
     flex-direction: column;
-    box-shadow: 0 8px 32px rgba(0, 0, 0, 0.6);
+    box-shadow: var(--shadow);
   `;
   
   content.innerHTML = `
-    <div style="padding: 16px; border-bottom: 1px solid var(--br); display: flex; justify-content: space-between; align-items: center;">
+    <div style="padding: 16px; border-bottom: 1px solid var(--ln); display: flex; justify-content: space-between; align-items: center;">
       <h3 style="margin: 0; color: var(--tx);">Arthas 启动日志</h3>
-      <button onclick="this.closest('div').parentElement.parentElement.remove()" style="background: none; border: none; color: var(--tx-2); cursor: pointer; font-size: 20px; padding: 4px 8px;">&times;</button>
+      <button onclick="this.closest('div').parentElement.parentElement.remove()" style="background: none; border: none; color: var(--tx2); cursor: pointer; font-size: 20px; padding: 4px 8px;">&times;</button>
     </div>
-    <pre style="flex: 1; overflow-y: auto; padding: 16px; margin: 0; background: var(--bg-3); color: var(--tx-2); font-family: monospace; font-size: 12px; white-space: pre-wrap; word-break: break-all;">${logContent}</pre>
+    <pre style="flex: 1; overflow-y: auto; padding: 16px; margin: 0; background: var(--bg); color: var(--tx2); font-family: monospace; font-size: 12px; white-space: pre-wrap; word-break: break-all;"></pre>
   `;
+  content.querySelector('pre').textContent = logContent;
   
   modal.appendChild(content);
   document.body.appendChild(modal);
@@ -2132,17 +2164,17 @@ function renderConnList() {
     let statusIcon = '', statusStyle = '', statusHint = '';
     if (h) {
       if (h.pod_exists === false) {
-        statusIcon = '⚠'; statusStyle = 'color:var(--a5)'; statusHint = 'Pod 不存在，建议删除';
+        statusIcon = '⚠'; statusStyle = 'color:var(--err)'; statusHint = 'Pod 不存在，建议删除';
       } else if (h.reason && h.reason.startsWith('pod_')) {
-        statusIcon = '◉'; statusStyle = 'color:#f59e0b'; statusHint = `Pod 状态: ${h.pod_phase || h.reason}`;
+        statusIcon = '◉'; statusStyle = 'color:var(--warn)'; statusHint = `Pod 状态: ${h.pod_phase || h.reason}`;
       } else if (h.alive === false && level === 'arthas') {
-        statusIcon = '◉'; statusStyle = 'color:#f59e0b'; statusHint = 'Arthas 已断开，Pod 连接可能仍可用';
+        statusIcon = '◉'; statusStyle = 'color:var(--warn)'; statusHint = 'Arthas 已断开，Pod 连接可能仍可用';
       } else if (h.alive === false) {
-        statusIcon = '◈'; statusStyle = 'color:#f59e0b'; statusHint = '连接已断开，点击可重连';
+        statusIcon = '◈'; statusStyle = 'color:var(--warn)'; statusHint = '连接已断开，点击可重连';
       } else if (h.pod_exists === true && h.alive !== false) {
-        statusIcon = '●'; statusStyle = 'color:var(--a3)'; statusHint = '连接正常';
+        statusIcon = '●'; statusStyle = 'color:var(--ok)'; statusHint = '连接正常';
       } else if (h.reason === 'cluster_unavailable') {
-        statusIcon = '⊘'; statusStyle = 'color:var(--a5)'; statusHint = '集群不可用';
+        statusIcon = '⊘'; statusStyle = 'color:var(--err)'; statusHint = '集群不可用';
       }
     }
 
@@ -3715,8 +3747,8 @@ function showPidSelector(processes) {
   const modal = document.createElement('div');
   modal.id = 'pidSelectorModal';
   modal.innerHTML = `
-    <div style="position:fixed;top:0;left:0;right:0;bottom:0;background:rgba(0,0,0,0.6);z-index:9999;display:flex;align-items:center;justify-content:center;">
-      <div style="background:var(--bg2);border-radius:8px;padding:24px;min-width:400px;max-width:600px;box-shadow:0 4px 20px rgba(0,0,0,0.5);">
+    <div style="position:fixed;top:0;left:0;right:0;bottom:0;background:var(--scrim);z-index:9999;display:flex;align-items:center;justify-content:center;">
+      <div style="background:var(--bg2);border:1px solid var(--ln);border-radius:8px;padding:24px;min-width:400px;max-width:600px;box-shadow:var(--shadow);">
         <h3 style="margin:0 0 16px 0;color:var(--fg);">选择要连接的 Java 进程</h3>
         <p style="margin:0 0 12px 0;color:var(--muted);font-size:13px;">检测到多个 Java 进程，请选择 Arthas 要附加的目标进程：</p>
         <select id="pidSelect" style="width:100%;padding:10px;border-radius:4px;background:var(--bg);color:var(--fg);border:1px solid var(--border);font-size:14px;">
@@ -3724,7 +3756,7 @@ function showPidSelector(processes) {
         </select>
         <div style="margin-top:20px;display:flex;gap:12px;justify-content:flex-end;">
           <button id="pidCancelBtn" style="padding:8px 20px;border-radius:4px;border:1px solid var(--border);background:transparent;color:var(--fg);cursor:pointer;">取消</button>
-          <button id="pidConfirmBtn" style="padding:8px 20px;border-radius:4px;border:none;background:var(--accent);color:#fff;cursor:pointer;font-weight:500;">确认</button>
+          <button id="pidConfirmBtn" style="padding:8px 20px;border-radius:4px;border:none;background:var(--accent);color:var(--on-accent);cursor:pointer;font-weight:500;">确认</button>
         </div>
       </div>
     </div>
@@ -5783,26 +5815,27 @@ async function pfPoll() {
 
     // 只为当前连接输出日志和更新 UI
     if (sameProfilerConnection(_pfPollingForConn, _currentConnId || window._currentConnId)) {
-      // ── 后端 message 变化时输出新日志 ──
+      // ── 优先消费后端 workflow logs；无 logs 时回退到单条 message ──
       const curMsg = d.message || '';
-      if (curMsg && curMsg !== _pfLastMsg) {
+      const logs = Array.isArray(d.logs) ? d.logs : [];
+      const logsHaveCurMsg = !!curMsg && logs.some(l => l && l.message === curMsg);
+      if (curMsg && curMsg !== _pfLastMsg && !logsHaveCurMsg) {
         let lv = 'info';
         if (/失败|error|异常/i.test(curMsg)) lv = 'err';
         else if (/完成|success|done/i.test(curMsg)) lv = 'ok';
         else if (/warn|警告/i.test(curMsg)) lv = 'warn';
         await pfLog(curMsg, lv, d.updated_at);
-        _pfLastMsg = curMsg;
       }
+      if (curMsg) _pfLastMsg = curMsg;
 
-      // ── 后端 logs 数组（兼容旧格式） ──
-      for (const l of (d.logs||[]).slice(_pfLL)) {
-        if (l.message === curMsg) continue;
-        await pfLog(l.message, l.level, l.timestamp);
+      for (const l of logs.slice(_pfLL)) {
+        if (!l || !l.message) continue;
+        await pfLog(l.message, l.level || 'info', l.time || l.timestamp || d.updated_at);
       }
-      _pfLL = d.logs?.length||0;
+      _pfLL = logs.length;
 
-      const el = (Date.now()-_pfStart)/1000;
-      const totalDur = _pfDur || 30;
+      const el = profilerElapsedSeconds(d);
+      const totalDur = _pfDur || Number(d.duration) || 30;
       const serverProgress = Number.isFinite(Number(d.progress)) ? Math.max(0, Math.min(100, Number(d.progress))) : 0;
       const overtime = d.status === 'running' && totalDur > 0 && el > totalDur;
       const pct = d.status === 'completed' ? 100 : d.status === 'running' ? Math.min(95, serverProgress) : serverProgress;
@@ -5816,7 +5849,7 @@ async function pfPoll() {
         if (overtime) {
           if(pfLbl) { pfLbl.textContent = `后端仍在执行 (${Math.round(el)}s)`; pfLbl.style.color = 'var(--a3)'; }
         } else if (serverProgress > 0) {
-          if(pfLbl) { pfLbl.textContent = `后端进度 ${Math.round(serverProgress)}%`; pfLbl.style.color = 'var(--tx2)'; }
+          if(pfLbl) { pfLbl.textContent = `后端进度 ${Math.round(serverProgress)}% · 已采样 ${Math.round(el)}s`; pfLbl.style.color = 'var(--tx2)'; }
         } else {
           if(pfLbl) { pfLbl.textContent = `等待后端进度 (${Math.round(el)}s)`; pfLbl.style.color = 'var(--tx2)'; }
         }
@@ -5844,7 +5877,7 @@ async function pfPoll() {
         _pfTaskInfo.progress = `后端仍在执行 (${Math.round(el)}s)`;
         _pfTaskInfo.progressPercent = Math.round(pct);
       } else if (d.status === 'running' && serverProgress > 0) {
-        _pfTaskInfo.progress = `后端进度 ${Math.round(serverProgress)}%`;
+        _pfTaskInfo.progress = `后端进度 ${Math.round(serverProgress)}% · 已采样 ${Math.round(el)}s`;
         _pfTaskInfo.progressPercent = Math.round(pct);
       } else {
         _pfTaskInfo.progress = d.status === 'running' ? `等待后端进度 (${Math.round(el)}s)` : (d.status || '-');
@@ -5863,7 +5896,7 @@ async function pfPoll() {
           _pfTaskInfo.status = 'completed';
           _pfTaskInfo.outputFile = d.output_file;
           updatePfTaskInfo();
-          const dur = Math.round((Date.now() - _pfStart) / 1000);
+          const dur = Math.round(profilerElapsedSeconds(d) || ((_pfStart ? (Date.now() - _pfStart) : 0) / 1000));
           await pfLog(`✓ 采样完成（前端观察耗时 ${dur}s）`, 'ok', d.updated_at);
           if (d.output_file) {
             await pfLog(`📄 输出文件: ${d.output_file}`, 'info');
@@ -6054,7 +6087,7 @@ window._monitorPollingKey = window._monitorPollingKey || '';
 window._monitorPollingPayload = window._monitorPollingPayload || null;
 
 function renderMonitorMessage(message, type = 'info') {
-  const color = type === 'error' ? 'var(--a5)' : type === 'warn' ? 'var(--a4)' : 'var(--tx3)';
+  const color = type === 'error' ? 'var(--a5)' : type === 'warn' ? 'var(--warn)' : 'var(--tx3)';
   const html = `<div style="color:${color};padding:30px;text-align:center;line-height:1.8"><div style="font-size:14px;margin-bottom:8px">${esc(message)}</div><div style="font-size:11px;color:var(--tx3)">请在连接中心确认当前 Pod 连接后重试</div></div>`;
   ['pmp-ov','pmp-dk','pmp-pr','pmp-nw','pmp-ev','pmp-cf'].forEach(id => {
     const el = document.getElementById(id);
@@ -6428,7 +6461,7 @@ function renderEvents(snap) {
   const events = snap.events||[], el = document.getElementById('pmp-ev');
   const warns = events.filter(e=>e.type==='Warning').length;
   const bdg = document.getElementById('evBdg');
-  if(bdg) bdg.innerHTML = warns>0 ? `<span style="margin-left:4px;background:var(--a4);color:#0b0f18;border-radius:10px;padding:1px 6px;font-size:9px">${warns}</span>` : '';
+  if(bdg) bdg.innerHTML = warns>0 ? `<span style="margin-left:4px;background:var(--warn);color:var(--on-status);border-radius:10px;padding:1px 6px;font-size:9px">${warns}</span>` : '';
   if(!events.length) { el.innerHTML='<div style="color:var(--tx3);padding:30px;text-align:center">无事件记录</div>'; return; }
   const icons = {Warning:'⚠️',Normal:'✅',Error:'❌'};
   el.innerHTML = `<div class="ev-list">${events.map(e=>`<div class="ev-item ${e.type||'Normal'}">
@@ -6707,7 +6740,7 @@ async function fbListMon() {
   listEl.innerHTML = '<div style="color:var(--tx3);padding:20px;text-align:center">加载中...</div>';
   try {
     const d = await safePost(`${API}/pod/files`, {...t, path});
-    if (d.error) { listEl.innerHTML = `<div style="color:var(--red);padding:20px;text-align:center">✗ ${d.error}</div>`; return; }
+    if (d.error) { listEl.innerHTML = `<div style="color:var(--err);padding:20px;text-align:center">✗ ${d.error}</div>`; return; }
     const files = d.files || [];
     if (!files.length) { listEl.innerHTML = '<div style="color:var(--tx3);padding:20px;text-align:center">空目录</div>'; return; }
     // 添加上级目录链接
@@ -6734,7 +6767,7 @@ async function fbListMon() {
     listEl.innerHTML = html;
     document.getElementById('fbCurPathMon').textContent = path;
     document.getElementById('fbCountMon').textContent = ` (${files.length} 项)`;
-  } catch(e) { listEl.innerHTML = `<div style="color:var(--red);padding:20px;text-align:center">✗ ${e.message}</div>`; }
+  } catch(e) { listEl.innerHTML = `<div style="color:var(--err);padding:20px;text-align:center">✗ ${e.message}</div>`; }
 }
 function fbSelectMon(el, path, type) {
   _fbMonSelected = path;
@@ -7569,7 +7602,7 @@ function renderDashboard(data) {
     ? `<div class="dc-list">${threads.slice(0, 10).map(t => {
         const cpu = parseFloat(t.cpu || 0);
         const cls = cpu > 50 ? 'dc-high' : cpu > 20 ? 'dc-mid' : 'dc-low';
-        return `<div class="${cls}">${t.threadName || t.id} — CPU ${t.cpu}%</div>`;
+        return `<div>${t.threadName || t.id} — <span class="${cls}">CPU ${t.cpu}%</span></div>`;
       }).join('')}</div>`
     : '<div class="dc-empty">无数据</div>';
   document.getElementById('dbThreadsContent').innerHTML = threadHtml;
@@ -7580,7 +7613,7 @@ function renderDashboard(data) {
     const total = parseFloat(v.total || v.max || 0);
     const pct = total ? Math.round(used / total * 100) : 0;
     const cls = pct > 85 ? 'dc-high' : pct > 60 ? 'dc-mid' : 'dc-low';
-    return `<div class="${cls}">${k}: ${pct}%</div>`;
+    return `<div>${k}: <span class="${cls}">${pct}%</span></div>`;
   }).join('');
   document.getElementById('dbMemoryContent').innerHTML = memHtml || '—';
   // GC
@@ -7590,7 +7623,7 @@ function renderDashboard(data) {
     const count = g.collectionCount || 0;
     const time = g.collectionTime || 0;
     const cls = name.includes('Full') ? 'dc-high' : 'dc-low';
-    return `<div class="${cls}">${name}: ${count} 次 / ${time}ms</div>`;
+    return `<div>${name}: <span class="${cls}">${count} 次 / ${time}ms</span></div>`;
   }).join('');
   document.getElementById('dbGCContent').innerHTML = gcHtml || '—';
   // 运行时
@@ -7628,11 +7661,11 @@ function renderThreads(data) {
       const cpu = parseFloat(t.cpu || 0);
       const cls = cpu > 50 ? "dc-high" : cpu > 20 ? "dc-mid" : "dc-low";
       const tstr = JSON.stringify(t).replace(/"/g, '&');
-      return '<tr class="' + cls + '" onclick="showThreadStack(' + tstr + ')">' +
+      return '<tr onclick="showThreadStack(' + tstr + ')">' +
         '<td>' + (t.threadName || '-') + '</td>' +
         '<td>' + (t.id || '-') + '</td>' +
         '<td>' + (t.state || '-') + '</td>' +
-        '<td>' + (t.cpu || 0) + '%</td>' +
+        '<td><span class="' + cls + '">' + (t.cpu || 0) + '%</span></td>' +
         '<td><button class="btn btn-sm" onclick="event.stopPropagation();showThreadStack(' + tstr + ')">查看堆栈</button></td>' +
         '</tr>'; }).join('') +
     '</tbody></table>';

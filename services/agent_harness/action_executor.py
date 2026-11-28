@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import inspect
+import logging
 import threading
 from collections import defaultdict
 from copy import deepcopy
@@ -29,6 +30,8 @@ from .safety_gate import (
 from .scope_resolver import ScopeResolver
 from .session_store import AgentSessionStore, get_agent_session_store
 from .task_center_bridge import AgentTaskCenterBridge
+
+log = logging.getLogger(__name__)
 
 
 class ActionExecutor:
@@ -533,6 +536,7 @@ class ActionExecutor:
                 "action_claim_rejected",
                 "persisted action claim was rejected",
             )
+        run_id = ""
         try:
             result_event = self._bridge_execute(action, user_id, decision)
             if not isinstance(result_event, AgentEvent):
@@ -587,6 +591,13 @@ class ActionExecutor:
             self._session_store.append_event(session_id, evidence, user_id=user_id)
             return self._public_event(evidence)
         except Exception as exc:
+            log.exception(
+                "Task Center execution failed for session=%s action=%s plan_step=%s run_id=%s",
+                session_id,
+                step.action_id,
+                step.plan_step_id,
+                run_id,
+            )
             failed = AgentEvent(
                 "failed",
                 {

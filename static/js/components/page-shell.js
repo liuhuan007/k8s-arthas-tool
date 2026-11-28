@@ -42,5 +42,12 @@ class PageShell {
   closeDiagnosisDrawer() { const scrim = document.getElementById('diagnosis-agent-scrim'), drawer = document.getElementById('diagnosis-agent-drawer'); if (!drawer || drawer.hidden) return; scrim.hidden = true; drawer.hidden = true; document.removeEventListener('focusin', this.focusHandler); document.removeEventListener('keydown', this.focusHandler); this.setBackgroundDisabled(false); if (this.lastFocusedElement && this.lastFocusedElement.focus) this.lastFocusedElement.focus(); }
   toggleAIDrawer() { const drawer = document.getElementById('diagnosis-agent-drawer'); if (drawer && !drawer.hidden) this.closeDiagnosisDrawer(); else this.openDiagnosisDrawer(); }
 }
-document.addEventListener('DOMContentLoaded', function () { window.pageShell = new PageShell(); });
+function initPageShell() {
+  if (!window.pageShell) window.pageShell = new PageShell();
+}
+if (document.readyState === 'loading') {
+  document.addEventListener('DOMContentLoaded', initPageShell, { once: true });
+} else {
+  initPageShell();
+}
 function toggleAIDrawer() { if (window.pageShell) window.pageShell.toggleAIDrawer(); }

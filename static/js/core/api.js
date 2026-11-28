@@ -33,12 +33,12 @@ async function safePost(url, body, timeoutMs = 15000) {
     });
     clearTimeout(timer);
 
-    // 未登录或会话过期，跳转登录页
-    if (r.status === 401) {
+    const isLoginRequest = url === '/auth/login' || url.endsWith('/api/auth/login');
+    if (r.status === 401 && !isLoginRequest) {
       window.location.replace('/login.html');
       throw new Error('会话已过期，请重新登录');
     }
-    
+
     const ct = r.headers.get('content-type') || '';
     if (!ct.includes('application/json')) {
       const text = await r.text();

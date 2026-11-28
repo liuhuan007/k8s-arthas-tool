@@ -94,6 +94,22 @@ class TestHotfixConnectionIdFix(unittest.TestCase):
             self.assertIn('getCurrentConnectionId()', func_body, 
                          f"{func_name} 应该调用 getCurrentConnectionId()")
 
+    def test_redefine_enters_governed_diagnosis_instead_of_direct_execution(self):
+        func_match = re.search(
+            r'async function hotfixRedefine\(\)\s*\{(.*?)^\}',
+            self.hotfix_js,
+            re.MULTILINE | re.DOTALL
+        )
+        self.assertIsNotNone(func_match)
+        func_body = func_match.group(1)
+
+        self.assertNotIn('/api/hotfix/redefine', func_body)
+        self.assertNotIn('confirmed: true', func_body)
+        self.assertIn('window.openDiagnosisAgent', func_body)
+        self.assertIn('class_file_path', func_body)
+        self.assertIn('高风险', func_body)
+        self.assertIn('确认', func_body)
+
     def test_connection_id_validation(self):
         """测试连接ID验证逻辑"""
         # 找到 hotfixJad 函数作为示例

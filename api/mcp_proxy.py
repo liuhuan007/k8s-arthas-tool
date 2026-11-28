@@ -31,6 +31,10 @@ from models.db import db
 from backend import ArthasConnection, PodTarget
 from backend.core.arthas_executor import ArthasCommandExecutor
 from services.agent_harness.contracts import DiagnosisScope
+from services.agent_harness.entry_safety import (
+    GOVERNED_ACTION_REQUIRED,
+    contains_mcp_execution_override,
+)
 
 log = logging.getLogger(__name__)
 
@@ -475,6 +479,18 @@ def mcp_source_revision_digest(registration, tool):
     return hashlib.sha256(payload.encode('utf-8')).hexdigest()
 
 
+def _token_owner_is_usable(user_id):
+    from types import SimpleNamespace
+    from services.agent_harness.proactive_access import is_proactive_system_user
+
+    owner = db.fetch_one('SELECT * FROM users WHERE id = ?', (int(user_id),))
+    return bool(
+        owner
+        and owner.get('status') == 'active'
+        and not is_proactive_system_user(SimpleNamespace(**owner))
+    )
+
+
 def get_user_mcp_token(user_id, token_id):
     try:
         normalized_id = int(token_id)
@@ -775,9 +791,59 @@ def get_mcp_client_config(token_id):
 # MCP 代理端点（Token 认证，不走 Flask-Login）
 # ═══════════════════════════════════════════════════════════════════════════════
 
-def _is_local_only_mcp_request(entry):
+def _local_mcp_tool_names():
     from services.mcp_server import _EVIDENCE_HUB_TOOLS, _GOVERNED_ARTIFACT_TOOLS
 
+    return (
+        _EVIDENCE_HUB_TOOLS
+        | _GOVERNED_ARTIFACT_TOOLS
+        | {tool['name'] for tool in PERF_MCP_TOOLS}
+    )
+
+
+def _parse_local_tool_call(params):
+    """Accept one unambiguous call and reject nested execution overrides."""
+    if not isinstance(params, dict) or contains_mcp_execution_override(params):
+        return None
+    if 'tool_calls' in params:
+        tool_calls = params.get('tool_calls')
+        if not isinstance(tool_calls, list) or len(tool_calls) != 1:
+            return None
+        tool_call = tool_calls[0]
+    else:
+        tool_call = params
+    if not isinstance(tool_call, dict) or contains_mcp_execution_override(tool_call):
+        return None
+
+    function = tool_call.get('function')
+    if function is not None and not isinstance(function, dict):
+        return None
+    function = function or {}
+    direct_name = tool_call.get('name')
+    function_name = function.get('name')
+    if direct_name and function_name and direct_name != function_name:
+        return None
+    tool_name = direct_name or function_name
+    if not isinstance(tool_name, str) or not tool_name.strip():
+        return None
+
+    argument_values = [
+        tool_call[key] for key in ('input', 'arguments') if key in tool_call
+    ]
+    argument_values.extend(
+        function[key] for key in ('input', 'arguments') if key in function
+    )
+    if any(not isinstance(value, dict) for value in argument_values):
+        return None
+    if argument_values and any(value != argument_values[0] for value in argument_values[1:]):
+        return None
+    arguments = argument_values[0] if argument_values else {}
+    if contains_mcp_execution_override(arguments):
+        return None
+    return tool_name.strip(), arguments
+
+
+def _is_local_only_mcp_request(entry):
     if request.method not in {'POST', 'PUT'}:
         return False
     payload = request.get_json(silent=True)
@@ -786,30 +852,9 @@ def _is_local_only_mcp_request(entry):
     method = _canonical_mcp_method(payload.get('method', ''))
     if payload.get('method') in {'initialize', 'notifications/initialized'}:
         return True
-    local_tools = _EVIDENCE_HUB_TOOLS | _GOVERNED_ARTIFACT_TOOLS
-    if method == 'tools/list':
-        return set(_persisted_allowed_tools(entry)) <= local_tools
-    if method != 'tools/call':
-        return False
-    params = payload.get('params')
-    if not isinstance(params, dict):
-        return False
-    if 'tool_calls' in params:
-        tool_calls = params.get('tool_calls')
-        if not isinstance(tool_calls, list) or len(tool_calls) != 1:
-            return False
-        tool_call = tool_calls[0]
-    else:
-        tool_call = params
-    if not isinstance(tool_call, dict):
-        return False
-    function = tool_call.get('function')
-    if not isinstance(function, dict):
-        function = {}
-    tool_name = tool_call.get('name', '') or function.get('name', '')
-    if not isinstance(tool_name, str) or not tool_name:
-        return False
-    return tool_name in local_tools
+    # Tool calls, including denied/native names, must be handled locally so a
+    # connection failure cannot mask the policy decision or trigger forwarding.
+    return method in {'tools/list', 'tools/call'}
 
 
 # 支持多种 MCP 传输协议路径
@@ -837,6 +882,8 @@ def mcp_proxy(token):
     entry = db.fetch_one('SELECT * FROM mcp_tokens WHERE token = ? AND is_active = 1', (token,))
     if not entry:
         return jsonify({"jsonrpc": "2.0", "error": {"code": -32001, "message": "Invalid or inactive MCP token"}, "id": None}), 401
+    if not _token_owner_is_usable(entry['user_id']):
+        return jsonify({"jsonrpc": "2.0", "error": {"code": -32001, "message": "Invalid or inactive MCP token owner"}, "id": None}), 401
     if _token_is_expired(entry):
         return jsonify({"jsonrpc": "2.0", "error": {"code": -32001, "message": "MCP token has expired"}, "id": None}), 401
     if not _persisted_allowed_tools(entry):
@@ -1606,6 +1653,7 @@ def _filter_tool_definitions(tools, token_entry):
     return [
         tool for tool in tools
         if isinstance(tool, dict) and tool.get('name') in allowed
+        and tool.get('name') in _local_mcp_tool_names()
     ]
 
 
@@ -1633,7 +1681,11 @@ def _tool_denied_response(rpc_id, tool_name):
     return Response(
         json.dumps({
             "jsonrpc": "2.0",
-            "error": {"code": -32004, "message": f"Tool not allowed: {tool_name}"},
+            "error": {
+                "code": -32004,
+                "message": f"Tool not allowed: {tool_name}",
+                "reason_code": GOVERNED_ACTION_REQUIRED,
+            },
             "id": rpc_id,
         }, ensure_ascii=False),
         status=403,
@@ -1717,29 +1769,10 @@ def _proxy_post(target_url: str, original_request, token_entry=None):
         body = _json.dumps(rpc_req, ensure_ascii=False, separators=(',', ':')).encode('utf-8')
 
     if canonical_method == 'tools/call':
-        params = rpc_req.get('params')
-        if not isinstance(params, dict):
+        parsed_call = _parse_local_tool_call(rpc_req.get('params'))
+        if parsed_call is None:
             return _tool_denied_response(rpc_id, '')
-        if 'tool_calls' in params:
-            tool_calls = params.get('tool_calls')
-            if not isinstance(tool_calls, list) or len(tool_calls) != 1:
-                return _invalid_json_rpc_request_response()
-            tool_call = tool_calls[0]
-        else:
-            tool_call = params
-        if not isinstance(tool_call, dict):
-            return _tool_denied_response(rpc_id, '')
-        function = tool_call.get('function')
-        if not isinstance(function, dict):
-            function = {}
-        tool_name = tool_call.get('name', '') or function.get('name', '')
-        if not isinstance(tool_name, str) or not tool_name:
-            return _invalid_json_rpc_request_response()
-        arguments = tool_call.get('input')
-        if not isinstance(arguments, dict):
-            arguments = tool_call.get('arguments')
-        if not isinstance(arguments, dict):
-            arguments = {}
+        tool_name, arguments = parsed_call
 
         token_entry = token_entry or _proxy_token_entry(original_request)
         if not token_entry or not _tool_is_allowed(token_entry, tool_name):
@@ -1751,16 +1784,15 @@ def _proxy_post(target_url: str, original_request, token_entry=None):
             execute_tool,
             trusted_mcp_identity,
         )
-        if tool_name in _GOVERNED_ARTIFACT_TOOLS or tool_name in _EVIDENCE_HUB_TOOLS:
+        local_names = _EVIDENCE_HUB_TOOLS | _GOVERNED_ARTIFACT_TOOLS
+        if tool_name not in local_names and tool_name not in _local_mcp_tool_names():
+            return _tool_denied_response(rpc_id, tool_name)
+
+        if tool_name in local_names:
             import asyncio
-            safe_args = {
-                key: value
-                for key, value in arguments.items()
-                if key not in {'token_id', 'connection_id', 'user_id', 'registration_id'}
-            }
             try:
                 with trusted_mcp_identity(int(token_entry['user_id']), int(token_entry['id'])):
-                    text_result = asyncio.run(execute_tool(tool_name, safe_args))
+                    text_result = asyncio.run(execute_tool(tool_name, arguments))
             except Exception:
                 log.error("MCP local tool '%s' 执行失败", tool_name, exc_info=True)
                 return _tool_denied_response(rpc_id, tool_name)
@@ -1777,30 +1809,20 @@ def _proxy_post(target_url: str, original_request, token_entry=None):
                 content_type='application/json',
             )
 
-        if tool_name in [tool['name'] for tool in PERF_MCP_TOOLS]:
-            try:
-                result = _handle_perf_mcp_tool(token_entry, tool_name, arguments)
-            except Exception:
-                log.error("MCP performance tool '%s' 执行失败", tool_name, exc_info=True)
-                return _tool_denied_response(rpc_id, tool_name)
-            return Response(
-                _json.dumps({
-                    "jsonrpc": "2.0",
-                    "result": result,
-                    "id": rpc_id,
-                }, ensure_ascii=False),
-                status=200,
-                content_type='application/json',
-            )
-
-
-        native_tool_names = {
-            tool.get('name')
-            for tool in _fetch_native_tool_definitions(target_url, original_request)
-            if isinstance(tool, dict)
-        }
-        if tool_name not in native_tool_names:
+        try:
+            result = _handle_perf_mcp_tool(token_entry, tool_name, arguments)
+        except Exception:
+            log.error("MCP performance tool '%s' 执行失败", tool_name, exc_info=True)
             return _tool_denied_response(rpc_id, tool_name)
+        return Response(
+            _json.dumps({
+                "jsonrpc": "2.0",
+                "result": result,
+                "id": rpc_id,
+            }, ensure_ascii=False),
+            status=200,
+            content_type='application/json',
+        )
 
     if canonical_method == 'tools/list':
         from services.mcp_server import (
@@ -1815,12 +1837,10 @@ def _proxy_post(target_url: str, original_request, token_entry=None):
             if tool.get('name') in local_names
         ]
         token_entry = token_entry or _proxy_token_entry(original_request)
-        native_tools = (
-            _fetch_native_tool_definitions(target_url, original_request)
-            if target_url and token_entry else []
-        )
+        # Native upstream discovery is intentionally never consulted.  Only
+        # local, allowlisted governed/evidence/performance definitions appear.
         filtered_tools = _filter_tool_definitions(
-            native_tools + PERF_MCP_TOOLS + local_tool_defs,
+            PERF_MCP_TOOLS + local_tool_defs,
             token_entry or {},
         )
         return Response(
@@ -1838,7 +1858,13 @@ def _proxy_post(target_url: str, original_request, token_entry=None):
         token_entry = token_entry or _proxy_token_entry(original_request)
         if not token_entry:
             return _tool_denied_response(rpc_id, 'resources/list')
-        uid = int(token_entry.get('user_id') or 1)
+        raw_uid = token_entry.get('user_id')
+        try:
+            uid = int(raw_uid)
+        except (TypeError, ValueError):
+            uid = 0
+        if uid <= 0:
+            return _tool_denied_response(rpc_id, method)
         sessions = get_evidence_hub().list_sessions_summary(uid, limit=20)
         resources = [
             {
@@ -1860,7 +1886,13 @@ def _proxy_post(target_url: str, original_request, token_entry=None):
         token_entry = token_entry or _proxy_token_entry(original_request)
         if not token_entry:
             return _tool_denied_response(rpc_id, 'resources/read')
-        uid = int(token_entry.get('user_id') or 1)
+        raw_uid = token_entry.get('user_id')
+        try:
+            uid = int(raw_uid)
+        except (TypeError, ValueError):
+            uid = 0
+        if uid <= 0:
+            return _tool_denied_response(rpc_id, method)
         uri = str((rpc_req.get('params') or {}).get('uri') or '').strip()
         prefix = "diagnosis://sessions/"
         suffix = "/evidence-bundle"

@@ -3,8 +3,16 @@
 from datetime import datetime
 from typing import Optional, List, Dict, Tuple
 from models.user import User
+from services.agent_harness.proactive_access import (
+    PROACTIVE_SYSTEM_USERNAME,
+    is_proactive_system_user,
+)
 from services.audit_service import AuditService
 from services.auth_service import hash_password
+
+
+class SystemUserImmutableError(ValueError):
+    """Raised when code attempts to mutate the reserved system account."""
 
 
 class UserService:
@@ -13,7 +21,7 @@ class UserService:
     @staticmethod
     def get_all() -> List[User]:
         """获取所有用户"""
-        return User.get_all()
+        return [user for user in User.get_all() if not is_proactive_system_user(user)]
     
     @staticmethod
     def get_by_id(user_id: int) -> Optional[User]:
@@ -35,7 +43,10 @@ class UserService:
         # 验证输入
         if not username or not password:
             return None, "用户名和密码必填"
-        
+
+        if username == PROACTIVE_SYSTEM_USERNAME:
+            return None, "系统服务账户用户名为保留名称"
+
         if len(password) < 6:
             return None, "密码长度至少6位"
         
@@ -69,7 +80,11 @@ class UserService:
         user = User.get_by_id(user_id)
         if not user:
             return None, "用户不存在"
-        
+        if is_proactive_system_user(user):
+            raise SystemUserImmutableError("系统服务账户不可修改")
+        if username == PROACTIVE_SYSTEM_USERNAME:
+            return None, "系统服务账户用户名为保留名称"
+
         # 检查是否在修改自己的角色
         if operator_id == user_id and role and role != user.role:
             return None, "不能修改自己的角色"
@@ -120,6 +135,8 @@ class UserService:
         user = User.get_by_id(user_id)
         if not user:
             return "用户不存在"
+        if is_proactive_system_user(user):
+            raise SystemUserImmutableError("系统服务账户不可删除")
         
         # 检查是否删除最后一个 admin
         if user.role == 'admin':
@@ -145,13 +162,15 @@ class UserService:
         设置用户状态
         返回: error_message 或 None 表示成功
         """
-        if status not in ('active', 'inactive'):
-            return "状态必须是 active 或 inactive"
-        
         # 获取用户
         user = User.get_by_id(user_id)
         if not user:
             return "用户不存在"
+        if is_proactive_system_user(user):
+            raise SystemUserImmutableError("系统服务账户不可修改")
+
+        if status not in ('active', 'inactive'):
+            return "状态必须是 active 或 inactive"
         
         # 检查是否停用最后一个 admin
         if user.role == 'admin' and status == 'inactive':

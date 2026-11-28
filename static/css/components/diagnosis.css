@@ -33,7 +33,7 @@
 .capability-filter-btn.active {
   background: var(--a);
   border-color: var(--a);
-  color: white;
+  color: var(--on-accent);
 }
 
 /* ═══════════════════════════════════════════════════════════
@@ -553,17 +553,17 @@
 
 .progress-step.step-running {
   border-color: var(--a);
-  background: rgba(0, 122, 255, 0.05);
+  background: var(--soft-bg);
 }
 
 .progress-step.step-success {
   border-color: var(--a3);
-  background: rgba(52, 199, 89, 0.05);
+  background: var(--ok-soft);
 }
 
 .progress-step.step-failed {
   border-color: var(--a5);
-  background: rgba(255, 59, 48, 0.05);
+  background: var(--err-soft);
 }
 
 .progress-step.step-pending {
@@ -609,22 +609,22 @@
 }
 
 .history-row:hover {
-  background: rgba(0, 122, 255, 0.08);
+  background: var(--hover-bg);
 }
 
 .badge.status-success {
-  background: rgba(52, 199, 89, 0.15);
-  color: var(--a3);
+  background: var(--ok-soft);
+  color: color-mix(in srgb, var(--a3) 90%, var(--tx));
 }
 
 .badge.status-failed {
-  background: rgba(255, 59, 48, 0.15);
-  color: var(--a5);
+  background: var(--err-soft);
+  color: color-mix(in srgb, var(--a5) 90%, var(--tx));
 }
 
 .badge.status-running {
-  background: rgba(0, 122, 255, 0.15);
-  color: var(--a);
+  background: var(--soft-bg);
+  color: color-mix(in srgb, var(--a) 90%, var(--tx));
 }
 
 .pagination {
@@ -738,7 +738,7 @@
 
 .btn-primary {
   background: var(--a);
-  color: white;
+  color: var(--on-accent);
 }
 
 .btn-primary:hover {
@@ -752,7 +752,7 @@
 }
 
 .btn-secondary:hover {
-  background: rgba(0, 122, 255, 0.08);
+  background: var(--soft-bg);
 }
 
 .btn-small {
@@ -777,7 +777,7 @@
   left: 0;
   right: 0;
   bottom: 0;
-  background: rgba(0, 0, 0, 0.5);
+  background: var(--scrim);
   display: none;
   align-items: center;
   justify-content: center;
@@ -786,14 +786,14 @@
 
 .loading-spinner {
   text-align: center;
-  color: white;
+  color: var(--tx);
 }
 
 .loading-spinner .spinner {
   width: 48px;
   height: 48px;
-  border: 4px solid rgba(255, 255, 255, 0.3);
-  border-top-color: white;
+  border: 4px solid color-mix(in srgb, var(--tx) 30%, transparent);
+  border-top-color: var(--tx);
   border-radius: 50%;
   animation: spin 1s linear infinite;
   margin: 0 auto 16px;
@@ -844,7 +844,7 @@
   align-items: center;
   justify-content: center;
   padding: 24px;
-  background: rgba(5, 8, 14, 0.72);
+  background: var(--scrim);
   backdrop-filter: blur(8px);
   animation: fadeIn 0.2s ease-out;
 }
@@ -892,7 +892,7 @@
   align-items: center;
   justify-content: center;
   padding: 24px;
-  background: rgba(5, 8, 14, 0.72);
+  background: var(--scrim);
   backdrop-filter: blur(8px);
 }
 
@@ -1006,32 +1006,32 @@
   align-items: center;
   gap: 8px;
   padding: 6px 12px;
-  background: rgba(59, 130, 246, 0.1);
-  border: 1px solid rgba(59, 130, 246, 0.3);
+  background: var(--soft-bg);
+  border: 1px solid color-mix(in srgb, var(--a) 30%, transparent);
   border-radius: 20px;
   font-size: 12px;
-  color: #3b82f6;
+  color: var(--a);
   cursor: pointer;
   transition: all 0.2s;
 }
 
 .execution-indicator:hover {
-  background: rgba(59, 130, 246, 0.2);
+  background: color-mix(in srgb, var(--a) 16%, var(--bg2));
 }
 
 .execution-indicator .spinner {
   width: 12px;
   height: 12px;
-  border: 2px solid rgba(59, 130, 246, 0.3);
-  border-top-color: #3b82f6;
+  border: 2px solid color-mix(in srgb, var(--a) 30%, transparent);
+  border-top-color: var(--a);
   border-radius: 50%;
   animation: spin 1s linear infinite;
 }
 
 .btn-indicator {
   background: transparent;
-  border: 1px solid #3b82f6;
-  color: #3b82f6;
+  border: 1px solid var(--a);
+  color: var(--a);
   padding: 2px 8px;
   border-radius: 12px;
   font-size: 11px;
@@ -1040,14 +1040,14 @@
 }
 
 .btn-indicator:hover {
-  background: #3b82f6;
-  color: white;
+  background: var(--a);
+  color: var(--on-accent);
 }
 
 .execution-modal-overlay {
   position: fixed;
   inset: 0;
-  background: rgba(0, 0, 0, 0.7);
+  background: var(--scrim);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -1095,18 +1095,18 @@
 }
 
 .execution-status.running {
-  background: rgba(59, 130, 246, 0.1);
-  color: #3b82f6;
+  background: var(--soft-bg);
+  color: var(--a);
 }
 
 .execution-status.success {
-  background: rgba(34, 197, 94, 0.1);
-  color: #22c55e;
+  background: var(--ok-soft);
+  color: var(--a3);
 }
 
 .execution-status.failed {
-  background: rgba(239, 68, 68, 0.1);
-  color: #ef4444;
+  background: var(--err-soft);
+  color: var(--a5);
 }
 
 /* ============================================
@@ -1393,12 +1393,13 @@
   --diagnosis-agent-border-strong: var(--ln2, #2d6fa3);
   --diagnosis-agent-accent: var(--a, #0ea5ff);
   --diagnosis-agent-accent-soft: var(--a2, #66c7ff);
+  --diagnosis-agent-on-accent: var(--bg, #061426);
   --diagnosis-agent-success: var(--a3, #34d399);
   --diagnosis-agent-danger: var(--a5, #f87171);
   --diagnosis-agent-warning: var(--a6, #f59e0b);
   --diagnosis-agent-text: var(--tx, #e6f4ff);
   --diagnosis-agent-text-muted: var(--tx2, #a9c6df);
-  --diagnosis-agent-text-subtle: var(--tx3, #6f91ae);
+  --diagnosis-agent-text-subtle: var(--tx3, #82a5c0);
   position: relative;
   isolation: isolate;
   box-sizing: border-box;
@@ -1457,29 +1458,34 @@
 
 .diagnosis-agent-workbench-header {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   justify-content: space-between;
-  gap: 16px;
-  margin-bottom: 14px;
-  padding-bottom: 14px;
+  gap: 12px;
+  margin-bottom: 10px;
+  padding-bottom: 10px;
   border-bottom: 1px solid var(--diagnosis-agent-border);
+}
+
+.diagnosis-agent-title-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
 }
 
 .diagnosis-agent-title {
   margin: 0;
   color: var(--diagnosis-agent-text);
-  font-size: clamp(19px, 2vw, 24px);
+  font-size: clamp(17px, 1.6vw, 20px);
   font-weight: 700;
   letter-spacing: .025em;
   line-height: 1.2;
 }
 
-.diagnosis-agent-subtitle {
-  max-width: 760px;
-  margin: 6px 0 0;
-  color: var(--diagnosis-agent-text-muted);
-  font-size: 13px;
-  line-height: 1.6;
+.diagnosis-agent-workbench-header .diagnosis-agent-status-pill {
+  min-height: 24px;
+  padding: 2px 8px;
 }
 
 .diagnosis-agent-context-banner {
@@ -1507,7 +1513,7 @@
   margin-bottom: 14px;
   border: 1px solid var(--diagnosis-agent-border);
   border-radius: 10px;
-  background: rgba(4, 19, 37, .46);
+  background: color-mix(in srgb, var(--diagnosis-agent-panel-raised) 72%, transparent);
 }
 
 .diagnosis-agent-sessions-head,
@@ -1566,7 +1572,7 @@
   padding: 8px 10px;
   border: 1px solid var(--diagnosis-agent-border);
   border-radius: 8px;
-  background: rgba(8, 31, 55, .68);
+  background: var(--diagnosis-agent-panel-raised);
 }
 
 .diagnosis-agent-session-card.is-active {
@@ -1622,19 +1628,19 @@
 }
 
 .diagnosis-agent-session-delete {
-  border-color: rgba(248, 113, 113, .5);
-  color: #ffc4c4;
+  border-color: var(--diagnosis-agent-danger);
+  color: var(--diagnosis-agent-danger);
 }
 
 .diagnosis-agent-session-delete-confirm {
   border-color: var(--diagnosis-agent-danger);
-  background: rgba(248, 113, 113, .14);
-  color: #ffe1e1;
+  background: var(--err-soft);
+  color: var(--diagnosis-agent-danger);
 }
 
 .diagnosis-agent-sessions-error {
   margin: 0 10px 10px;
-  color: #ffd0d0;
+  color: var(--diagnosis-agent-danger);
   font-size: 13px;
 }
 
@@ -1738,7 +1744,7 @@
   padding: 4px 9px;
   border: 1px solid var(--diagnosis-agent-border);
   border-radius: 999px;
-  background: rgba(14, 165, 255, .08);
+  background: var(--soft-bg);
   color: var(--diagnosis-agent-accent-soft);
   font-family: var(--mono, "IBM Plex Mono", monospace);
   font-size: 11px;
@@ -1759,20 +1765,20 @@
 }
 
 .diagnosis-agent-status-generated {
-  border-color: rgba(52, 211, 153, .38);
-  background: rgba(52, 211, 153, .1);
+  border-color: color-mix(in srgb, var(--diagnosis-agent-success) 38%, transparent);
+  background: var(--ok-soft);
   color: var(--diagnosis-agent-success);
 }
 
 .diagnosis-agent-status-generating {
-  border-color: rgba(14, 165, 255, .42);
-  background: rgba(14, 165, 255, .11);
+  border-color: color-mix(in srgb, var(--diagnosis-agent-accent) 42%, transparent);
+  background: var(--soft-bg);
   color: var(--diagnosis-agent-accent-soft);
 }
 
 .diagnosis-agent-status-failed {
-  border-color: rgba(248, 113, 113, .42);
-  background: rgba(248, 113, 113, .1);
+  border-color: color-mix(in srgb, var(--diagnosis-agent-danger) 42%, transparent);
+  background: var(--err-soft);
   color: var(--diagnosis-agent-danger);
 }
 
@@ -1792,25 +1798,66 @@
   min-width: 0;
   border: 1px solid var(--diagnosis-agent-border);
   border-radius: 12px;
-  background: linear-gradient(145deg, rgba(15, 45, 79, .7), rgba(6, 20, 38, .82));
+  background: linear-gradient(145deg, color-mix(in srgb, var(--diagnosis-agent-panel-raised) 70%, transparent), color-mix(in srgb, var(--diagnosis-agent-panel-muted) 82%, transparent));
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, .025);
 }
 
 .diagnosis-agent-scope {
   display: grid;
-  grid-template-columns: 130px repeat(3, minmax(0, 1fr)) auto;
-  gap: 8px;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
   margin-bottom: 12px;
-  padding: 12px;
+  padding: 0;
+  overflow: hidden;
+}
+
+.diagnosis-agent-scope > summary {
+  padding: 12px 14px;
+  color: var(--diagnosis-agent-text);
+  font-weight: 600;
+  cursor: pointer;
 }
 
 .diagnosis-agent-scope-fields {
   display: grid;
-  grid-column: 1 / -1;
   width: 100%;
   grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
-  gap: 8px;
+  gap: 10px;
   min-width: 0;
+  padding: 0 12px 12px;
+}
+
+.diagnosis-agent-scope-help {
+  grid-column: 1 / -1;
+  color: var(--diagnosis-agent-text-muted);
+  font-size: 12px;
+}
+
+.diagnosis-agent-scope-field {
+  display: grid;
+  gap: 5px;
+  min-width: 0;
+  color: var(--diagnosis-agent-text-muted);
+  font-size: 12px;
+}
+
+.diagnosis-agent-scope-actions {
+  display: flex;
+  grid-column: 1 / -1;
+  align-items: center;
+  justify-content: flex-end;
+}
+
+html[data-ops-theme="devops"] .diagnosis-agent-workbench :where(input, select, textarea) {
+  background: var(--diagnosis-agent-panel-muted);
+  color: var(--diagnosis-agent-text);
+  border-color: var(--diagnosis-agent-border);
+}
+
+html[data-ops-theme="devops"] .diagnosis-agent-workbench :where(input, select, textarea):focus {
+  border-color: var(--diagnosis-agent-accent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--diagnosis-agent-accent) 16%, transparent);
+  outline: none;
 }
 
 .diagnosis-agent-workbench :where(input, select, textarea) {
@@ -1895,7 +1942,7 @@
   padding: 8px 12px;
   border: 1px solid var(--diagnosis-agent-border-strong);
   border-radius: 8px;
-  background: rgba(14, 165, 255, .07);
+  background: var(--soft-bg);
   color: var(--diagnosis-agent-text-muted);
   font: inherit;
   font-size: 12px;
@@ -1917,9 +1964,9 @@
 
 .diagnosis-agent-primary {
   border-color: var(--diagnosis-agent-accent);
-  background: linear-gradient(180deg, var(--diagnosis-agent-accent), #0878bb);
-  box-shadow: 0 8px 22px rgba(14, 165, 255, .18), inset 0 1px 0 rgba(255, 255, 255, .18);
-  color: #fff;
+  background: linear-gradient(180deg, var(--diagnosis-agent-accent), var(--a2));
+  box-shadow: 0 8px 22px color-mix(in srgb, var(--diagnosis-agent-accent) 28%, transparent), inset 0 1px 0 color-mix(in srgb, var(--on-accent) 22%, transparent);
+  color: var(--on-accent);
 }
 
 .diagnosis-agent-button:disabled,
@@ -1934,7 +1981,7 @@
 .diagnosis-agent-layout,
 .diagnosis-agent-grid {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(320px, 360px);
+  grid-template-columns: minmax(0, 1fr) minmax(300px, 32%);
   align-items: start;
   gap: 14px;
   min-width: 0;
@@ -1966,7 +2013,7 @@
   min-width: 0;
   border: 1px solid var(--diagnosis-agent-border);
   border-radius: 12px;
-  background: linear-gradient(145deg, rgba(15, 45, 79, .7), rgba(6, 20, 38, .82));
+  background: linear-gradient(145deg, color-mix(in srgb, var(--diagnosis-agent-panel-raised) 70%, transparent), color-mix(in srgb, var(--diagnosis-agent-panel-muted) 82%, transparent));
   padding: 14px;
 }
 
@@ -1996,7 +2043,7 @@
   border: 1px solid var(--diagnosis-agent-border);
   border-left: 3px solid var(--diagnosis-agent-accent);
   border-radius: 9px;
-  background: rgba(6, 20, 38, .72);
+  background: color-mix(in srgb, var(--diagnosis-agent-panel-muted) 72%, transparent);
 }
 
 .diagnosis-agent-event::before {
@@ -2091,7 +2138,7 @@
   padding: 12px;
   border: 1px solid var(--diagnosis-agent-border);
   border-radius: 9px;
-  background: rgba(6, 20, 38, .7);
+  background: color-mix(in srgb, var(--diagnosis-agent-panel-muted) 70%, transparent);
 }
 
 .diagnosis-agent-step::after {
@@ -2171,7 +2218,7 @@
   padding: 14px;
   border-color: rgba(245, 158, 11, .42);
   border-left: 3px solid var(--diagnosis-agent-warning);
-  background: linear-gradient(135deg, rgba(245, 158, 11, .11), rgba(6, 20, 38, .84));
+  background: linear-gradient(135deg, rgba(245, 158, 11, .11), color-mix(in srgb, var(--diagnosis-agent-panel-muted) 84%, transparent));
 }
 
 .diagnosis-agent-decision-facts {
@@ -2188,7 +2235,7 @@
   padding: 9px 10px;
   border: 1px solid rgba(245, 158, 11, .2);
   border-radius: 8px;
-  background: rgba(6, 20, 38, .48);
+  background: color-mix(in srgb, var(--diagnosis-agent-panel-muted) 48%, transparent);
   color: var(--diagnosis-agent-text-muted);
   font-size: 12px;
 }
@@ -2235,15 +2282,14 @@
 }
 
 .diagnosis-agent-results {
-  position: sticky;
-  top: 12px;
+  position: static;
   grid-column: 2;
   align-self: start;
   min-width: 0;
-  max-height: calc(100vh - 48px);
+  max-height: none;
   overflow-x: hidden;
-  overflow-y: auto;
-  overscroll-behavior: contain;
+  overflow-y: visible;
+  overscroll-behavior: auto;
   padding: 12px;
   scrollbar-color: var(--diagnosis-agent-border-strong) transparent;
   scrollbar-width: thin;
@@ -2272,7 +2318,7 @@
 .diagnosis-agent-tab[aria-selected="true"],
 .diagnosis-agent-tab.is-active {
   border-color: var(--diagnosis-agent-border-strong);
-  background: rgba(14, 165, 255, .12);
+  background: var(--soft-bg);
   color: var(--diagnosis-agent-accent-soft);
   box-shadow: inset 0 -2px 0 var(--diagnosis-agent-accent);
 }
@@ -2294,7 +2340,7 @@
   padding: 10px;
   border: 1px solid var(--diagnosis-agent-border);
   border-radius: 8px;
-  background: rgba(6, 20, 38, .62);
+  background: color-mix(in srgb, var(--diagnosis-agent-panel-muted) 62%, transparent);
 }
 
 .diagnosis-agent-metric-grid strong {
@@ -2333,7 +2379,7 @@
   border: 1px solid var(--diagnosis-agent-border);
   border-left: 3px solid var(--diagnosis-agent-border-strong);
   border-radius: 9px;
-  background: rgba(6, 20, 38, .62);
+  background: color-mix(in srgb, var(--diagnosis-agent-panel-muted) 62%, transparent);
   color: var(--diagnosis-agent-text-muted);
   font: inherit;
   font-size: 12px;
@@ -2347,7 +2393,7 @@
 .diagnosis-agent-evidence-card[aria-selected="true"],
 .diagnosis-agent-evidence-card.is-active {
   border-color: var(--diagnosis-agent-accent);
-  background: rgba(14, 165, 255, .11);
+  background: var(--soft-bg);
   color: var(--diagnosis-agent-text);
 }
 
@@ -2366,7 +2412,7 @@
   border: 1px solid var(--diagnosis-agent-border);
   border-left: 3px solid var(--diagnosis-agent-accent);
   border-radius: 9px;
-  background: linear-gradient(145deg, rgba(14, 165, 255, .08), rgba(6, 20, 38, .76));
+  background: linear-gradient(145deg, rgba(14, 165, 255, .08), color-mix(in srgb, var(--diagnosis-agent-panel-muted) 76%, transparent));
 }
 
 .diagnosis-agent-correlation-controls {
@@ -2404,8 +2450,8 @@
 
 .diagnosis-agent-correlation-error {
   border-left: 3px solid var(--diagnosis-agent-danger);
-  background: rgba(127, 29, 29, .22);
-  color: #fecaca;
+  background: var(--err-soft);
+  color: var(--diagnosis-agent-danger);
 }
 
 .diagnosis-agent-correlation-warning {
@@ -2420,7 +2466,7 @@
   padding: 10px;
   border: 1px solid var(--diagnosis-agent-border);
   border-radius: 8px;
-  background: rgba(6, 20, 38, .56);
+  background: color-mix(in srgb, var(--diagnosis-agent-panel-muted) 56%, transparent);
 }
 
 .diagnosis-agent-correlation-fact {
@@ -2559,7 +2605,7 @@
   padding: 11px;
   border: 1px solid var(--diagnosis-agent-border);
   border-radius: 8px;
-  background: #04101f;
+  background: var(--diagnosis-agent-panel-muted);
   color: var(--diagnosis-agent-text-muted);
   font-family: var(--mono, "IBM Plex Mono", monospace);
   font-size: 11px;
@@ -2625,16 +2671,16 @@
 
 .diagnosis-agent-empty {
   border: 1px dashed var(--diagnosis-agent-border);
-  background: rgba(6, 20, 38, .44);
-  color: var(--diagnosis-agent-text-subtle);
+  background: color-mix(in srgb, var(--diagnosis-agent-panel-muted) 44%, transparent);
+  color: var(--diagnosis-agent-text);
   text-align: center;
 }
 
 .diagnosis-agent-error {
-  border: 1px solid rgba(248, 113, 113, .58);
+  border: 1px solid color-mix(in srgb, var(--diagnosis-agent-danger) 58%, transparent);
   border-left: 3px solid var(--diagnosis-agent-danger);
-  background: rgba(127, 29, 29, .22);
-  color: #fecaca;
+  background: color-mix(in srgb, var(--diagnosis-agent-danger) 12%, transparent);
+  color: var(--diagnosis-agent-danger);
   text-align: left;
 }
 
@@ -2648,7 +2694,7 @@
   position: fixed;
   inset: 0;
   z-index: 1300;
-  background: rgba(2, 10, 22, .78);
+  background: var(--scrim, rgba(2, 10, 22, .78));
   backdrop-filter: blur(3px);
 }
 
@@ -2689,7 +2735,7 @@
   margin: -16px -16px 14px;
   padding: 14px 16px;
   border-bottom: 1px solid var(--ln, #1d4f7a);
-  background: rgba(6, 20, 38, .96);
+  background: color-mix(in srgb, var(--diagnosis-agent-panel-muted) 96%, transparent);
   backdrop-filter: blur(12px);
 }
 
@@ -2715,12 +2761,12 @@
   min-height: 56px;
   padding: 0;
   border-radius: 50%;
-  border: 1px solid rgba(14, 165, 255, .5);
-  background: radial-gradient(circle at 30% 25%, #2bc2ff, #0a7fd1 72%);
-  color: #fff;
+  border: 1px solid color-mix(in srgb, var(--a) 55%, transparent);
+  background: radial-gradient(circle at 30% 25%, var(--a2), var(--a) 72%);
+  color: var(--on-accent);
   font-size: 24px;
   line-height: 1;
-  box-shadow: 0 12px 30px rgba(10, 127, 209, .45), 0 0 0 6px rgba(14, 165, 255, .12);
+  box-shadow: 0 12px 30px color-mix(in srgb, var(--a) 32%, transparent), 0 0 0 6px color-mix(in srgb, var(--a) 12%, transparent);
   cursor: pointer;
   transition: transform .18s ease, box-shadow .18s ease;
 }
@@ -2781,12 +2827,13 @@
   scrollbar-width: thin;
   scrollbar-color: var(--ln2, #2d6fa3) transparent;
 }
-/* 任务进度区域（多步骤诊断时）独立滚动，避免把 composer 推下屏 */
+/* 步骤线条在抽屉内吸顶：只跟随主列滚动，不单独占高度 */
 .diagnosis-agent-drawer .diagnosis-agent-task-progress {
-  max-height: min(42vh, 360px);
-  overflow-y: auto;
-  scrollbar-width: thin;
-  scrollbar-color: var(--ln2, #2d6fa3) transparent;
+  position: sticky;
+  top: 0;
+  z-index: 12;
+  max-height: none;
+  overflow: visible;
 }
 /* 历史会话列表（在抽屉内）也用统一的滚动条样式 */
 .diagnosis-agent-drawer .diagnosis-agent-sessions {
@@ -2797,21 +2844,19 @@
 /* 强化所有滚动条可见性：更宽、轨道可见、thumb 高对比 */
 .diagnosis-agent-drawer .diagnosis-agent-main::-webkit-scrollbar,
 .diagnosis-agent-drawer .diagnosis-agent-results::-webkit-scrollbar,
-.diagnosis-agent-drawer .diagnosis-agent-task-progress::-webkit-scrollbar,
 .diagnosis-agent-drawer .diagnosis-agent-sessions::-webkit-scrollbar,
 .diagnosis-agent-drawer .diagnosis-agent-workbench::-webkit-scrollbar,
 .diagnosis-agent-drawer #diagnosisAgentDrawerMount::-webkit-scrollbar {
   width: 10px;
   height: 10px;
-  background: rgba(11, 31, 56, .55);
+  background: color-mix(in srgb, var(--diagnosis-agent-panel) 55%, transparent);
 }
 .diagnosis-agent-drawer .diagnosis-agent-main::-webkit-scrollbar-thumb,
 .diagnosis-agent-drawer .diagnosis-agent-results::-webkit-scrollbar-thumb,
-.diagnosis-agent-drawer .diagnosis-agent-task-progress::-webkit-scrollbar-thumb,
 .diagnosis-agent-drawer .diagnosis-agent-sessions::-webkit-scrollbar-thumb,
 .diagnosis-agent-drawer .diagnosis-agent-workbench::-webkit-scrollbar-thumb,
 .diagnosis-agent-drawer #diagnosisAgentDrawerMount::-webkit-scrollbar-thumb {
-  background: linear-gradient(180deg, #3a8fd0, #1e5a8f);
+  background: linear-gradient(180deg, var(--ln2), var(--a));
   border: 2px solid transparent;
   background-clip: padding-box;
   border-radius: 6px;
@@ -2819,27 +2864,24 @@
 }
 .diagnosis-agent-drawer .diagnosis-agent-main::-webkit-scrollbar-thumb:hover,
 .diagnosis-agent-drawer .diagnosis-agent-results::-webkit-scrollbar-thumb:hover,
-.diagnosis-agent-drawer .diagnosis-agent-task-progress::-webkit-scrollbar-thumb:hover,
 .diagnosis-agent-drawer .diagnosis-agent-sessions::-webkit-scrollbar-thumb:hover,
 .diagnosis-agent-drawer .diagnosis-agent-workbench::-webkit-scrollbar-thumb:hover,
 .diagnosis-agent-drawer #diagnosisAgentDrawerMount::-webkit-scrollbar-thumb:hover {
-  background: linear-gradient(180deg, #5fb1eb, #2c7bbd);
+  background: linear-gradient(180deg, var(--a2), var(--a));
   background-clip: padding-box;
 }
 .diagnosis-agent-drawer .diagnosis-agent-main::-webkit-scrollbar-track,
 .diagnosis-agent-drawer .diagnosis-agent-results::-webkit-scrollbar-track,
-.diagnosis-agent-drawer .diagnosis-agent-task-progress::-webkit-scrollbar-track,
 .diagnosis-agent-drawer .diagnosis-agent-sessions::-webkit-scrollbar-track,
 .diagnosis-agent-drawer .diagnosis-agent-workbench::-webkit-scrollbar-track,
 .diagnosis-agent-drawer #diagnosisAgentDrawerMount::-webkit-scrollbar-track {
-  background: rgba(11, 31, 56, .55);
+  background: color-mix(in srgb, var(--diagnosis-agent-panel) 55%, transparent);
   border-radius: 6px;
 }
 
 /* 滚动区域渐隐遮罩：暗示有更多内容可滚动 */
 .diagnosis-agent-drawer .diagnosis-agent-main,
 .diagnosis-agent-drawer .diagnosis-agent-results,
-.diagnosis-agent-drawer .diagnosis-agent-task-progress,
 .diagnosis-agent-drawer .diagnosis-agent-sessions {
   -webkit-mask-image: linear-gradient(180deg, transparent 0, #000 18px, #000 calc(100% - 18px), transparent 100%);
   mask-image: linear-gradient(180deg, transparent 0, #000 18px, #000 calc(100% - 18px), transparent 100%);
@@ -2859,20 +2901,20 @@
 }
 
 .diagnosis-agent-status-good {
-  border-color: rgba(52, 211, 153, .38);
-  background: rgba(52, 211, 153, .1);
+  border-color: color-mix(in srgb, var(--diagnosis-agent-success) 38%, transparent);
+  background: var(--ok-soft);
   color: var(--diagnosis-agent-success, #34d399);
 }
 
 .diagnosis-agent-status-warning {
-  border-color: rgba(245, 158, 11, .42);
-  background: rgba(245, 158, 11, .1);
+  border-color: color-mix(in srgb, var(--diagnosis-agent-warning) 42%, transparent);
+  background: var(--warn-soft);
   color: var(--diagnosis-agent-warning, #f59e0b);
 }
 
 .diagnosis-agent-status-ai {
-  border-color: rgba(14, 165, 255, .42);
-  background: rgba(14, 165, 255, .1);
+  border-color: color-mix(in srgb, var(--diagnosis-agent-accent) 42%, transparent);
+  background: var(--soft-bg);
   color: var(--diagnosis-agent-accent-soft, #66c7ff);
 }
 
@@ -2944,8 +2986,8 @@
 }
 
 .diagnosis-agent-step-blocked {
-  border-color: rgba(245, 158, 11, .5);
-  background: linear-gradient(135deg, rgba(245, 158, 11, .08), rgba(15, 23, 42, .18));
+  border-color: color-mix(in srgb, var(--diagnosis-agent-warning) 55%, transparent);
+  background: var(--warn-soft);
 }
 
 .diagnosis-agent-step-running {
@@ -2971,9 +3013,12 @@
   color: var(--diagnosis-agent-warning, #f59e0b);
 }
 
-.diagnosis-agent-step-state-failed,
+.diagnosis-agent-step-state-failed {
+  color: color-mix(in srgb, var(--diagnosis-agent-danger) 90%, var(--diagnosis-agent-text));
+}
+
 .diagnosis-agent-report-warning {
-  color: #fbbf24;
+  color: var(--diagnosis-agent-warning);
 }
 
 .diagnosis-agent-profiler-card {
@@ -3090,79 +3135,129 @@
 }
 
 .diagnosis-agent-step-index,
-.diagnosis-agent-task-stage-index,
 .diagnosis-agent-event-head > span,
 .diagnosis-agent-evidence-card-head > span {
   font-size: 10px;
 }
 
 .diagnosis-agent-task-progress {
-  display: grid;
-  gap: 12px;
-  padding: 16px;
+  position: sticky;
+  top: 0;
+  z-index: 12;
+  display: block;
+  padding: 10px 14px;
   border: 1px solid var(--diagnosis-agent-border);
   border-radius: 10px;
-  background: var(--diagnosis-agent-panel);
+  background: color-mix(in srgb, var(--diagnosis-agent-panel) 92%, transparent);
+  backdrop-filter: blur(8px);
 }
 
 .diagnosis-agent-task-stage-list {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 8px;
+  display: flex;
+  align-items: center;
   margin: 0;
   padding: 0;
   list-style: none;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.diagnosis-agent-task-stage-list::-webkit-scrollbar {
+  display: none;
 }
 
 .diagnosis-agent-task-stage {
   position: relative;
-  display: grid;
+  display: flex;
+  flex: 1 1 0;
+  align-items: center;
+  gap: 8px;
   min-width: 0;
-  gap: 4px;
-  padding: 12px;
-  border: 1px solid var(--diagnosis-agent-border);
-  border-radius: 8px;
-  background: var(--diagnosis-agent-panel-muted);
-  color: var(--diagnosis-agent-text-muted);
+  padding: 6px 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--diagnosis-agent-text-subtle);
 }
 
 .diagnosis-agent-task-stage::after {
   content: "";
-  position: absolute;
-  inset: auto 12px 0;
+  position: static;
+  flex: 1 1 0;
   height: 2px;
+  margin: 0 10px;
+  border-radius: 2px;
   background: var(--diagnosis-agent-border-strong);
+  transition: background-color .25s ease;
 }
 
-.diagnosis-agent-task-stage.is-current {
-  border-color: rgba(14, 165, 255, .5);
-  color: var(--diagnosis-agent-text);
-  box-shadow: inset 0 0 0 1px rgba(14, 165, 255, .12);
+.diagnosis-agent-task-stage:last-child::after {
+  display: none;
 }
 
 .diagnosis-agent-task-stage.is-current::after {
-  background: var(--diagnosis-agent-accent);
-}
-
-.diagnosis-agent-task-stage.is-complete {
-  border-color: rgba(52, 211, 153, .34);
+  background: linear-gradient(90deg, var(--diagnosis-agent-accent) 0%, var(--diagnosis-agent-border-strong) 60%);
 }
 
 .diagnosis-agent-task-stage.is-complete::after {
   background: var(--diagnosis-agent-success);
 }
 
-.diagnosis-agent-task-stage-index {
+.diagnosis-agent-task-stage-dot {
+  display: grid;
+  flex: 0 0 auto;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border: 2px solid var(--diagnosis-agent-border-strong);
+  border-radius: 50%;
+  background: var(--diagnosis-agent-panel-muted);
   color: var(--diagnosis-agent-text-subtle);
   font-family: var(--mono, "IBM Plex Mono", monospace);
-  letter-spacing: .08em;
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1;
+  transition: border-color .25s ease, background-color .25s ease, color .25s ease, box-shadow .25s ease;
+}
+
+.diagnosis-agent-task-stage.is-complete .diagnosis-agent-task-stage-dot {
+  border-color: var(--diagnosis-agent-success);
+  background: color-mix(in srgb, var(--diagnosis-agent-success) 16%, var(--diagnosis-agent-panel-muted));
+  color: var(--diagnosis-agent-success);
+}
+
+.diagnosis-agent-task-stage.is-current .diagnosis-agent-task-stage-dot {
+  border-color: var(--diagnosis-agent-accent);
+  background: var(--diagnosis-agent-accent);
+  color: var(--diagnosis-agent-on-accent);
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--diagnosis-agent-accent) 22%, transparent);
+}
+
+.diagnosis-agent-task-stage-label {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  color: inherit;
+  line-height: 1.25;
+  white-space: nowrap;
+}
+
+.diagnosis-agent-task-stage-label strong {
+  color: inherit;
+  font-size: 12px;
+  font-weight: 650;
 }
 
 .diagnosis-agent-task-stage-status {
   color: var(--diagnosis-agent-text-subtle);
-  font-size: 11px;
+  font-size: 10.5px;
 }
 
+.diagnosis-agent-task-stage.is-complete .diagnosis-agent-task-stage-label strong {
+  color: var(--diagnosis-agent-text);
+}
+
+.diagnosis-agent-task-stage.is-current .diagnosis-agent-task-stage-label strong,
 .diagnosis-agent-task-stage.is-current .diagnosis-agent-task-stage-status {
   color: var(--diagnosis-agent-accent-soft);
 }
@@ -3170,6 +3265,20 @@
 .diagnosis-agent-task-stage.is-complete:not(.is-current) .diagnosis-agent-task-stage-status,
 .diagnosis-agent-task-stage.is-complete.is-current .diagnosis-agent-task-stage-status {
   color: var(--diagnosis-agent-success);
+}
+
+@keyframes diagnosis-stage-pulse {
+  0%, 100% {
+    box-shadow: 0 0 0 4px color-mix(in srgb, var(--diagnosis-agent-accent) 22%, transparent);
+  }
+
+  50% {
+    box-shadow: 0 0 0 8px color-mix(in srgb, var(--diagnosis-agent-accent) 8%, transparent);
+  }
+}
+
+.diagnosis-agent-task-progress.is-active .diagnosis-agent-task-stage.is-current .diagnosis-agent-task-stage-dot {
+  animation: diagnosis-stage-pulse 1.6s ease-in-out infinite;
 }
 
 .diagnosis-agent-mobile-nav {
@@ -3280,7 +3389,7 @@
   .diagnosis-agent-entry:hover,
   .diagnosis-agent-evidence-card:hover {
     border-color: var(--diagnosis-agent-accent, var(--a, #0ea5ff));
-    background: rgba(14, 165, 255, .13);
+    background: var(--hover-bg);
     color: var(--diagnosis-agent-text, var(--tx, #e6f4ff));
     transform: translateY(-1px);
   }
@@ -3311,10 +3420,6 @@
     max-height: none;
   }
 
-  .diagnosis-agent-scope {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-
   .diagnosis-agent-scope-fields {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
@@ -3332,10 +3437,15 @@
   .diagnosis-agent-workbench-header,
   .diagnosis-agent-composer-head {
     flex-direction: column;
+    align-items: stretch;
   }
 
   .diagnosis-agent-task-stage-list {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+    overflow-x: auto;
+  }
+
+  .diagnosis-agent-task-stage {
+    flex: 0 0 auto;
   }
 
   .diagnosis-agent-mobile-nav {
@@ -3367,7 +3477,7 @@
 
   .diagnosis-agent-mobile-stage-button[aria-pressed="true"] {
     border-color: var(--diagnosis-agent-accent);
-    background: rgba(14, 165, 255, .14);
+    background: var(--soft-bg);
     color: var(--diagnosis-agent-accent-soft);
     box-shadow: inset 0 -2px 0 var(--diagnosis-agent-accent);
   }
@@ -3466,13 +3576,126 @@
   }
 }
 
+/* 步骤线条吸顶后，键盘聚焦的元素不能被它盖住 */
+.diagnosis-agent-workbench,
+.diagnosis-agent-drawer,
+.diagnosis-agent-drawer .diagnosis-agent-main {
+  scroll-padding-top: 72px;
+}
+
+@media (max-width: 1100px) {
+  .diagnosis-agent-task-stage-status {
+    display: none;
+  }
+}
+
+/* Toast and dialog attach to <body>, outside the workbench, so they carry the theme mapping themselves. */
+.diagnosis-agent-toast,
+.diagnosis-agent-dialog-backdrop {
+  --diagnosis-agent-panel-raised: var(--bg2, #0f2d4f);
+  --diagnosis-agent-border-strong: var(--ln2, #2d6fa3);
+  --diagnosis-agent-accent: var(--a, #0ea5ff);
+  --diagnosis-agent-text: var(--tx, #e6f4ff);
+  --diagnosis-agent-text-muted: var(--tx2, #a9c6df);
+}
+
+.diagnosis-agent-toast {
+  position: fixed;
+  right: 22px;
+  bottom: 22px;
+  z-index: 100;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  max-width: 360px;
+  padding: 10px 14px;
+  border: 1px solid color-mix(in srgb, var(--diagnosis-agent-accent) 50%, transparent);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--diagnosis-agent-panel-raised) 94%, transparent);
+  color: var(--diagnosis-agent-text);
+  font-family: var(--mono, "IBM Plex Mono", monospace);
+  font-size: 12px;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, .35);
+  animation: diagnosis-toast-in .18s ease-out;
+}
+
+.diagnosis-agent-toast::before {
+  content: "";
+  flex: 0 0 auto;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--diagnosis-agent-accent);
+}
+
+.diagnosis-agent-toast.is-leaving {
+  opacity: 0;
+  transform: translateY(6px);
+  transition: opacity .18s ease, transform .18s ease;
+}
+
+@keyframes diagnosis-toast-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.diagnosis-agent-dialog-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 90;
+  display: grid;
+  place-items: center;
+  padding: 20px;
+  background: rgba(2, 8, 14, .62);
+  backdrop-filter: blur(3px);
+}
+
+.diagnosis-agent-dialog {
+  width: min(420px, 100%);
+  padding: 16px;
+  border: 1px solid var(--diagnosis-agent-border-strong);
+  border-radius: 12px;
+  background: var(--diagnosis-agent-panel-raised);
+  color: var(--diagnosis-agent-text);
+  box-shadow: 0 24px 60px rgba(0, 0, 0, .45);
+}
+
+.diagnosis-agent-dialog h3 {
+  margin: 0 0 8px;
+  font-size: 14px;
+  font-weight: 650;
+}
+
+.diagnosis-agent-dialog p {
+  margin: 0 0 16px;
+  color: var(--diagnosis-agent-text-muted);
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.diagnosis-agent-dialog-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .diagnosis-agent-workbench *,
   .diagnosis-agent-workbench *::before,
   .diagnosis-agent-workbench *::after,
   .diagnosis-agent-drawer,
   .diagnosis-agent-drawer *,
-  .diagnosis-agent-entry {
+  .diagnosis-agent-entry,
+  .diagnosis-agent-toast,
+  .diagnosis-agent-dialog-backdrop,
+  .diagnosis-agent-dialog-backdrop * {
     scroll-behavior: auto !important;
     animation-duration: .01ms !important;
     animation-iteration-count: 1 !important;

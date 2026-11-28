@@ -1096,7 +1096,7 @@
       const raw = data.threads_raw || JSON.stringify(data.data || data);
       html += diagParseThreads(raw);
       if (data.deadlock) {
-        html += '<div style="margin-top:8px;padding:8px 10px;background:rgba(248,113,113,.08);border:1px solid var(--a5);border-radius:5px;font-size:11px;color:var(--a5)">⚠️ 检测到死锁信息</div>';
+        html += '<div style="margin-top:8px;padding:8px 10px;background:var(--err-soft);border:1px solid var(--a5);border-radius:5px;font-size:11px;color:var(--a5)">⚠️ 检测到死锁信息</div>';
       }
     } else if (tool === 'trace') {
       // 尝试从原始输出中解析耗时
@@ -1236,7 +1236,7 @@
         <label>源码位置：<span id="jadLocation" style="font-size:11px;color:var(--tx2);">—</span></label>
         <div id="jadSource" style="white-space:pre-wrap;background:var(--bg3);padding:8px;border-radius:6px;max-height:300px;overflow:auto;font-family:var(--mono);font-size:11px;"></div>
         <div style="display:flex;gap:6px;margin-top:6px;">
-          <button onclick="executeJad()" style="padding:4px 12px;background:var(--ops-green,#22c55e);color:#000;border:none;border-radius:4px;cursor:pointer;">执行 jad</button>
+          <button onclick="executeJad()" style="padding:4px 12px;background:var(--a3);color:var(--on-status);border:none;border-radius:4px;cursor:pointer;">执行 jad</button>
           <button onclick="copyJadSource()" style="padding:4px 12px;background:var(--bg3);color:var(--tx);border:1px solid var(--ln);border-radius:4px;cursor:pointer;">复制源码</button>
           <button onclick="saveJadSource()" style="padding:4px 12px;background:var(--bg3);color:var(--tx);border:1px solid var(--ln);border-radius:4px;cursor:pointer;">保存</button>
         </div>

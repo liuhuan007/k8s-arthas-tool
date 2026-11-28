@@ -19,6 +19,46 @@ def run_contract(script):
     assert result.returncode == 0, result.stderr or result.stdout
 
 
+def test_scope_selector_explains_target_with_localized_labels_and_preserves_canonical_values():
+    run_contract(
+        r'''
+        const fs = require('fs');
+        const vm = require('vm');
+        class Node {
+          constructor(tag) { this.tagName = String(tag).toUpperCase(); this.children = []; this.attributes = {}; this.className = ''; this.textContent = ''; this.handlers = {}; this.open = false; }
+          appendChild(child) { this.children.push(child); return child; }
+          setAttribute(name, value) { this.attributes[name] = String(value); }
+          getAttribute(name) { return Object.prototype.hasOwnProperty.call(this.attributes, name) ? this.attributes[name] : null; }
+          addEventListener(name, handler) { this.handlers[name] = handler; }
+        }
+        const walk = (node, predicate, found = []) => { if (predicate(node)) found.push(node); node.children.forEach(child => walk(child, predicate, found)); return found; };
+        global.window = { setTimeout: () => 0, clearTimeout: () => {}, location: { search: '', hash: '' } };
+        global.document = { addEventListener: () => {}, getElementById: () => null, createElement: tag => new Node(tag) };
+        global.localStorage = { setItem: () => {}, getItem: () => null };
+        global.fetch = async () => ({ ok: true, status: 200, json: async () => ({}) });
+        vm.runInThisContext(fs.readFileSync('static/js/components/agent-chat.js', 'utf8'));
+        const workbench = window.DiagnosisAgentWorkbench;
+        workbench.__test.reset({ scope: { scope_type: 'pod', cluster_name: 'prod', namespace: 'orders', pod_name: 'orders-1' } });
+        const root = new Node('div');
+        workbench.__test.renderScope(root);
+        const select = walk(root, node => node.tagName === 'SELECT')[0];
+        const options = select.children.map(node => [node.value, node.textContent]);
+        const expected = [['service', '服务'], ['workload', '工作负载'], ['pod', 'Pod'], ['node', '节点'], ['cluster', '集群'], ['incident', '故障事件']];
+        if (JSON.stringify(options) !== JSON.stringify(expected)) throw new Error('scope options are not localized with canonical values: ' + JSON.stringify(options));
+        if (!walk(root, node => node.className === 'diagnosis-agent-scope-help').some(node => node.textContent.includes('只读证据'))) throw new Error('scope purpose is not explained');
+        const controls = walk(root, node => node.tagName === 'SELECT' || node.tagName === 'INPUT');
+        if (controls.length !== 4) throw new Error('unexpected scope control count: ' + controls.length);
+        controls.forEach(control => {
+          const label = walk(root, node => node.tagName === 'LABEL').find(node => node.children.includes(control));
+          if (!label || !walk(label, node => node.tagName === 'SPAN').some(node => node.textContent.trim())) throw new Error('scope control has no visible label');
+        });
+        select.value = 'service';
+        select.handlers.change();
+        if (workbench.state.scope.scope_type !== 'service' || workbench.state.scope.cluster_name !== 'prod') throw new Error('changing target type lost the canonical scope contract');
+        '''
+    )
+
+
 def test_agent_controller_consumes_real_session_sse_execute_and_report_contracts():
     run_contract(
         r'''
@@ -367,8 +407,13 @@ def test_session_workspace_reset_clears_pending_switch_and_unknown_status_is_not
         workbench.state.sessions = [sessionA, sessionB];
         (async () => {
           const successfulSwitch = workbench.__test.switchSession('session-b');
+          workbench.state.evidenceTerminal = true;
+          workbench.state.evidenceStatus = 'current_plan_invalid';
+          workbench.state.evidenceMessage = 'old session is invalid';
+          workbench.state.sessionsError = 'old session error';
           workbench.__test.newDiagnosis({});
           if (workbench.state.switchingSessionId !== null || workbench.state.sessionId !== null || workbench.state.sessionsExpanded !== false) throw new Error('new diagnosis did not clear a pending session switch and collapse sessions immediately');
+          if (workbench.state.evidenceTerminal || workbench.state.evidenceStatus || workbench.state.evidenceMessage || workbench.state.sessionsError) throw new Error('new diagnosis retained stale session or evidence errors');
           take('/session-b/events?after_sequence=0').resolve({ ok: true, status: 200, text: async () => '' });
           take('/session-b/reports').resolve(response({ reports: [] }));
           take('/session-b/evidence').resolve(response({ evidence_items: [] }));
@@ -460,6 +505,7 @@ def test_session_workspace_ui_contract_is_accessible_and_responsive():
         const scopeNew = walk(scope, node => node.tagName === 'BUTTON' && node.textContent === '新建诊断')[0];
         scopeNew.handlers.click();
         if (storage.diagnosis_agent_session_id !== undefined) throw new Error('scope new diagnosis did not clear saved session');
+        if (workbench.state.scope.cluster_name !== 'prod' || workbench.state.scope.namespace !== 'a' || workbench.state.scope.service_name !== 'a') throw new Error('scope new diagnosis discarded the current diagnosis target');
         workbench.state.runtimeTarget = { source: 'connection_pool', status: 'resolved', pod_name: 'orders-1' };
         workbench.state.scope.runtime_target = workbench.state.runtimeTarget;
         const context = new FakeNode('div');
@@ -570,6 +616,7 @@ def test_page_shell_direct_and_toggle_openings_use_current_connection_context_or
         const listeners = {};
         const findById = (node, id) => node.id === id ? node : node.children.reduce((found, child) => found || findById(child, id), null);
         global.document = {
+          readyState: 'complete',
           body,
           activeElement: null,
           createElement: tag => new FakeNode(tag),
@@ -588,7 +635,6 @@ def test_page_shell_direct_and_toggle_openings_use_current_connection_context_or
         };
         global.ConnectionWorkspace = global.window.ConnectionWorkspace;
         vm.runInThisContext(fs.readFileSync('static/js/components/page-shell.js', 'utf8'));
-        listeners.DOMContentLoaded();
         window.pageShell.openDiagnosisDrawer();
         window.pageShell.closeDiagnosisDrawer();
         focusContext = { scope: { scope_type: 'pod', cluster_name: 'prod', namespace: 'orders', pod_name: 'pod-b', runtime_target: { connection_id: 'conn-b' } } };
@@ -1348,7 +1394,7 @@ def test_task_oriented_fake_dom_renders_one_problem_summary_progress_decision_re
         workbench.state.plan = { steps: [{ action_id: 'action-1', risk_level: 'low', title: 'Collect CPU facts' }] };
         const stages = workbench.__test.taskStages();
         if (stages.map(item => item.label).join('|') !== '问题分析|诊断计划|自动执行|待确认|Evidence|诊断报告') throw new Error('six task stages were not rendered in the required order');
-        if (!stages[0].complete || !stages[1].complete || !stages[2].current || stages[2].complete || !stages[3].complete || stages[5].current) throw new Error('task stage state was not derived from problem and plan');
+        if (!stages[0].complete || !stages[1].complete || !stages[2].current || stages[2].complete || stages[3].complete || stages[3].status !== '待开始' || stages[4].complete || stages[5].current) throw new Error('task stage state was not derived from problem and plan');
 
         workbench.state.composerExpanded = false;
         const root = new FakeNode('div');

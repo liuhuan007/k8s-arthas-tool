@@ -98,3 +98,60 @@ def test_is_allocated():
     assert not alloc.is_allocated(99999)
     alloc.release(p)
     assert not alloc.is_allocated(p)
+
+
+def test_acquire_skips_port_already_listening_on_host():
+    """A port held by an unrelated host process (another kubectl port-forward,
+    a previous server instance, anything) must never be handed out."""
+    import socket
+    alloc = PortAllocator(41000, 41002)  # 3 candidate ports
+
+    holdout = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    holdout.bind(("127.0.0.1", 41000))
+    holdout.listen(1)
+    try:
+        first = alloc.acquire()
+        assert first != 41000, "allocator handed out a port another process is listening on"
+        second = alloc.acquire()
+        assert {first, second} == {41001, 41002}, (first, second)
+        try:
+            alloc.acquire()
+            assert False, "only two ports are truly free; third acquire must exhaust"
+        except PortExhaustedError:
+            pass
+    finally:
+        holdout.close()
+
+
+def test_exhaustion_counts_only_ports_bindable_on_host():
+    import socket
+    alloc = PortAllocator(41100, 41101)
+    blocker = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    blocker.bind(("0.0.0.0", 41100))
+    blocker.listen(1)
+    try:
+        p = alloc.acquire()
+        assert p == 41101
+        try:
+            alloc.acquire()
+            assert False, "41100 is taken on the host; must exhaust, not re-issue it"
+        except PortExhaustedError:
+            pass
+    finally:
+        blocker.close()
+
+
+def test_acquire_starts_from_base_port_not_base_modulo_offset():
+    """Regression: counter was seeded with count(base_port), so the start cursor was
+    base + (base % range) == 32512 for the default 32000-32767 range, skipping the
+    first 512 ports forever and landing on whatever external process held them."""
+    import socket
+    base, top = 41200, 41967  # same 768-wide range shape as the default; must not be touched by host processes
+    probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    probe.bind(("127.0.0.1", base))  # raises (test errors) only if the host genuinely holds base
+    probe.close()
+    alloc = PortAllocator(base, top)
+    assert alloc.acquire() == base
+    assert alloc.acquire() == base + 1
+    alloc.reset()
+    assert alloc.acquire() == base

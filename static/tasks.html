@@ -45,9 +45,12 @@ function navigateToTaskCenter(panel) {
 }
 </script>
 <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@300;400;500;600&family=Syne:wght@600;700;800&display=swap" rel="stylesheet">
+<script src="js/theme-init.js"></script>
 <link rel="stylesheet" href="css/app.css?v=20260411i">
+<link rel="stylesheet" href="css/components/diagnosis.css?v=20261127a">
 <link rel="stylesheet" href="css/components/scheduler.css">
 <!-- Scripts loaded via PageLoader at end of body -->
+<script src="js/theme-switcher.js" defer></script>
 </head>
 <body>
 
@@ -404,7 +407,7 @@ function navigateToTaskCenter(panel) {
                 </div>
               </div>
               <div id="toolPackageList" class="tool-package-list"><div class="sb-empty">加载中...</div></div>
-              <div class="tool-upload-form" style="margin-top:20px;padding-top:20px;border-top:1px solid var(--border-color)">
+              <div class="tool-upload-form" style="margin-top:20px;padding-top:20px;border-top:1px solid var(--ln)">
                 <div class="task-card-title" style="font-size:14px;margin-bottom:12px">上传离线工具</div>
                 <label class="fl">工具名称</label>
                 <input id="toolPackageName" class="inp" placeholder="例如：arthas-boot-3.7.2">

@@ -283,14 +283,15 @@ def load_hypotheses(plan_event: Mapping[str, Any], plan: DiagnosisPlan) -> list[
         hypothesis_id = str(getattr(step, "hypothesis_id", "") or "").strip()
         if not hypothesis_id:
             continue
-        hypotheses.setdefault(
+        entry = hypotheses.setdefault(
             hypothesis_id,
-            {
-                "hypothesis_id": hypothesis_id,
-                "title": hypothesis_id,
-                "required_evidence": list(getattr(step, "evidence_expectation", ()) or ()),
-            },
+            {"hypothesis_id": hypothesis_id, "title": hypothesis_id, "required_evidence": []},
         )
+        # Several plan steps may serve one hypothesis; the analyzer treats required_evidence
+        # as a closed set, so it must list every type the plan set out to collect.
+        for expected in getattr(step, "evidence_expectation", ()) or ():
+            if expected not in entry["required_evidence"]:
+                entry["required_evidence"].append(expected)
     return [hypotheses[key] for key in sorted(hypotheses)]
 
 

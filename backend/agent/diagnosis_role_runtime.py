@@ -174,7 +174,29 @@ class DiagnosisRoleRuntime:
             "- Every inference, hypothesis, and recommendation must cite concrete `evidence_ids` from context when available.\n"
             "- Explicitly separate deterministic runtime facts from business-level hypotheses that require human confirmation."
         )
+        sections.append(self._output_contract_section(role))
         return "\n\n---\n\n".join(section for section in sections if section)
+
+    @staticmethod
+    def _output_contract_section(role: DiagnosisRoleDefinition) -> str:
+        schema = role.output_schema or {}
+        allowed = {
+            source: sorted(ids)
+            for source, ids in (role.capability_refs or {}).items()
+        }
+        return (
+            "## Output Contract (strict JSON, no markdown fences, no extra keys)\n"
+            "Return exactly one JSON object matching this schema; every listed key is required, "
+            "use `[]` or `0` when you have nothing for a key.\n"
+            f"schema: {json.dumps(schema, ensure_ascii=False, sort_keys=True)}\n"
+            "- hypotheses: array of {\"title\": string, \"confidence\": number 0-100, \"required_evidence\": string[]}\n"
+            "- observations, inferences, unresolved_items: arrays of strings\n"
+            "- confidence: number 0-100\n"
+            "- capability_requests: array of {\"source\", \"source_id\", \"params\": object, \"evidence_expectation\": string}. "
+            "source/source_id MUST be one of the identifiers this role is allowed to request, params MUST be `{}` "
+            "unless the capability documents parameters.\n"
+            f"allowed capability identifiers: {json.dumps(allowed, ensure_ascii=False, sort_keys=True)}"
+        )
 
     def _safe_prompt_path(self, relative_path: str) -> Path:
         raw_path = Path(relative_path)
@@ -262,10 +284,11 @@ class DiagnosisRoleRuntime:
         unresolved_items = self._string_list(
             output.get("unresolved_items"), "unresolved_items"
         )
-        capability_requests = self._normalize_capability_requests(
+        capability_requests, rejected_requests = self._normalize_capability_requests(
             role,
             output.get("capability_requests"),
         )
+        unresolved_items = unresolved_items + rejected_requests
         confidence = output.get("confidence")
         if isinstance(confidence, bool) or not isinstance(confidence, (int, float)):
             raise ValueError("Diagnosis Role output confidence must be numeric")
@@ -348,11 +371,12 @@ class DiagnosisRoleRuntime:
         self,
         role: DiagnosisRoleDefinition,
         value,
-    ) -> list[dict[str, Any]]:
+    ) -> tuple[list[dict[str, Any]], list[str]]:
         if not isinstance(value, list):
             raise ValueError("Diagnosis Role output capability_requests must be an array")
         declared = role.capability_refs
         normalized = []
+        rejected = []
         for item in value:
             if not isinstance(item, dict):
                 raise ValueError("Each capability request must be an object")
@@ -362,10 +386,11 @@ class DiagnosisRoleRuntime:
             source_id = item.get("source_id")
             params = item.get("params")
             expectation = item.get("evidence_expectation")
-            if source not in declared:
-                raise ValueError(f"Capability request source is unsupported: {source}")
-            if not isinstance(source_id, str) or source_id not in declared[source]:
-                raise ValueError(f"Capability request is not declared by role: {source_id}")
+            if source not in declared or not isinstance(source_id, str) or source_id not in declared[source]:
+                rejected.append(
+                    f"Capability request {source}:{source_id} was rejected: not declared by role {role.role_key}"
+                )
+                continue
             if not isinstance(params, dict):
                 raise ValueError("Capability request params must be an object")
             if self._has_forbidden_keys(params):
@@ -383,7 +408,7 @@ class DiagnosisRoleRuntime:
                     "evidence_expectation": expectation.strip(),
                 }
             )
-        return normalized
+        return normalized, rejected
 
     @classmethod
     def _has_forbidden_keys(cls, value) -> bool:

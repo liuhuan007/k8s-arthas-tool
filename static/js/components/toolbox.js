@@ -168,8 +168,8 @@
       ? '当前只有说明和使用方法，macOS/Linux/Windows 制品需要从系统后台上传后才能分发。'
       : '已有部分系统制品可用，未上传系统会在分发时禁用，避免误选空占位。';
     return `
-      <div class="toolbox-card-usage" style="border-color:rgba(255,149,0,.35);background:rgba(255,149,0,.08)">
-        <div class="toolbox-card-usage-title" style="color:#ffb340">${title}</div>
+      <div class="toolbox-card-usage" style="border-color:color-mix(in srgb, var(--warn) 35%, transparent);background:var(--warn-soft)">
+        <div class="toolbox-card-usage-title" style="color:var(--warn)">${title}</div>
         <div class="toolbox-card-usage-text">${text}</div>
       </div>
     `;
@@ -237,7 +237,7 @@
     const usage = tool.usage_markdown || tool.description || '暂无使用说明，请在编辑工具时补充 Usage / runbook。';
     const systems = (tool.supported_systems || []).length ? tool.supported_systems.join(', ') : 'auto / universal';
     const artifactRows = artifacts.length ? artifacts.map(a => `
-      <div style="display:grid;grid-template-columns:110px minmax(120px,1fr) minmax(160px,1fr);gap:8px;padding:8px 0;border-bottom:1px solid rgba(40,61,90,.25);font-size:12px">
+      <div style="display:grid;grid-template-columns:110px minmax(120px,1fr) minmax(160px,1fr);gap:8px;padding:8px 0;border-bottom:1px solid var(--ln);font-size:12px">
         <span style="color:var(--a);font-weight:600">${esc(a.system || 'universal')}</span>
         <span title="${esc(a.file_path || a.source_url || '')}">${esc(a.file_name || tool.file_name || tool.name || '-')}</span>
         <span style="color:var(--tx2)" title="${esc(a.install_path || tool.install_path || '')}">${esc(a.install_path || tool.install_path || '-')}</span>
@@ -258,7 +258,7 @@
               <label class="fl" style="margin:0">启动命令</label>
               <button class="btn btn-g btn-sm" onclick="toolboxCopyToolField(${tool.id}, '${toolType}', 'launch_command')">复制命令</button>
             </div>
-            <pre style="margin:0;background:rgba(0,0,0,.28);border:1px solid rgba(40,61,90,.45);border-radius:8px;padding:10px;white-space:pre-wrap;word-break:break-all;color:var(--tx);font-size:12px">${esc(tool.launch_command)}</pre>
+            <pre style="margin:0;background:var(--bg2);border:1px solid var(--ln);border-radius:8px;padding:10px;white-space:pre-wrap;word-break:break-all;color:var(--tx);font-size:12px">${esc(tool.launch_command)}</pre>
           </div>
         ` : ''}
         <div>
@@ -266,14 +266,14 @@
             <label class="fl" style="margin:0">使用方法 / Runbook</label>
             <button class="btn btn-g btn-sm" onclick="toolboxCopyToolField(${tool.id}, '${toolType}', 'usage_markdown')">复制说明</button>
           </div>
-          <pre style="margin:0;max-height:260px;overflow:auto;background:rgba(0,0,0,.28);border:1px solid rgba(40,61,90,.45);border-radius:8px;padding:12px;white-space:pre-wrap;word-break:break-word;color:var(--tx);font-size:12px;line-height:1.65">${esc(usage)}</pre>
+          <pre style="margin:0;max-height:260px;overflow:auto;background:var(--bg2);border:1px solid var(--ln);border-radius:8px;padding:12px;white-space:pre-wrap;word-break:break-word;color:var(--tx);font-size:12px;line-height:1.65">${esc(usage)}</pre>
         </div>
         <div>
           <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:6px">
             <label class="fl" style="margin:0">多系统制品</label>
             <button class="btn btn-g btn-sm" onclick="toolboxCopyToolField(${tool.id}, '${toolType}', 'install_path')">复制安装路径</button>
           </div>
-          <div style="background:rgba(0,0,0,.18);border:1px solid rgba(40,61,90,.35);border-radius:8px;padding:0 10px">${artifactRows}</div>
+          <div style="background:var(--bg3);border:1px solid var(--ln);border-radius:8px;padding:0 10px">${artifactRows}</div>
         </div>
       </div>
     `;
@@ -455,14 +455,14 @@
         : '<span style="color:var(--tx3)">-</span>';
 
       return `
-        <div style="display:grid;grid-template-columns:60px 130px minmax(160px,1fr) minmax(180px,1.2fr) 70px 70px 90px;gap:8px;padding:12px 16px;border-bottom:1px solid rgba(40,61,90,.2);font-size:12px;align-items:center">
-          <div><span style="background:rgba(0,122,255,.15);color:var(--a);padding:2px 6px;border-radius:4px;font-size:10px">Pod</span></div>
+        <div style="display:grid;grid-template-columns:60px 130px minmax(160px,1fr) minmax(180px,1.2fr) 70px 70px 90px;gap:8px;padding:12px 16px;border-bottom:1px solid var(--ln);font-size:12px;align-items:center">
+          <div><span style="background:var(--soft-bg);color:var(--a);padding:2px 6px;border-radius:4px;font-size:10px">Pod</span></div>
           <div style="color:var(--tx2);font-size:11px">${esc(time)}</div>
           <div>
             <div style="font-weight:600">${esc(target)}</div>
             <div style="font-size:10px;color:var(--tx3)">${esc(toolName)}</div>
           </div>
-          <div title="${esc(failReason.full)}" style="font-size:10px;color:${failReason.text === '-' ? 'var(--tx3)' : '#ff6b6b'};line-height:1.45;word-break:break-word">${esc(failReason.text)}</div>
+          <div title="${esc(failReason.full)}" style="font-size:10px;color:${failReason.text === '-' ? 'var(--tx3)' : 'var(--err)'};line-height:1.45;word-break:break-word">${esc(failReason.text)}</div>
           <div><span class="badge badge-${statusClass}">${statusText}</span></div>
           <div style="color:var(--tx2);font-size:11px">${duration}</div>
           <div>${cleanupCell}</div>
@@ -548,7 +548,7 @@
         <div class="dist-modal-body">
           <div style="margin-bottom:16px">
             <label style="font-size:12px;font-weight:600;color:var(--tx2);display:block;margin-bottom:6px">命令预览</label>
-            <div style="background:rgba(0,0,0,.3);padding:10px;border-radius:6px;font-family:monospace;font-size:12px;color:var(--a2)">
+            <div style="background:var(--bg2);padding:10px;border-radius:6px;font-family:monospace;font-size:12px;color:var(--a2)">
               ${esc(command || 'echo "Hello"')}
             </div>
           </div>
@@ -567,9 +567,9 @@
 
           <div id="execResult-${toolId}" style="display:none">
             <label style="font-size:12px;font-weight:600;color:var(--tx2);display:block;margin-bottom:6px">执行结果</label>
-            <div style="background:rgba(0,0,0,.3);border:1px solid rgba(40,61,90,.4);border-radius:6px;padding:12px;font-family:monospace;font-size:11px;max-height:200px;overflow-y:auto">
+            <div style="background:var(--bg2);border:1px solid var(--ln);border-radius:6px;padding:12px;font-family:monospace;font-size:11px;max-height:200px;overflow-y:auto">
               <div style="color:var(--tx3);margin-bottom:4px">$ ${esc(command || 'echo "Hello"')}</div>
-              <div style="color:#34c759">Hello</div>
+              <div style="color:var(--ok)">Hello</div>
               <div style="color:var(--tx3);margin-top:8px">执行完成 (0.2s)</div>
             </div>
           </div>
@@ -611,23 +611,23 @@
         </div>
         <div class="modal-body">
           <div style="display:flex;gap:16px;margin-bottom:20px">
-            <div style="flex:1;padding:12px;background:rgba(52,199,89,.1);border-radius:8px;text-align:center">
-              <div style="font-size:24px;font-weight:700;color:#34c759">${successCount}</div>
+            <div style="flex:1;padding:12px;background:var(--ok-soft);border-radius:8px;text-align:center">
+              <div style="font-size:24px;font-weight:700;color:var(--ok)">${successCount}</div>
               <div style="font-size:11px;color:var(--tx2)">成功</div>
             </div>
-            <div style="flex:1;padding:12px;background:rgba(255,59,48,.1);border-radius:8px;text-align:center">
-              <div style="font-size:24px;font-weight:700;color:#ff3b30">${failedCount}</div>
+            <div style="flex:1;padding:12px;background:var(--err-soft);border-radius:8px;text-align:center">
+              <div style="font-size:24px;font-weight:700;color:var(--err)">${failedCount}</div>
               <div style="font-size:11px;color:var(--tx2)">失败</div>
             </div>
           </div>
           <div style="display:flex;flex-direction:column;gap:8px">
             ${results.map(r => `
-              <div style="display:flex;align-items:center;gap:10px;padding:10px;background:${r.status === 'success' ? 'rgba(52,199,89,.08)' : 'rgba(255,59,48,.08)'};border:1px solid ${r.status === 'success' ? 'rgba(52,199,89,.2)' : 'rgba(255,59,48,.2)'};border-radius:6px">
-                <span style="color:${r.status === 'success' ? '#34c759' : '#ff3b30'};font-size:14px">${r.status === 'success' ? '✓' : '✗'}</span>
+              <div style="display:flex;align-items:center;gap:10px;padding:10px;background:${r.status === 'success' ? 'var(--ok-soft)' : 'var(--err-soft)'};border:1px solid ${r.status === 'success' ? 'color-mix(in srgb, var(--ok) 20%, transparent)' : 'color-mix(in srgb, var(--err) 20%, transparent)'};border-radius:6px">
+                <span style="color:${r.status === 'success' ? 'var(--ok)' : 'var(--err)'};font-size:14px">${r.status === 'success' ? '✓' : '✗'}</span>
                 <div style="flex:1">
                   <div style="font-size:12px;font-weight:600">${esc(r.pod || '未知')}</div>
                   <div style="font-size:11px;color:var(--tx2)">${esc(r.cluster || '')} / ${esc(r.namespace || '')}</div>
-                  ${r.error ? `<div style="font-size:10px;color:#ff3b30;margin-top:4px">${esc(r.error)}</div>` : ''}
+                  ${r.error ? `<div style="font-size:10px;color:var(--err);margin-top:4px">${esc(r.error)}</div>` : ''}
                 </div>
                 <span class="badge badge-${r.status === 'success' ? 'running' : 'stopped'}" style="font-size:10px">${r.status === 'success' ? '成功' : '失败'}</span>
               </div>
@@ -719,13 +719,13 @@
           </div>
           <div style="margin-bottom:16px">
             <div style="font-size:13px;font-weight:600;margin-bottom:8px">用法</div>
-            <div style="background:rgba(0,0,0,.3);padding:10px;border-radius:6px;font-family:monospace;font-size:12px;color:var(--a2)">
+            <div style="background:var(--bg2);padding:10px;border-radius:6px;font-family:monospace;font-size:12px;color:var(--a2)">
               ${esc(doc.usage)}
             </div>
           </div>
           <div style="margin-bottom:16px">
             <div style="font-size:13px;font-weight:600;margin-bottom:8px">示例</div>
-            <div style="background:rgba(0,0,0,.3);padding:10px;border-radius:6px;font-family:monospace;font-size:11px">
+            <div style="background:var(--bg2);padding:10px;border-radius:6px;font-family:monospace;font-size:11px">
               ${doc.examples.map(ex => `
                 <div style="margin-bottom:8px">
                   <div style="color:var(--tx3);margin-bottom:4px"># ${esc(ex.comment)}</div>
@@ -801,7 +801,7 @@
             </div>
             <div>
               <label style="font-size:12px;font-weight:600;color:var(--tx2);display:block;margin-bottom:6px">当前文件</label>
-              <div style="background:rgba(0,0,0,.2);padding:10px;border-radius:6px;font-size:12px">
+              <div style="background:var(--bg2);padding:10px;border-radius:6px;font-size:12px">
                 <div style="color:var(--tx2);margin-bottom:4px">文件名: <span style="color:var(--tx)">${esc(tool.file_name || tool.name)}</span></div>
                 <div style="color:var(--tx2);margin-bottom:4px">SHA256: <span style="color:var(--tx);font-family:monospace;font-size:11px">${esc(tool.sha256 ? tool.sha256.slice(0, 20) + '...' : '未校验')}</span></div>
               </div>
@@ -1117,7 +1117,7 @@
         </div>
         <div class="dist-modal-body">
           <!-- LLM Assist Box -->
-          <div style="background:rgba(0,122,255,.08);border:1px solid rgba(0,122,255,.3);border-radius:8px;padding:12px;margin-bottom:16px">
+          <div style="background:var(--soft-bg);border:1px solid color-mix(in srgb, var(--a) 30%, transparent);border-radius:8px;padding:12px;margin-bottom:16px">
             <div style="display:flex;align-items:center;gap:8px;margin-bottom:10px">
               <div style="width:24px;height:24px;background:var(--a);border-radius:6px;display:flex;align-items:center;justify-content:center;font-size:12px">🤖</div>
               <span style="font-size:12px;font-weight:600;color:var(--a)">AI 辅助优化脚本</span>
@@ -1275,7 +1275,7 @@
           <button class="btn-close" onclick="this.closest('.capability-modal-overlay').remove()">✕</button>
         </div>
         <div class="modal-body" style="padding:20px">${bodyHtml}</div>
-        ${footerHtml ? `<div class="modal-footer" style="padding:16px 20px;border-top:1px solid var(--border-color);display:flex;justify-content:flex-end;gap:8px">${footerHtml}</div>` : ''}
+        ${footerHtml ? `<div class="modal-footer" style="padding:16px 20px;border-top:1px solid var(--ln);display:flex;justify-content:flex-end;gap:8px">${footerHtml}</div>` : ''}
       </div>
     `;
     document.body.appendChild(modal);
@@ -1693,11 +1693,11 @@
               <span style="font-size:12px;color:var(--tx2)">正在分发到 ${esc(pod)}...</span>
               <span id="distProgressText" style="font-size:12px;color:var(--a)">进行中</span>
             </div>
-            <div style="height:4px;background:rgba(0,0,0,.3);border-radius:2px;overflow:hidden">
+            <div style="height:4px;background:var(--bg3);border-radius:2px;overflow:hidden">
               <div id="distProgressBar" style="height:100%;background:var(--a);border-radius:2px;width:60%;transition:width .3s"></div>
             </div>
           </div>
-          <div id="distProgressLog" style="background:rgba(0,0,0,.3);border:1px solid rgba(40,61,90,.4);border-radius:6px;padding:12px;font-family:monospace;font-size:11px;max-height:150px;overflow-y:auto">
+          <div id="distProgressLog" style="background:var(--bg2);border:1px solid var(--ln);border-radius:6px;padding:12px;font-family:monospace;font-size:11px;max-height:150px;overflow-y:auto">
             <div style="color:var(--tx3);margin-bottom:4px">[${new Date().toLocaleTimeString()}] 开始分发...</div>
           </div>
         </div>
@@ -1719,9 +1719,9 @@
       const progressLog = document.getElementById('distProgressLog');
 
       if (progressBar) progressBar.style.width = '100%';
-      if (progressText) { progressText.textContent = '成功'; progressText.style.color = '#34c759'; }
+      if (progressText) { progressText.textContent = '成功'; progressText.style.color = 'var(--ok)'; }
       if (progressLog) {
-        progressLog.innerHTML += `<div style="color:#34c759">[${new Date().toLocaleTimeString()}] ✓ 分发完成 (${duration}s)</div>`;
+        progressLog.innerHTML += `<div style="color:var(--ok)">[${new Date().toLocaleTimeString()}] ✓ 分发完成 (${duration}s)</div>`;
       }
 
       setTimeout(() => {
@@ -1733,9 +1733,9 @@
       const progressText = document.getElementById('distProgressText');
       const progressLog = document.getElementById('distProgressLog');
 
-      if (progressText) { progressText.textContent = '失败'; progressText.style.color = '#ff3b30'; }
+      if (progressText) { progressText.textContent = '失败'; progressText.style.color = 'var(--err)'; }
       if (progressLog) {
-        progressLog.innerHTML += `<div style="color:#ff3b30">[${new Date().toLocaleTimeString()}] ✗ ${esc(e.message)}</div>`;
+        progressLog.innerHTML += `<div style="color:var(--err)">[${new Date().toLocaleTimeString()}] ✗ ${esc(e.message)}</div>`;
       }
 
       setTimeout(() => {
@@ -1763,12 +1763,12 @@
           <!-- Step 1: 选择工具 -->
           <div style="margin-bottom:20px">
             <div style="font-size:12px;font-weight:600;color:var(--tx2);margin-bottom:10px;text-transform:uppercase">Step 1: 选择工具</div>
-            <div style="display:flex;align-items:center;gap:8px;padding:6px 10px;background:rgba(0,0,0,.2);border:1px solid rgba(40,61,90,.4);border-radius:6px;margin-bottom:10px">
+            <div style="display:flex;align-items:center;gap:8px;padding:6px 10px;background:var(--bg2);border:1px solid var(--ln);border-radius:6px;margin-bottom:10px">
               <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
               <input type="search" name="" placeholder="搜索工具..." inputmode="search" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" data-lpignore="true" data-1p-ignore="true" data-bwignore="true" data-form-type="other" style="flex:1;background:none;border:none;color:var(--tx);font-size:12px;outline:none">
             </div>
-            <div style="display:flex;gap:4px;margin-bottom:10px;padding:3px;background:rgba(0,0,0,.2);border-radius:6px">
-              <button class="btn btn-sm" style="flex:1;background:rgba(0,122,255,.15);color:var(--a)" onclick="switchBatchToolTab('binary', this)">📦 二进制</button>
+            <div style="display:flex;gap:4px;margin-bottom:10px;padding:3px;background:var(--bg2);border-radius:6px">
+              <button class="btn btn-sm" style="flex:1;background:var(--soft-bg);color:var(--a)" onclick="switchBatchToolTab('binary', this)">📦 二进制</button>
               <button class="btn btn-sm" style="flex:1" onclick="switchBatchToolTab('script', this)">🐍 脚本</button>
             </div>
             <div id="batchToolListBinary" style="display:flex;flex-direction:column;gap:8px">加载中...</div>
@@ -1778,8 +1778,8 @@
           <!-- Step 2: 选择目标 -->
           <div style="margin-bottom:20px">
             <div style="font-size:12px;font-weight:600;color:var(--tx2);margin-bottom:10px;text-transform:uppercase">Step 2: 选择目标</div>
-            <div style="display:flex;gap:4px;margin-bottom:12px;padding:3px;background:rgba(0,0,0,.2);border-radius:6px">
-              <button class="btn btn-sm" style="flex:1;background:rgba(0,122,255,.15);color:var(--a)" onclick="switchBatchTargetTab('pod', this)">📦 按 Pod</button>
+            <div style="display:flex;gap:4px;margin-bottom:12px;padding:3px;background:var(--bg2);border-radius:6px">
+              <button class="btn btn-sm" style="flex:1;background:var(--soft-bg);color:var(--a)" onclick="switchBatchTargetTab('pod', this)">📦 按 Pod</button>
               <button class="btn btn-sm" style="flex:1" onclick="switchBatchTargetTab('node', this)">🖥️ 按 Node</button>
               <button class="btn btn-sm" style="flex:1" onclick="switchBatchTargetTab('namespace', this)">📁 按 NS</button>
               <button class="btn btn-sm" style="flex:1" onclick="switchBatchTargetTab('label', this)">🏷️ 按标签</button>
@@ -1797,7 +1797,7 @@
                   <select class="inp" onchange="loadBatchPods()"><option>选择 NS...</option></select>
                 </div>
               </div>
-              <div style="display:flex;align-items:center;gap:8px;padding:6px 10px;background:rgba(0,0,0,.2);border:1px solid rgba(40,61,90,.4);border-radius:6px;margin-bottom:8px">
+              <div style="display:flex;align-items:center;gap:8px;padding:6px 10px;background:var(--bg2);border:1px solid var(--ln);border-radius:6px;margin-bottom:8px">
                 <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
                 <input type="search" name="" placeholder="搜索 Pod..." inputmode="search" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" data-lpignore="true" data-1p-ignore="true" data-bwignore="true" data-form-type="other" style="flex:1;background:none;border:none;color:var(--tx);font-size:12px;outline:none">
               </div>
@@ -1817,7 +1817,7 @@
                 <label style="font-size:11px;color:var(--tx2);display:block;margin-bottom:4px">集群</label>
                 <select class="inp"><option>选择集群...</option></select>
               </div>
-              <div style="display:flex;align-items:center;gap:8px;padding:6px 10px;background:rgba(0,0,0,.2);border:1px solid rgba(40,61,90,.4);border-radius:6px;margin-bottom:8px">
+              <div style="display:flex;align-items:center;gap:8px;padding:6px 10px;background:var(--bg2);border:1px solid var(--ln);border-radius:6px;margin-bottom:8px">
                 <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
                 <input type="search" name="" placeholder="搜索 Node..." inputmode="search" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" data-lpignore="true" data-1p-ignore="true" data-bwignore="true" data-form-type="other" style="flex:1;background:none;border:none;color:var(--tx);font-size:12px;outline:none">
               </div>
@@ -1833,7 +1833,7 @@
                 <label style="font-size:11px;color:var(--tx2);display:block;margin-bottom:4px">集群</label>
                 <select class="inp"><option>选择集群...</option></select>
               </div>
-              <div style="display:flex;align-items:center;gap:8px;padding:6px 10px;background:rgba(0,0,0,.2);border:1px solid rgba(40,61,90,.4);border-radius:6px;margin-bottom:8px">
+              <div style="display:flex;align-items:center;gap:8px;padding:6px 10px;background:var(--bg2);border:1px solid var(--ln);border-radius:6px;margin-bottom:8px">
                 <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
                 <input type="search" name="" placeholder="搜索 Namespace..." inputmode="search" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" data-lpignore="true" data-1p-ignore="true" data-bwignore="true" data-form-type="other" style="flex:1;background:none;border:none;color:var(--tx);font-size:12px;outline:none">
               </div>
@@ -1858,7 +1858,7 @@
           </div>
 
           <!-- 分发摘要 -->
-          <div style="background:rgba(0,122,255,.08);border:1px solid rgba(0,122,255,.2);border-radius:8px;padding:12px">
+          <div style="background:var(--soft-bg);border:1px solid color-mix(in srgb, var(--a) 20%, transparent);border-radius:8px;padding:12px">
             <div style="font-size:12px;font-weight:600;color:var(--a);margin-bottom:4px">分发摘要</div>
             <div id="batchSummary" style="font-size:12px;color:var(--tx2)">
               将 <b style="color:var(--tx)">0</b> 个工具分发到 <b style="color:var(--tx)">0</b> 个目标
@@ -1910,7 +1910,7 @@
       b.style.background = '';
       b.style.color = '';
     });
-    btn.style.background = 'rgba(0,122,255,.15)';
+    btn.style.background = 'var(--soft-bg)';
     btn.style.color = 'var(--a)';
     document.getElementById('batchToolListBinary').style.display = tab === 'binary' ? 'flex' : 'none';
     document.getElementById('batchToolListScript').style.display = tab === 'script' ? 'flex' : 'none';
@@ -1921,7 +1921,7 @@
       b.style.background = '';
       b.style.color = '';
     });
-    btn.style.background = 'rgba(0,122,255,.15)';
+    btn.style.background = 'var(--soft-bg)';
     btn.style.color = 'var(--a)';
     ['Pod', 'Node', 'Namespace', 'Label'].forEach(t => {
       const el = document.getElementById('batchTarget' + t);
@@ -1936,7 +1936,7 @@
       const binaryList = document.getElementById('batchToolListBinary');
       if (binaryList) {
         binaryList.innerHTML = packages.filter(p => p.tool_type !== 'script').map(p => `
-          <label style="display:flex;align-items:center;gap:10px;padding:10px;background:rgba(0,0,0,.2);border:1px solid rgba(40,61,90,.4);border-radius:8px;cursor:pointer">
+          <label style="display:flex;align-items:center;gap:10px;padding:10px;background:var(--bg2);border:1px solid var(--ln);border-radius:8px;cursor:pointer">
             <input type="checkbox" value="${p.id}" style="width:16px;height:16px">
             <div style="flex:1">
               <div style="font-size:13px;font-weight:600">${esc(p.file_name || p.name)}</div>
@@ -2021,7 +2021,7 @@
           return;
         }
         nsContainer.innerHTML = nss.map(n => `
-          <label style="display:flex;align-items:center;gap:10px;padding:8px 10px;background:rgba(0,0,0,.2);border:1px solid rgba(40,61,90,.4);border-radius:6px;cursor:pointer">
+          <label style="display:flex;align-items:center;gap:10px;padding:8px 10px;background:var(--bg2);border:1px solid var(--ln);border-radius:6px;cursor:pointer">
             <input type="checkbox" value="${esc(n)}" style="width:14px;height:14px">
             <span style="flex:1;font-size:12px;font-weight:600">${esc(n)}</span>
           </label>
@@ -2048,7 +2048,7 @@
     }
 
     container.innerHTML = pods.map(p => `
-      <label style="display:flex;align-items:center;gap:10px;padding:8px 10px;background:rgba(0,0,0,.2);border:1px solid rgba(40,61,90,.4);border-radius:6px;cursor:pointer" data-cluster="${esc(cluster)}" data-namespace="${esc(namespace)}">
+      <label style="display:flex;align-items:center;gap:10px;padding:8px 10px;background:var(--bg2);border:1px solid var(--ln);border-radius:6px;cursor:pointer" data-cluster="${esc(cluster)}" data-namespace="${esc(namespace)}">
         <input type="checkbox" value="${esc(p.name)}" style="width:14px;height:14px">
         <div style="flex:1;font-size:12px">
           <span style="font-weight:600">${esc(p.name)}</span>
@@ -2142,14 +2142,14 @@
         if (low) lowTmp += 1;
         if (libc === 'musl') muslCount += 1;
         rows.push(`
-          <div style="display:flex;gap:8px;padding:4px 8px;border:1px solid rgba(40,61,90,.35);border-radius:6px;margin-bottom:4px">
+          <div style="display:flex;gap:8px;padding:4px 8px;border:1px solid var(--ln);border-radius:6px;margin-bottom:4px">
             <span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${who}</span>
             <span title="架构">${esc(arch)}</span>
-            <span title="libc" style="color:${libc === 'musl' ? '#f5a623' : 'var(--tx2)'}">${esc(libc)}</span>
-            <span title="/tmp 可用空间" style="color:${low ? '#ff3b30' : 'var(--g)'}">/tmp ${esc(_formatTmpKb(env.tmp_avail_kb))}</span>
+            <span title="libc" style="color:${libc === 'musl' ? 'var(--warn)' : 'var(--tx2)'}">${esc(libc)}</span>
+            <span title="/tmp 可用空间" style="color:${low ? 'var(--err)' : 'var(--ok)'}">/tmp ${esc(_formatTmpKb(env.tmp_avail_kb))}</span>
           </div>`);
       } catch (e) {
-        rows.push(`<div style="padding:4px 8px;color:#ff3b30">${who} · 探测失败：${esc(e.message)}</div>`);
+        rows.push(`<div style="padding:4px 8px;color:var(--err)">${who} · 探测失败：${esc(e.message)}</div>`);
       }
     }
     if (btn) { btn.disabled = false; btn.textContent = '分发前环境预览'; }
@@ -2159,7 +2159,7 @@
     container.innerHTML = `
       <div style="font-weight:600;color:var(--tx);margin-bottom:6px">目标环境预览</div>
       ${rows.join('')}
-      ${warnings.length ? `<div style="margin-top:6px;color:#f5a623">⚠ ${esc(warnings.join('；'))}</div>` : ''}
+      ${warnings.length ? `<div style="margin-top:6px;color:var(--warn)">⚠ ${esc(warnings.join('；'))}</div>` : ''}
     `;
   };
 
@@ -2232,15 +2232,15 @@
         ? `${esc(r.cluster_name)}/${esc(r.namespace)}/${esc(r.pod)} · ${esc(r.error)}`
         : `${esc(r.cluster_name)}/${esc(r.namespace)}/${esc(r.pod)} · ${statusBadge}` +
           (r.sha256_match === true ? ' · sha✓' : (r.sha256_match === false ? ' · sha✗' : ''));
-      return `<div style="padding:6px 10px;background:rgba(0,0,0,.2);border:1px solid rgba(40,61,90,.4);border-radius:6px;font-size:12px;margin-bottom:4px">${detail}</div>`;
+      return `<div style="padding:6px 10px;background:var(--bg2);border:1px solid var(--ln);border-radius:6px;font-size:12px;margin-bottom:4px">${detail}</div>`;
     }).join('');
     const failedCount = _batchRunState.results.filter(r => r.status === 'failed').length;
     const cleanupable = _batchRunState.results.filter(r => r.status === 'success' && r.install_path).length;
     body.innerHTML = `
       <div style="font-size:14px;font-weight:600;color:var(--tx);margin-bottom:12px">批量分发完成</div>
       <div style="display:flex;gap:16px;margin-bottom:14px">
-        <span style="color:var(--g)">成功 ${summary.success}</span>
-        <span style="color:var(--r)">失败 ${summary.failed}</span>
+        <span style="color:var(--ok)">成功 ${summary.success}</span>
+        <span style="color:var(--err)">失败 ${summary.failed}</span>
         <span style="color:var(--a)">跳过 ${summary.skipped}</span>
       </div>
       <div style="max-height:50vh;overflow-y:auto">${rows || '<div style="color:var(--tx2);font-size:12px">无结果</div>'}</div>
@@ -2505,7 +2505,7 @@
       }
       toast('批量分发完成', 'ok');
     } catch (e) {
-      if (progressEl) progressEl.innerHTML = `<div style="display:flex;align-items:center;gap:6px;color:var(--a5);font-size:13px"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="15" y1="9" x2="9" y2="15"/><line x1="9" y1="9" x2="15" y2="15"/></svg> ${esc(e.message)}</div>`;
+      if (progressEl) progressEl.innerHTML = `<div style="display:flex;align-items:center;gap:6px;color:var(--err);font-size:13px"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="15" y1="9" x2="9" y2="15"/><line x1="9" y1="9" x2="15" y2="15"/></svg> ${esc(e.message)}</div>`;
       toast(`批量分发失败：${e.message}`, 'err');
     } finally {
       if (btn) { btn.disabled = false; btn.innerHTML = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="20 6 9 17 4 12"/></svg> 确认分发'; }

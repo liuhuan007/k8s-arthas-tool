@@ -492,8 +492,8 @@
         + _renderArtifactsGuide(detailRunId, artifacts, artifactError)
         + _renderPromotionGuide(promotionGuide)
         + (run.stdout ? '<div style="margin-bottom:12px"><div style="font-size:11px;color:var(--tx3);margin-bottom:4px">STDOUT</div><pre>' + _esc(run.stdout) + '</pre></div>' : '')
-        + (run.stderr ? '<div style="margin-bottom:12px"><div style="font-size:11px;color:var(--tx3);margin-bottom:4px">STDERR</div><pre style="border-color:rgba(255,69,58,.2)">' + _esc(run.stderr) + '</pre></div>' : '')
-        + (errorText ? '<div style="margin-bottom:12px"><div style="font-size:11px;color:#FF453A;margin-bottom:4px">ERROR</div><pre style="border-color:rgba(255,69,58,.2)">' + _esc(errorText) + '</pre></div>' : '')
+        + (run.stderr ? '<div style="margin-bottom:12px"><div style="font-size:11px;color:var(--tx3);margin-bottom:4px">STDERR</div><pre style="border-color:var(--err)">' + _esc(run.stderr) + '</pre></div>' : '')
+        + (errorText ? '<div style="margin-bottom:12px"><div style="font-size:11px;color:var(--err);margin-bottom:4px">ERROR</div><pre style="border-color:var(--err)">' + _esc(errorText) + '</pre></div>' : '')
         + '</div>';
       document.body.appendChild(overlay);
     } catch (e) { alert('加载失败: ' + e.message); }
@@ -969,10 +969,10 @@
   }
   function _renderPromotionGuide(guide) {
     if (!guide) return '';
-    return '<div class="sc-promotion-guide" style="margin-bottom:12px;padding:12px;border:1px solid rgba(34,197,94,.24);border-radius:10px;background:rgba(34,197,94,.08)">'
+    return '<div class="sc-promotion-guide" style="margin-bottom:12px;padding:12px;border:1px solid var(--ln);border-radius:10px;background:var(--ok-soft)">'
       + '<div style="display:flex;justify-content:space-between;gap:12px;align-items:flex-start">'
       + '<div>'
-      + '<div style="font-size:12px;font-weight:700;color:#86efac;margin-bottom:4px">结果闭环 · 沉淀为案例/记忆</div>'
+      + '<div style="font-size:12px;font-weight:700;color:var(--ok);margin-bottom:4px">结果闭环 · 沉淀为案例/记忆</div>'
       + '<div style="font-size:11px;color:var(--tx2);line-height:1.6">成功 run 可转为 diagnosis_cases 草稿，并以 evidence_run_ids_json 引用当前 run。</div>'
       + '<div style="font-size:11px;color:var(--tx3);line-height:1.6">如填写 service_name，可同步追加到 data/memory/.../CANDIDATES.md 等待审核。</div>'
       + '</div>'
@@ -993,10 +993,10 @@
         ? '该任务引用诊断能力，点击后查看能力分类、层级、风险和参数 Schema。'
         : '该任务来源于脚本模板，点击后查看创建任务时固化的来源快照。';
     var disabled = !guide.source_id && guide.source !== 'script_template';
-    return '<div class="sc-source-guide" style="margin-bottom:12px;padding:12px;border:1px solid rgba(56,189,248,.24);border-radius:10px;background:rgba(56,189,248,.08)">'
+    return '<div class="sc-source-guide" style="margin-bottom:12px;padding:12px;border:1px solid var(--ln);border-radius:10px;background:var(--soft-bg)">'
       + '<div style="display:flex;justify-content:space-between;gap:12px;align-items:flex-start">'
       + '<div>'
-      + '<div style="font-size:12px;font-weight:700;color:#9CDCFE;margin-bottom:4px">来源闭环 · ' + _esc(_sourceLabel(guide.source)) + '</div>'
+      + '<div style="font-size:12px;font-weight:700;color:var(--a);margin-bottom:4px">来源闭环 · ' + _esc(_sourceLabel(guide.source)) + '</div>'
       + '<div style="font-size:11px;color:var(--tx2);line-height:1.6">工具/能力：' + _esc(guide.name || '-') + (guide.source_id ? ' · ID：' + _esc(guide.source_id) : '') + '</div>'
       + '<div style="font-size:11px;color:var(--tx3);line-height:1.6">' + _esc(desc) + '</div>'
       + '</div>'
@@ -1019,8 +1019,8 @@
     var paramsBlock = hasToolParams
       ? '<pre style="margin:8px 0 0;max-height:160px;overflow:auto">' + _esc(JSON.stringify(toolParams, null, 2)) + '</pre>'
       : '<div style="font-size:11px;color:var(--tx3);margin-top:6px">该 run 未记录工具参数，可能使用工具默认值。</div>';
-    return '<div class="sc-run-param-snapshot" style="margin-bottom:12px;padding:12px;border:1px solid rgba(167,139,250,.24);border-radius:10px;background:rgba(167,139,250,.08)">'
-      + '<div style="font-size:12px;font-weight:700;color:#c4b5fd;margin-bottom:4px">参数快照 · ' + _esc(_sourceLabel(source)) + '</div>'
+    return '<div class="sc-run-param-snapshot" style="margin-bottom:12px;padding:12px;border:1px solid var(--ln);border-radius:10px;background:var(--bg2)">'
+      + '<div style="font-size:12px;font-weight:700;color:var(--tx);margin-bottom:4px">参数快照 · ' + _esc(_sourceLabel(source)) + '</div>'
       + (renderedCommand ? '<div style="display:flex;align-items:flex-start;justify-content:space-between;gap:10px;font-size:11px;color:var(--tx2);line-height:1.6"><div style="min-width:0">渲染后命令：<code>' + _esc(renderedCommand) + '</code></div><button class="sc-btn-sm secondary" aria-label="复制渲染后命令" onclick="scCopyRunCommand(\'' + _esc(commandKey) + '\')">复制命令</button></div>' : '')
       + (launchCommand ? '<div style="font-size:11px;color:var(--tx3);line-height:1.6">入口模板：<code>' + _esc(launchCommand) + '</code></div>' : '')
       + '<div style="font-size:11px;color:var(--tx3);line-height:1.6">来自 `task_logs.params_json.tool_params`，用于复盘本次工具执行。</div>'
@@ -1035,10 +1035,10 @@
       guide.target.pod || '-',
       guide.target.container || '默认容器',
     ].join(' / ');
-    return '<div class="sc-distribution-guide" style="margin-bottom:12px;padding:12px;border:1px solid rgba(255,159,10,.28);border-radius:10px;background:rgba(255,159,10,.08)">'
+    return '<div class="sc-distribution-guide" style="margin-bottom:12px;padding:12px;border:1px solid var(--ln);border-radius:10px;background:var(--warn-soft)">'
       + '<div style="display:flex;justify-content:space-between;gap:12px;align-items:flex-start">'
       + '<div>'
-      + '<div style="font-size:12px;font-weight:700;color:#FFD60A;margin-bottom:4px">工具包需要先完成 Pod 分发</div>'
+      + '<div style="font-size:12px;font-weight:700;color:var(--warn);margin-bottom:4px">工具包需要先完成 Pod 分发</div>'
       + '<div style="font-size:11px;color:var(--tx2);line-height:1.6">工具：' + _esc(guide.tool_name) + ' · 目标：' + _esc(targetText) + '</div>'
       + '<div style="font-size:11px;color:var(--tx3);line-height:1.6">安装路径：' + _esc(guide.install_path) + '</div>'
       + '</div>'
@@ -1061,7 +1061,7 @@
       {}
     );
     var body = '<div style="display:grid;gap:12px;font-size:12px">'
-      + (capability._load_error ? '<div style="padding:8px;border:1px solid rgba(255,69,58,.28);border-radius:8px;color:#FF9F9F;background:rgba(255,69,58,.08)">接口读取失败，以下展示任务创建时的来源快照：' + _esc(capability._load_error) + '</div>' : '')
+      + (capability._load_error ? '<div style="padding:8px;border:1px solid var(--ln);border-radius:8px;color:var(--err);background:var(--err-soft)">接口读取失败，以下展示任务创建时的来源快照：' + _esc(capability._load_error) + '</div>' : '')
       + '<div style="display:grid;grid-template-columns:92px 1fr;gap:8px">'
       + '<span style="color:var(--tx3)">能力名称</span><strong>' + _esc(capability.name || guide.name || '-') + '</strong>'
       + '<span style="color:var(--tx3)">分类</span><span>' + _esc(capability.category || '-') + '</span>'
@@ -1078,7 +1078,7 @@
   function _openSourceSnapshotModal(guide) {
     var body = '<div style="display:grid;gap:10px;font-size:12px">'
       + '<div style="color:var(--tx2)">该来源当前仅展示任务创建时固化的快照，不执行任何迁移或重新绑定。</div>'
-      + '<pre style="margin:0;background:rgba(0,0,0,.28);border:1px solid rgba(40,61,90,.45);border-radius:8px;padding:12px;white-space:pre-wrap;word-break:break-word;color:var(--tx);font-size:12px;line-height:1.65">' + _esc(JSON.stringify(guide.snapshot || {}, null, 2)) + '</pre>'
+      + '<pre style="margin:0;background:var(--bg2);border:1px solid var(--ln);border-radius:8px;padding:12px;white-space:pre-wrap;word-break:break-word;color:var(--tx);font-size:12px;line-height:1.65">' + _esc(JSON.stringify(guide.snapshot || {}, null, 2)) + '</pre>'
       + '</div>';
     _openDetailModal('来源快照：' + _sourceLabel(guide.source), body);
   }
@@ -1087,15 +1087,15 @@
     var modal = document.createElement('div');
     modal.id = 'scPromoteCaseModal';
     modal.className = 'capability-modal-overlay';
-    modal.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.62);z-index:10060;display:flex;align-items:center;justify-content:center;padding:20px';
+    modal.style.cssText = 'position:fixed;inset:0;background:var(--scrim);z-index:10060;display:flex;align-items:center;justify-content:center;padding:20px';
     modal.onclick = function (e) { if (e.target === modal) modal.remove(); };
-    modal.innerHTML = '<div class="capability-modal" style="width:min(680px,96vw);max-height:86vh;overflow:auto;background:var(--bg2);border:1px solid var(--ln2);border-radius:14px;box-shadow:0 20px 70px rgba(0,0,0,.45)">'
+    modal.innerHTML = '<div class="capability-modal" style="width:min(680px,96vw);max-height:86vh;overflow:auto;background:var(--bg2);border:1px solid var(--ln2);border-radius:14px;box-shadow:var(--shadow)">'
       + '<div style="display:flex;align-items:center;justify-content:space-between;gap:12px;padding:14px 16px;border-bottom:1px solid var(--ln)">'
       + '<h3 style="margin:0;color:var(--tx);font-size:14px">沉淀 run 为诊断案例</h3>'
       + '<button class="sc-btn-sm secondary" onclick="this.closest(\'.capability-modal-overlay\').remove()">关闭</button>'
       + '</div>'
       + '<div style="padding:16px;display:grid;gap:12px;font-size:12px">'
-      + '<div style="padding:10px;border:1px solid rgba(56,189,248,.22);border-radius:10px;background:rgba(56,189,248,.07);color:var(--tx2);line-height:1.7">证据来源：<code>evidence_run_ids_json=[&quot;' + _esc(guide.run_id) + '&quot;]</code>。本操作不执行迁移、不新建记忆表。</div>'
+      + '<div style="padding:10px;border:1px solid var(--ln);border-radius:10px;background:var(--soft-bg);color:var(--tx2);line-height:1.7">证据来源：<code>evidence_run_ids_json=[&quot;' + _esc(guide.run_id) + '&quot;]</code>。本操作不执行迁移、不新建记忆表。</div>'
       + '<label style="display:grid;gap:6px;color:var(--tx2)">案例标题<input id="scPromoteTitle" value="' + _esc(guide.title || '') + '" style="height:34px;border:1px solid var(--ln2);border-radius:8px;background:var(--bg);color:var(--tx);padding:0 10px"></label>'
       + '<label style="display:grid;gap:6px;color:var(--tx2)">结论 / 根因<textarea id="scPromoteConclusion" rows="5" style="border:1px solid var(--ln2);border-radius:8px;background:var(--bg);color:var(--tx);padding:10px;resize:vertical">' + _esc(guide.conclusion || '') + '</textarea></label>'
       + '<label style="display:grid;gap:6px;color:var(--tx2)">标签<input id="scPromoteTags" value="' + _esc([guide.source, guide.source_name].filter(Boolean).join(', ')) + '" placeholder="cpu, arthas, order-service" style="height:34px;border:1px solid var(--ln2);border-radius:8px;background:var(--bg);color:var(--tx);padding:0 10px"></label>'
@@ -1112,9 +1112,9 @@
   function _openDetailModal(title, bodyHtml) {
     var modal = document.createElement('div');
     modal.className = 'capability-modal-overlay';
-    modal.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.62);z-index:10050;display:flex;align-items:center;justify-content:center;padding:20px';
+    modal.style.cssText = 'position:fixed;inset:0;background:var(--scrim);z-index:10050;display:flex;align-items:center;justify-content:center;padding:20px';
     modal.onclick = function (e) { if (e.target === modal) modal.remove(); };
-    modal.innerHTML = '<div class="capability-modal" style="width:min(720px,96vw);max-height:86vh;overflow:auto;background:var(--bg2);border:1px solid var(--ln2);border-radius:14px;box-shadow:0 20px 70px rgba(0,0,0,.45)">'
+    modal.innerHTML = '<div class="capability-modal" style="width:min(720px,96vw);max-height:86vh;overflow:auto;background:var(--bg2);border:1px solid var(--ln2);border-radius:14px;box-shadow:var(--shadow)">'
       + '<div style="display:flex;align-items:center;justify-content:space-between;gap:12px;padding:14px 16px;border-bottom:1px solid var(--ln)">'
       + '<h3 style="margin:0;color:var(--tx);font-size:14px">' + _esc(title) + '</h3>'
       + '<button class="sc-btn-sm secondary" onclick="this.closest(\'.capability-modal-overlay\').remove()">关闭</button>'
@@ -1127,13 +1127,13 @@
     schema = schema || {};
     var props = schema.properties || schema.fields || schema;
     if (!props || typeof props !== 'object' || Array.isArray(props) || Object.keys(props).length === 0) {
-      return '<div class="sc-empty" style="padding:10px;border:1px dashed rgba(148,163,184,.2);border-radius:8px">暂无参数 Schema</div>';
+      return '<div class="sc-empty" style="padding:10px;border:1px dashed var(--ln);border-radius:8px">暂无参数 Schema</div>';
     }
     return '<div style="display:grid;gap:6px">' + Object.keys(props).map(function (key) {
       var field = props[key] || {};
-      return '<div style="display:grid;grid-template-columns:130px 86px 1fr;gap:8px;padding:8px;border:1px solid rgba(148,163,184,.14);border-radius:8px;background:rgba(2,6,23,.28)">'
-        + '<strong style="color:#dbeafe">' + _esc(key) + '</strong>'
-        + '<span style="color:#93c5fd;font-family:var(--mono)">' + _esc(field.type || 'any') + '</span>'
+      return '<div style="display:grid;grid-template-columns:130px 86px 1fr;gap:8px;padding:8px;border:1px solid var(--ln);border-radius:8px;background:var(--bg3)">'
+        + '<strong style="color:var(--tx)">' + _esc(key) + '</strong>'
+        + '<span style="color:var(--a);font-family:var(--mono)">' + _esc(field.type || 'any') + '</span>'
         + '<span style="color:var(--tx3)">' + _esc(field.description || field.label || '') + '</span>'
         + '</div>';
     }).join('') + '</div>';

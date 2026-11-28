@@ -17,6 +17,18 @@ import logging
 from typing import Optional, Dict, Any, List, Callable
 from datetime import datetime
 
+from services.agent_harness.entry_safety import GOVERNED_ACTION_REQUIRED
+
+
+def _retired_arthas_command_result() -> Dict[str, Any]:
+    return {
+        "success": False,
+        "error": "Direct Arthas command execution is retired; use the governed diagnosis action chain.",
+        "reason_code": GOVERNED_ACTION_REQUIRED,
+        "status_code": 410,
+    }
+
+
 log = logging.getLogger(__name__)
 
 
@@ -261,6 +273,9 @@ class AgentToolGateway:
     def execute_tool(self, tool_name: str, params: Dict[str, Any],
                     user_id: int = None, context: Dict[str, Any] = None) -> Dict[str, Any]:
         """执行工具"""
+        if tool_name == 'execute_arthas_command':
+            return _retired_arthas_command_result()
+
         tool = self.tools.get(tool_name)
         if not tool:
             return {"success": False, "error": f"Tool '{tool_name}' not found"}
@@ -343,8 +358,9 @@ class AgentToolGateway:
             log.warning("Agent tool audit failed for %s: %s", tool_name, exc)
 
     def _execute_capability(self, params: Dict[str, Any], context: Dict[str, Any]) -> Any:
-        """执行诊断能力"""
-        from services.workflow_engine import get_workflow_engine
+        """委托受管治理链；网关自身不再运行模拟 Workflow Engine。"""
+        from api.task_center import GovernedExecutionError, governed_capability_execution
+        from services.user_service import UserService
 
         capability_id = params.get('capability_id')
         skill_params = params.get('params', {})
@@ -356,15 +372,15 @@ class AgentToolGateway:
         if not connection_id:
             raise ValueError("connection_id is required in context")
 
-        engine = get_workflow_engine()
-        run_id = engine.execute_skill(
-            capability_id=capability_id,
-            params=skill_params,
-            connection_id=connection_id,
-            user_id=user_id
-        )
+        user = UserService.get_by_id(user_id) if user_id else None
+        if user is None:
+            raise PermissionError("no authenticated identity for capability execution")
 
-        return {"run_id": run_id}
+        try:
+            body, _status = governed_capability_execution(capability_id, connection_id, skill_params, user)
+        except GovernedExecutionError as exc:
+            raise ValueError(str(exc)) from exc
+        return body
 
     def _get_pod_status(self, params: Dict[str, Any], context: Dict[str, Any]) -> Any:
         """获取Pod状态"""
@@ -541,44 +557,8 @@ class AgentToolGateway:
         }
 
     def _execute_arthas_command(self, params: Dict[str, Any], context: Dict[str, Any]) -> Any:
-        """执行 Arthas 命令"""
-        command = params.get('command')
-        connection_id = params.get('connection_id')
-
-        if not command:
-            raise ValueError("command is required")
-        if not connection_id:
-            raise ValueError("connection_id is required")
-
-        # 命令安全校验
-        forbidden = ["redefine", "retransform", "ognl", "reset", "shutdown"]
-        cmd_name = command.split()[0].lower()
-        if cmd_name in forbidden:
-            return {"error": f"Forbidden command: {cmd_name}"}
-
-        conn = self._get_connection(connection_id)
-        if not conn:
-            return {"error": f"连接 {connection_id} 不可用"}
-
-        try:
-            from backend.core.arthas_executor import ArthasCommandExecutor
-            result = ArthasCommandExecutor.execute(conn, command, timeout_ms=60000)
-
-            state = result.get('state', '')
-            body = result.get('body', [])
-
-            if isinstance(body, list):
-                output = '\n'.join(str(line) for line in body)
-            else:
-                output = str(body)
-
-            # 截断过长输出
-            if len(output) > 8000:
-                output = output[:8000] + f'\n... (输出已截断，共 {len(output)} 字符)'
-
-            return {"state": state, "output": output, "command": command}
-        except Exception as e:
-            return {"error": str(e)}
+        """Fail closed even if a caller bypasses ``execute_tool``."""
+        return _retired_arthas_command_result()
 
     def _get_jvm_status(self, params: Dict[str, Any], context: Dict[str, Any]) -> Any:
         """获取 JVM 状态（通过 Arthas dashboard 命令）"""

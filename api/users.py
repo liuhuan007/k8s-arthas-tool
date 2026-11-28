@@ -5,7 +5,7 @@ from flask import Blueprint, request, jsonify
 from flask_login import current_user, login_required
 from functools import wraps
 
-from services.user_service import UserService
+from services.user_service import SystemUserImmutableError, UserService
 
 log = logging.getLogger(__name__)
 
@@ -69,13 +69,16 @@ def update_user(user_id: int):
     role = data.get('role', '').strip()
     status = data.get('status', '').strip()
     
-    changes, error = UserService.update(
-        operator_id=current_user.id,
-        user_id=user_id,
-        username=username if username else None,
-        role=role if role else None,
-        status=status if status else None
-    )
+    try:
+        changes, error = UserService.update(
+            operator_id=current_user.id,
+            user_id=user_id,
+            username=username if username else None,
+            role=role if role else None,
+            status=status if status else None
+        )
+    except SystemUserImmutableError as error:
+        return jsonify({'error': str(error), 'code': 'system_user_immutable'}), 409
     
     if error:
         return jsonify({'error': error}), 400
@@ -88,7 +91,10 @@ def update_user(user_id: int):
 @admin_required
 def delete_user(user_id: int):
     """删除用户（仅 admin）"""
-    error = UserService.delete(operator_id=current_user.id, user_id=user_id)
+    try:
+        error = UserService.delete(operator_id=current_user.id, user_id=user_id)
+    except SystemUserImmutableError as error:
+        return jsonify({'error': str(error), 'code': 'system_user_immutable'}), 409
     
     if error:
         return jsonify({'error': error}), 400
@@ -104,7 +110,10 @@ def set_user_status(user_id: int):
     data = request.json or {}
     status = data.get('status', '').strip()
     
-    error = UserService.set_status(operator_id=current_user.id, user_id=user_id, status=status)
+    try:
+        error = UserService.set_status(operator_id=current_user.id, user_id=user_id, status=status)
+    except SystemUserImmutableError as error:
+        return jsonify({'error': str(error), 'code': 'system_user_immutable'}), 409
     
     if error:
         return jsonify({'error': error}), 400

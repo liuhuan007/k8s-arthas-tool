@@ -317,37 +317,20 @@ def get_stats():
 @skills_bp.route('/orchestrator/execute', methods=['POST'])
 @login_required
 def execute_skill():
-    """执行 Skill"""
+    """执行 Skill（compatibility-only 适配器：委托 authorization → SafetyGate → Task Center 单一治理链）。"""
+    from api.task_center import GovernedExecutionError, governed_capability_execution
+
+    data = request.get_json(silent=True) or {}
     try:
-        data = request.get_json()
-        if not data:
-            return jsonify({'ok': False, 'error': 'No data provided'}), 400
-
-        capability_id = data.get('capability_id')
-        connection_id = data.get('connection_id')
-        params = data.get('params', {})
-
-        if not capability_id:
-            return jsonify({'ok': False, 'error': 'capability_id is required'}), 400
-        if not connection_id:
-            return jsonify({'ok': False, 'error': 'connection_id is required'}), 400
-
-        engine = get_workflow_engine()
-        run_id = engine.execute_skill(
-            capability_id=capability_id,
-            params=params,
-            connection_id=connection_id,
-            user_id=current_user.id
+        body, status = governed_capability_execution(
+            data.get('capability_id'),
+            data.get('connection_id'),
+            data.get('params') or {},
+            current_user,
         )
-
-        return jsonify({
-            'ok': True,
-            'run_id': run_id,
-            'message': 'Skill execution started'
-        }), 201
-
-    except ValueError as e:
-        return jsonify({'ok': False, 'error': str(e)}), 400
+        return jsonify(body), status
+    except GovernedExecutionError as exc:
+        return jsonify({'ok': False, 'error': str(exc)}), exc.status
     except Exception as e:
         log.error(f"Execute skill failed: {e}")
         return jsonify({'ok': False, 'error': str(e)}), 500
@@ -440,40 +423,10 @@ def list_agent_tools():
 @skills_bp.route('/agent/tools/<tool_name>/execute', methods=['POST'])
 @login_required
 def execute_agent_tool(tool_name):
-    """执行工具（Agent调用）"""
-    try:
-        data = request.get_json()
-        if not data:
-            return jsonify({'ok': False, 'error': 'No data provided'}), 400
+    """Retired direct Agent tool execution entry."""
+    from services.agent_harness.entry_safety import gone_response
 
-        params = data.get('params', {})
-        context = data.get('context', {})
-
-        # 添加用户信息到上下文
-        context['user_id'] = current_user.id
-
-        gateway = get_agent_tool_gateway()
-        result = gateway.execute_tool(
-            tool_name=tool_name,
-            params=params,
-            user_id=current_user.id,
-            context=context
-        )
-
-        if result.get('success'):
-            return jsonify({
-                'ok': True,
-                'result': result.get('result')
-            })
-        else:
-            return jsonify({
-                'ok': False,
-                'error': result.get('error', 'Unknown error')
-            }), 400
-
-    except Exception as e:
-        log.error(f"Execute agent tool failed: {e}")
-        return jsonify({'ok': False, 'error': str(e)}), 500
+    return gone_response()
 
 
 # ═══════════════════════════════════════════════════════════════════════════════

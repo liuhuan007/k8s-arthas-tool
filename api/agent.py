@@ -27,13 +27,15 @@ from backend.agent.diagnosis_role_registry import get_default_diagnosis_role_reg
 from services.agent_harness.contracts import (
     AgentEvent,
     CorrelationResult,
-    DiagnosisScope,
     DiagnosisPlan,
+    DiagnosisScope,
+    PlanStep,
     event_to_sse_payload,
     normalize_security_key,
     sanitize_model_analysis,
 )
 from services.agent_harness.action_executor import ActionExecutor
+from services.agent_harness.diagnosis_planner import validate_capability_params
 from services.agent_harness.context_assembler import ContextAssembler
 from services.agent_harness.diagnosis_planner import DiagnosisPlanner
 from services.agent_harness.diagnostic_reporter import DeterministicDiagnosisReporter
@@ -395,6 +397,8 @@ def create_agent_session():
     if not problem:
         return jsonify({"success": False, "error": "问题描述不能为空"}), 400
 
+    if d.get("scene") == "anomaly_auto":
+        return jsonify({"success": False, "error": "主动诊断场景只能由系统服务账户创建"}), 400
     try:
         scope = _scope_from_request(d, problem)
     except ValueError as exc:
@@ -714,6 +718,27 @@ def _task9_public_evidence_context(session_id: str, store, user_id: int, request
     return session, plan, evidence
 
 
+def _read_only_session(store, session_id: str):
+    """Resolve an owned session or a proactively shared read-only session."""
+    session = store.get_session(session_id, user_id=current_user.id)
+    if session:
+        return session
+
+    session = store.get_session(session_id)
+    if not session or session.get("scope_corrupt"):
+        return None
+
+    from models.user import User
+    from services.agent_harness.proactive_access import can_view_proactive_session
+
+    database = getattr(store, "_db", db)
+    row = database.fetch_one("SELECT * FROM users WHERE id = ?", (int(current_user.id),))
+    if not row:
+        return None
+    user = User.from_dict(dict(row))
+    return session if can_view_proactive_session(user, session, database) else None
+
+
 # 已知的 Plan/Scope 终态错误：这些是会话尚未就绪或已损坏的确定性状态，
 # 不应返回 409 让前端无限重试，应统一以 200 + status 返回，由前端优雅提示或停止轮询。
 # 注意：current_plan_missing 对外仍映射为 plan_required（保持既有接口契约）。
@@ -737,11 +762,14 @@ _EVIDENCE_PLAN_STATUS_MESSAGES = {
 @login_required
 def list_agent_session_evidence(session_id: str):
     store = get_agent_session_store(database=db)
+    session = _read_only_session(store, session_id)
+    if not session:
+        return jsonify({"success": False, "error": "session not found"}), 404
     try:
         session, plan, evidence = _task9_public_evidence_context(
             session_id,
             store,
-            current_user.id,
+            session["user_id"],
             request.args,
         )
     except LookupError:
@@ -862,8 +890,17 @@ def _task10_owned_session(session_id: str):
     return session, None
 
 
+def _task10_read_only_session(session_id: str):
+    session = _read_only_session(get_agent_session_store(database=db), session_id)
+    if not session:
+        return None, (jsonify({"success": False, "error": "session not found"}), 404)
+    if session.get("scope_corrupt"):
+        return None, (jsonify({"success": False, "status": "corrupt_session_scope", "error": "corrupt session scope"}), 409)
+    return session, None
+
+
 def _task10_writer(store):
-    return ReportWriter(database=db, session_store=store)
+    return ReportWriter(database=getattr(store, "_db", db), session_store=store)
 
 
 def _task10_report_for_session(writer, session_id: str, user_id: int, report_id: str | None):
@@ -908,14 +945,14 @@ def regenerate_agent_report(session_id: str):
 @agent_bp.route("/api/agent/sessions/<session_id>/reports", methods=["GET"])
 @login_required
 def list_agent_reports(session_id: str):
-    session, error = _task10_owned_session(session_id)
+    session, error = _task10_read_only_session(session_id)
     if error:
         return error
     try:
         writer = _task10_writer(get_agent_session_store(database=db))
-        reports = writer.list_reports(session_id, current_user.id)
+        reports = writer.list_reports(session_id, session["user_id"])
         status_getter = getattr(writer, "get_status", None)
-        status = status_getter(session_id, current_user.id) if callable(status_getter) else None
+        status = status_getter(session_id, session["user_id"]) if callable(status_getter) else None
         return jsonify({"success": True, "session_id": session_id, "status": status, "reports": reports})
     except Exception as exc:
         return _task10_error_response(exc)
@@ -924,11 +961,11 @@ def list_agent_reports(session_id: str):
 @agent_bp.route("/api/agent/sessions/<session_id>/reports/<report_id>", methods=["GET"])
 @login_required
 def get_agent_report(session_id: str, report_id: str):
-    session, error = _task10_owned_session(session_id)
+    session, error = _task10_read_only_session(session_id)
     if error:
         return error
     try:
-        report = _task10_writer(get_agent_session_store(database=db)).get_report(report_id, current_user.id)
+        report = _task10_writer(get_agent_session_store(database=db)).get_report(report_id, session["user_id"])
         if report.get("session_id") != session_id:
             raise ReportNotFoundError("report not found")
         return jsonify({"success": True, "report": report})
@@ -1005,6 +1042,91 @@ def _task8_action_executor(store):
         safety_gate=getattr(bridge, "_safety_gate", None),
         bridge=bridge,
     )
+
+
+def execute_selected_capability(
+    capability: dict,
+    connection: dict,
+    params: dict,
+    user_id: int,
+    *,
+    confirmed: bool = False,
+    connection_id: str = "",
+) -> tuple[AgentEvent, str]:
+    """Run one user-selected diagnosis capability through the governed Agent chain."""
+    capability_id = int(capability["id"])
+    connection_id = connection_id or str(connection.get("id") or "")
+    scope_data = {
+        "scope_type": "pod",
+        "connection_id": connection_id,
+        "cluster_name": capability.get("cluster_name") or connection.get("cluster_name") or "",
+        "namespace": connection.get("namespace") or "",
+        "pod_name": connection.get("pod_name") or "",
+        "container_name": connection.get("container_name") or "",
+    }
+    scope = _agent_scope_resolver().resolve(
+        _scope_from_request(scope_data, ""),
+        user_id,
+    )
+
+    registry = get_default_capability_registry()
+    role_key = str(capability.get("role_key") or "").strip()
+    role = registry.get_role(role_key) if role_key else None
+    if role is None:
+        role = registry.get_role("diagnosis-orchestrator-role")
+    if role is None:
+        raise ValueError("published diagnosis role is unavailable")
+    if not any(
+        str(item).strip().lower() == scope.scope_type
+        for item in (getattr(role, "supported_scope_types", None) or [])
+    ):
+        raise ValueError("published role does not support the selected diagnosis scope")
+
+    option = registry.find_candidate("diagnosis_capability", capability_id, scope, role, user_id)
+    if option is None:
+        raise ValueError("selected capability is not registered for governed execution")
+
+    validated = validate_capability_params(params, getattr(option, "parameters_schema", {}) or {})
+    store = get_agent_session_store(database=db)
+    session = store.create_session(
+        user_id,
+        "diagnosis",
+        scope,
+        f"即时诊断：{capability.get('name') or capability_id}",
+    )
+    session_id = session["session_id"]
+    plan = DiagnosisPlan(
+        plan_id="plan-" + secrets.token_hex(12),
+        steps=[
+            PlanStep(
+                action_id="act-" + secrets.token_hex(12),
+                plan_step_id="step-" + secrets.token_hex(12),
+                hypothesis_id="hyp-selected-capability",
+                role_key=str(getattr(role, "role_key", "") or role_key),
+                execution_source="diagnosis_capability",
+                source_id=str(capability_id),
+                params=validated,
+                risk_level=option.risk_level,
+                requires_confirmation=option.risk_level in {"medium", "high"},
+                evidence_expectation=tuple(option.evidence_expectation or []),
+                display={"label": capability.get("name") or str(capability_id)},
+            )
+        ],
+        session_id=session_id,
+        scope_key=scope.stable_key(),
+    )
+    store.append_event(
+        session_id,
+        AgentEvent("plan", {"plan": plan.to_dict()}, status="completed", round_index=0),
+        user_id=user_id,
+    )
+    event = _task8_action_executor(store).execute(
+        session_id,
+        plan.steps[0].action_id,
+        confirmed=confirmed,
+        user_id=user_id,
+    )
+    return event, session_id
 
 
 def _agent_action_response(event: AgentEvent):
@@ -1198,7 +1320,7 @@ def _task_center_error_message(error_response) -> str:
 @login_required
 def stream_agent_session_events(session_id: str):
     store = get_agent_session_store(database=db)
-    session = store.get_session(session_id, user_id=current_user.id)
+    session = _read_only_session(store, session_id)
     if not session:
         return jsonify({"success": False, "error": "会话不存在"}), 404
     try:
@@ -1209,7 +1331,7 @@ def stream_agent_session_events(session_id: str):
     def generate():
         for event in store.list_events(
             session_id,
-            user_id=current_user.id,
+            user_id=session["user_id"],
             after_sequence=after_sequence,
         ):
             yield event_to_sse_payload(
@@ -1508,7 +1630,9 @@ def list_sessions():
         limit = max(1, min(int(request.args.get("limit", 50)), 200))
     except (TypeError, ValueError):
         return jsonify({"success": False, "error": "limit must be an integer"}), 400
-    sessions = get_agent_session_store(database=db).list_sessions(current_user.id, limit=limit)
+    from services.agent_harness.evidence_hub import get_evidence_hub
+
+    sessions = get_evidence_hub(database=db).list_sessions_summary(current_user.id, limit=limit)
     return jsonify({"success": True, "sessions": sessions})
 
 

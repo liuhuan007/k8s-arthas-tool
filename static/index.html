@@ -2,6 +2,7 @@
 <html lang="zh-CN">
 <head>
 <meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
 <title>K8s Arthas 诊断台</title>
 <script>
 // 认证 key（必须在所有脚本之前定义）
@@ -34,11 +35,9 @@ document.addEventListener('DOMContentLoaded', function() {
 });
 </script>
 <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@300;400;500;600&family=Syne:wght@600;700;800&display=swap" rel="stylesheet">
-<script>
-(function(){try{if(localStorage.getItem('ops_ui_theme')==='devops')document.documentElement.setAttribute('data-ops-theme','devops');}catch(e){}})();
-</script>
-<link rel="stylesheet" href="css/app.css?v=20260704a">
-<link rel="stylesheet" href="css/components/diagnosis.css?v=20260525a">
+<script src="js/theme-init.js"></script>
+<link rel="stylesheet" href="css/app.css?v=20261126c">
+<link rel="stylesheet" href="css/components/diagnosis.css?v=20261126c">
 <link rel="stylesheet" href="css/components/scheduler.css">
 
 <!-- 核心模块（按依赖顺序） -->
@@ -60,7 +59,7 @@ document.addEventListener('DOMContentLoaded', function() {
 <script>console.log('🔍 script-check: API=' + typeof API + ', safePost=' + typeof safePost + ', diagQuickTool=' + typeof window.diagQuickTool + ', diagSelectScene=' + typeof window.diagSelectScene + ', diagStart=' + typeof window.diagStart);</script>
 
 <!-- 应用入口 -->
-<script src="js/app-ui.js?v=20260704a"></script>
+<script src="js/app-ui.js?v=20261126c"></script>
 <script src="js/app.js"></script>
 
 <!-- ✅ 新增: 统一状态管理 -->
@@ -126,7 +125,7 @@ document.addEventListener('DOMContentLoaded', function() {
 <script src="js/components/diagnosis-renderer.js?v=20260514a"></script>
 <script src="js/components/diagnosis-center.js?v=20260606a"></script>
 <script src="js/components/diagnosis-report.js"></script>
-<script src="js/components/agent-chat.js"></script>
+<script src="js/components/agent-chat.js?v=20261126c"></script>
 
 <!-- Page-aware script loader (available for future use) -->
 <script src="js/page-loader.js"></script>
@@ -136,6 +135,10 @@ document.addEventListener('DOMContentLoaded', function() {
 
 <!-- Topbar -->
 <div class="topbar">
+  <button class="mobile-nav-toggle" id="mobileNavToggle" type="button" aria-label="打开主导航" aria-controls="mainSidebar" aria-expanded="false" onclick="toggleMobileNav()">
+    <span class="mobile-nav-toggle-icon" aria-hidden="true"></span>
+    <span>导航</span>
+  </button>
   <div class="tb-logo"><div class="tb-hex"></div><span class="tb-title">Arthas <em>K8s</em></span></div>
   <div class="tb-links">
     <div class="tb-context">
@@ -174,10 +177,12 @@ document.addEventListener('DOMContentLoaded', function() {
   </div>
 </div>
 
+<div class="mobile-nav-backdrop" id="mobileNavBackdrop" aria-hidden="true" onclick="setMobileNavOpen(false)"></div>
+
 <div class="layout">
 
 <!-- ── Sidebar ── -->
-<div class="sidebar">
+<div class="sidebar" id="mainSidebar" role="navigation" aria-label="主导航">
   <div class="side-nav">
     <div class="side-nav-group side-nav-group-expanded" data-side-group="workspace">
       <button class="side-nav-title" type="button" onclick="toggleSideNavGroup(this)">
@@ -1077,18 +1082,17 @@ document.addEventListener('DOMContentLoaded', function() {
 
         <!-- 步骤 4: Redefine -->
         <div class="hotfix-step" style="background:var(--bg2);padding:16px;border-radius:8px;margin-bottom:16px">
-          <h3 style="margin:0 0 12px 0;font-size:15px">⚡ 步骤 4: 执行 redefine</h3>
-          <div style="background:#2d1f1f;border:1px solid #c53030;border-radius:4px;padding:12px;margin-bottom:12px">
-            <div style="color:#fc8181;font-size:13px;margin-bottom:8px">⚠️ 高风险操作</div>
-            <ul style="color:#fed7d7;font-size:12px;margin:0;padding-left:20px">
+          <h3 style="margin:0 0 12px 0;font-size:15px">⚡ 步骤 4: 诊断与确认 redefine</h3>
+          <div style="background:var(--err-soft);border:1px solid color-mix(in srgb,var(--err) 58%,transparent);border-radius:4px;padding:12px;margin-bottom:12px">
+            <div style="color:var(--err);font-size:13px;margin-bottom:8px">⚠️ 高风险操作</div>
+            <ul style="color:var(--tx);font-size:12px;margin:0;padding-left:20px">
               <li>redefine 不会重启 Pod,只影响当前 JVM 内存中的 class</li>
               <li>Pod 重启后将回到镜像中的原始代码</li>
               <li>不支持修改方法签名、字段、父类/接口、注解</li>
             </ul>
           </div>
           <div style="display:flex;gap:10px;align-items:center">
-            <!-- ✅ 去掉 CONFIRM 输入框,直接执行 -->
-            <button class="ib danger" onclick="hotfixRedefine()" id="btnRedefine" disabled style="flex:1">⚡ 执行 redefine</button>
+            <button class="ib danger" onclick="hotfixRedefine()" id="btnRedefine" disabled style="flex:1">⚡ 进入诊断并确认</button>
           </div>
           <pre id="hfRedefineOutput" style="display:none;margin-top:12px;background:var(--bg);padding:12px;border-radius:4px;overflow-x:auto;max-height:200px;font-size:12px"></pre>
         </div>
@@ -1628,7 +1632,7 @@ document.addEventListener('DOMContentLoaded', function() {
           <div id="diagResultContainer" style="display:none"></div>
           <!-- 历史记录 -->
           <div style="margin-top:32px">
-            <h3 style="margin-bottom:16px;color:var(--text-primary)">历史诊断记录</h3>
+            <h3 style="margin-bottom:16px;color:var(--tx)">历史诊断记录</h3>
             <div id="diagHistoryContainer"></div>
           </div>
         </div>
@@ -1665,9 +1669,9 @@ document.addEventListener('DOMContentLoaded', function() {
         }
         .dc-filter-btn:hover { border-color: var(--a); color: var(--a); }
         .dc-filter-btn.active {
-            background: rgba(0,122,255,.12);
+            background: var(--soft-bg);
             border-color: var(--a);
-            color: var(--a);
+            color: color-mix(in srgb, var(--a) 90%, var(--tx));
         }
         .dc-search-input {
             flex: 1;
@@ -1808,7 +1812,7 @@ document.addEventListener('DOMContentLoaded', function() {
             background: var(--a);
             border: none;
             border-radius: 8px;
-            color: #fff;
+            color: var(--on-accent);
             font-size: 12px;
             font-weight: 600;
             cursor: pointer;
@@ -2015,7 +2019,7 @@ document.addEventListener('DOMContentLoaded', function() {
         }
         .dc-chat-msg.user .dc-chat-bubble {
             background: var(--a);
-            color: #fff;
+            color: var(--on-accent);
             border-bottom-right-radius: 4px;
         }
         .dc-chat-msg.assistant .dc-chat-bubble {
@@ -2311,9 +2315,9 @@ document.addEventListener('DOMContentLoaded', function() {
       </div>
 
       <!-- History Table -->
-      <div style="background:rgba(0,0,0,.2);border:1px solid rgba(40,61,90,.4);border-radius:10px;overflow:hidden">
+      <div style="background:var(--bg2);border:1px solid var(--ln);border-radius:10px;overflow:hidden">
         <!-- Table Header -->
-        <div style="display:grid;grid-template-columns:60px 130px minmax(160px,1fr) minmax(180px,1.2fr) 70px 70px 90px;gap:8px;padding:12px 16px;border-bottom:1px solid rgba(40,61,90,.4);font-size:11px;font-weight:600;color:var(--tx2);text-transform:uppercase">
+        <div style="display:grid;grid-template-columns:60px 130px minmax(160px,1fr) minmax(180px,1.2fr) 70px 70px 90px;gap:8px;padding:12px 16px;border-bottom:1px solid var(--ln);font-size:11px;font-weight:600;color:var(--tx2);text-transform:uppercase">
           <div>类型</div>
           <div>时间</div>
           <div>目标</div>

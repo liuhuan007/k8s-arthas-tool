@@ -206,7 +206,7 @@
       + '<div class="sc-field" id="sc-wiz-file-area" style="display:none">'
       + '  <div class="sc-field-label" id="sc-wiz-file-label">选择文件</div>'
       + '  <input type="file" id="sc-wiz-file-input" style="display:none" accept=".sh,.py,.bin,.txt,.bash">'
-      + '  <div onclick="document.getElementById(\'sc-wiz-file-input\').click()" style="padding:20px;border:2px dashed var(--ln2);border-radius:8px;text-align:center;cursor:pointer;color:var(--tx3);font-size:12px;transition:border-color .15s" onmouseover="this.style.borderColor=\'#007AFF\'" onmouseout="this.style.borderColor=\'\'">'
+      + '  <div onclick="document.getElementById(\'sc-wiz-file-input\').click()" style="padding:20px;border:2px dashed var(--ln2);border-radius:8px;text-align:center;cursor:pointer;color:var(--tx3);font-size:12px;transition:border-color .15s" onmouseover="this.style.borderColor=\'var(--a)\'" onmouseout="this.style.borderColor=\'\'">'
       + '    <div style="font-size:24px;margin-bottom:8px">📁</div>'
       + '    <div>点击选择文件，或将文件拖拽到此处</div>'
       + '    <div style="font-size:10px;margin-top:4px;color:var(--tx3)">支持 .sh .py .bin .txt 格式</div>'
@@ -248,7 +248,7 @@
     if (_toolOptionsError) {
       return '<div class="sc-field" id="sc-wiz-tool-option-area" style="' + visibleStyle + '">'
         + '<div class="sc-field-label">选择工具</div>'
-        + '<div class="sc-hint" style="color:#ff9f0a">加载失败：' + _esc(_toolOptionsError) + '</div>'
+        + '<div class="sc-hint" style="color:var(--sc-warning)">加载失败：' + _esc(_toolOptionsError) + '</div>'
         + '<button class="btn btn-g btn-sm" style="margin-top:8px" onclick="_retryToolOptions()">重试</button>'
         + '</div>';
     }
@@ -283,7 +283,7 @@
     var schema = _normalizeParameterSchema(option.parameters_schema || option.params_schema || {});
     var resolvedRuntime = _resolveRuntimeForOption(option);
     return '<div class="sc-tool-option-detail">'
-      + '<div class="sc-tool-option-summary" style="margin-top:8px;padding:10px;border:1px solid rgba(40,61,90,.65);border-radius:8px;background:rgba(15,23,42,.42)">'
+      + '<div class="sc-tool-option-summary" style="margin-top:8px;padding:10px;border:1px solid var(--sc-neutral-border);border-radius:8px;background:var(--sc-surface)">'
       + '<div style="display:flex;justify-content:space-between;gap:10px;align-items:flex-start">'
       + '<div style="min-width:0">'
       + '<div style="font-size:12px;font-weight:700;color:var(--tx);margin-bottom:4px">' + _esc(option.label || option.name || '工具') + '</div>'
@@ -304,7 +304,7 @@
       + _renderToolExecutionContract(option)
       + _renderToolDistributionCheck(option)
       + (commandPreview
-        ? '<div style="margin-top:10px"><div style="font-size:11px;color:var(--tx3);margin-bottom:4px">命令预览</div><pre style="margin:0;padding:8px;border:1px solid rgba(40,61,90,.7);border-radius:6px;background:rgba(0,0,0,.25);color:var(--tx2);font-size:11px;white-space:pre-wrap">' + _esc(commandPreview) + '</pre></div>'
+        ? '<div style="margin-top:10px"><div style="font-size:11px;color:var(--tx3);margin-bottom:4px">命令预览</div><pre style="margin:0;padding:8px;border:1px solid var(--sc-neutral-border);border-radius:6px;background:var(--sc-code-bg);color:var(--tx2);font-size:11px;white-space:pre-wrap">' + _esc(commandPreview) + '</pre></div>'
         : '')
       + _renderRiskConfirmNotice(option)
       + '</div>'
@@ -378,8 +378,8 @@
 
   function _renderRiskConfirmNotice(option) {
     if (!_requiresRiskConfirm(option)) return '';
-    return '<div class="sc-risk-confirm-notice" style="margin-top:10px;padding:9px;border:1px solid rgba(255,149,0,.36);border-radius:8px;background:rgba(255,149,0,.09);color:#ffd28a;font-size:11px;line-height:1.65">'
-      + '<b style="display:block;color:#ffb340;margin-bottom:3px">高风险确认</b>'
+    return '<div class="sc-risk-confirm-notice" style="margin-top:10px;padding:9px;border:1px solid var(--sc-warning-border);border-radius:8px;background:var(--sc-warning-soft);color:var(--sc-warning);font-size:11px;line-height:1.65">'
+      + '<b style="display:block;color:var(--sc-warning);margin-bottom:3px">高风险确认</b>'
       + '该工具/能力创建任务前会弹出二次确认；执行阶段仍需遵守任务中心风险闸门与目标 Pod 分发校验。'
       + '</div>';
   }
@@ -389,23 +389,23 @@
     var palette = {
       readonly: {
         title: '只读策略：通过',
-        border: 'rgba(34,197,94,.26)',
-        bg: 'rgba(34,197,94,.08)',
-        color: '#86efac',
+        border: 'var(--sc-success-border)',
+        bg: 'var(--sc-success-soft)',
+        color: 'var(--sc-success)',
         text: assessment.summary || '脚本当前未命中破坏性规则，仍需人工审核目标范围和输出路径。',
       },
       warn: {
         title: '只读策略：需确认',
-        border: 'rgba(255,149,0,.36)',
-        bg: 'rgba(255,149,0,.09)',
-        color: '#ffd28a',
+        border: 'var(--sc-warning-border)',
+        bg: 'var(--sc-warning-soft)',
+        color: 'var(--sc-warning)',
         text: assessment.summary || '脚本包含可能修改环境或长期运行的动作，创建任务前需要二次确认。',
       },
       block: {
         title: '只读策略：阻断',
-        border: 'rgba(255,69,58,.34)',
-        bg: 'rgba(255,69,58,.09)',
-        color: '#ff9f9f',
+        border: 'var(--sc-danger-border)',
+        bg: 'var(--sc-danger-soft)',
+        color: 'var(--sc-danger)',
         text: assessment.summary || '脚本包含删除、kill、修改 JVM 或 Kubernetes 变更类动作，请删除后再创建任务。',
       },
     };
@@ -599,7 +599,7 @@
         ? '<div class="sc-field">'
           + '  <div class="sc-field-label">Cron 表达式</div>'
           + '  <div style="display:flex;gap:8px;align-items:center">'
-          + '    <input class="sc-field-input" id="sc-wiz-cron" value="' + _esc(_formData.cron_expr || '0 2 * * *') + '" style="width:160px;font-family:var(--mono);color:#FF9500">'
+          + '    <input class="sc-field-input" id="sc-wiz-cron" value="' + _esc(_formData.cron_expr || '0 2 * * *') + '" style="width:160px;font-family:var(--mono);color:var(--sc-warning)">'
           + '    <span style="font-size:11px;color:var(--tx3)">= ' + _cronDesc(_formData.cron_expr || '0 2 * * *') + '</span>'
           + '  </div>'
           + '  <div class="sc-cron-quick" id="sc-wiz-cron-quick">'
@@ -619,7 +619,7 @@
       + '<div class="sc-field">'
       + '  <div class="sc-field-label">失败告警</div>'
       + '  <label style="display:flex;align-items:center;gap:6px;cursor:pointer">'
-      + '    <input type="checkbox" id="sc-wiz-alert" checked style="accent-color:#007AFF">'
+      + '    <input type="checkbox" id="sc-wiz-alert" checked style="accent-color:var(--a)">'
       + '    <span style="font-size:11px;color:var(--tx)">执行失败时发送告警通知</span>'
       + '  </label>'
       + '</div>'

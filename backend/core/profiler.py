@@ -34,7 +34,7 @@ class ProfilerWorkflow:
     def cancel(self):
         self._cancelled = True
 
-    def _log(self, msg: str, level: str = "info"):
+    def _log(self, msg: str, level: str = "info", **extra):
         now = datetime.now()
         entry = {
             "time": now.strftime("%H:%M:%S"),
@@ -42,6 +42,8 @@ class ProfilerWorkflow:
             "level": level,
             "message": msg,
         }
+        if extra:
+            entry.update(extra)
         self.logs.append(entry)
         log.info("[%s] %s", level, msg)
         if self.progress_callback:
@@ -174,8 +176,8 @@ class ProfilerWorkflow:
         self._log(f"async-profiler [{event}] 采样已启动 ✓", "success")
         self.result["start_time"] = datetime.now().isoformat()
 
-        # ④ 倒计时
-        self._log(f"④ 采样中，共 {duration} 秒...")
+        # ④ 倒计时（真正进入采样倒计时时标记 sampling_started）
+        self._log(f"④ 采样中，共 {duration} 秒...", sampling_started=True)
         for i in range(duration):
             if self._cancelled:
                 self._log("⚠ 采样被中止，保存当前数据...", "warn")

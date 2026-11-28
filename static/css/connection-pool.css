@@ -7,8 +7,8 @@
   height: 100%;
   display: flex;
   flex-direction: column;
-  background: var(--bg-secondary, #1a1a2e);
-  border-right: 1px solid var(--border-color, #2a2a4a);
+  background: var(--bg1);
+  border-right: 1px solid var(--ln);
 }
 
 /* ── 头部 ──────────────────────────────────────────────────────────────────── */
@@ -18,20 +18,20 @@
   justify-content: space-between;
   align-items: center;
   padding: 12px 16px;
-  border-bottom: 1px solid var(--border-color, #2a2a4a);
+  border-bottom: 1px solid var(--ln);
 }
 
 .pool-title {
   font-size: 14px;
   font-weight: 600;
-  color: var(--text-primary, #e0e0e0);
+  color: var(--tx);
 }
 
 .btn-add-conn {
   padding: 6px 12px;
   font-size: 12px;
-  background: var(--accent-color, #007AFF);
-  color: white;
+  background: var(--a);
+  color: var(--on-accent);
   border: none;
   border-radius: 6px;
   cursor: pointer;
@@ -39,7 +39,7 @@
 }
 
 .btn-add-conn:hover {
-  background: var(--accent-hover, #0056CC);
+  background: var(--a2);
 }
 
 /* ── 搜索框 ────────────────────────────────────────────────────────────────── */
@@ -48,20 +48,20 @@
   margin: 8px 12px;
   padding: 8px 12px;
   font-size: 13px;
-  background: var(--bg-tertiary, #2a2a4a);
-  border: 1px solid var(--border-color, #3a3a5a);
+  background: var(--bg2);
+  border: 1px solid var(--ln2);
   border-radius: 6px;
-  color: var(--text-primary, #e0e0e0);
+  color: var(--tx);
   outline: none;
   transition: border-color 0.2s;
 }
 
 .pool-search:focus {
-  border-color: var(--accent-color, #007AFF);
+  border-color: var(--a);
 }
 
 .pool-search::placeholder {
-  color: var(--text-secondary, #888);
+  color: var(--tx2);
 }
 
 /* ── 列表 ──────────────────────────────────────────────────────────────────── */
@@ -80,7 +80,7 @@
   padding: 6px 16px;
   font-size: 11px;
   font-weight: 600;
-  color: var(--text-secondary, #888);
+  color: var(--tx2);
   text-transform: uppercase;
   letter-spacing: 0.5px;
 }
@@ -111,12 +111,12 @@
 }
 
 .pool-card:hover {
-  background: var(--bg-hover, rgba(255, 255, 255, 0.05));
+  background: var(--hover-bg);
 }
 
 .pool-card.focused {
-  background: var(--bg-active, rgba(0, 122, 255, 0.15));
-  border-left: 3px solid var(--accent-color, #007AFF);
+  background: var(--soft-bg);
+  border-left: 3px solid var(--a);
 }
 
 .pool-card .card-header {
@@ -133,7 +133,7 @@
   flex: 1;
   font-size: 13px;
   font-weight: 500;
-  color: var(--text-primary, #e0e0e0);
+  color: var(--tx);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -142,9 +142,9 @@
 .pool-card .card-level {
   font-size: 10px;
   padding: 2px 6px;
-  background: var(--bg-tertiary, #3a3a5a);
+  background: var(--bg3);
   border-radius: 4px;
-  color: var(--text-secondary, #aaa);
+  color: var(--tx2);
 }
 
 .pool-card .card-info {
@@ -152,7 +152,7 @@
   gap: 8px;
   margin-top: 4px;
   font-size: 11px;
-  color: var(--text-secondary, #888);
+  color: var(--tx2);
 }
 
 .pool-card .card-actions {
@@ -173,45 +173,45 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  background: var(--bg-tertiary, #3a3a5a);
+  background: var(--bg3);
   border: none;
   border-radius: 4px;
-  color: var(--text-secondary, #aaa);
+  color: var(--tx2);
   cursor: pointer;
   font-size: 12px;
 }
 
 .btn-icon:hover {
-  background: var(--danger-color, #FF3B30);
-  color: white;
+  background: var(--err);
+  color: var(--on-status);
 }
 
 /* ── 状态样式 ──────────────────────────────────────────────────────────────── */
 
 .pool-card.state-ready {
-  border-left: 3px solid #34C759;
+  border-left: 3px solid var(--ok);
 }
 
 .pool-card.state-pod {
-  border-left: 3px solid #007AFF;
+  border-left: 3px solid var(--a);
 }
 
 .pool-card.state-connecting {
-  border-left: 3px solid #FF9500;
+  border-left: 3px solid var(--warn);
   animation: pulse 1.5s infinite;
 }
 
 .pool-card.state-degraded {
-  border-left: 3px solid #FF9500;
+  border-left: 3px solid var(--warn);
 }
 
 .pool-card.state-dead {
-  border-left: 3px solid #FF3B30;
+  border-left: 3px solid var(--err);
   opacity: 0.7;
 }
 
 .pool-card.state-disconnected {
-  border-left: 3px solid #636366;
+  border-left: 3px solid var(--tx3);
   opacity: 0.5;
 }
 
@@ -239,7 +239,7 @@
 
 .pool-empty-text {
   font-size: 14px;
-  color: var(--text-secondary, #888);
+  color: var(--tx2);
   margin-bottom: 16px;
 }
 
@@ -254,10 +254,10 @@
 }
 
 .pool-list::-webkit-scrollbar-thumb {
-  background: var(--border-color, #3a3a5a);
+  background: var(--ln2);
   border-radius: 3px;
 }
 
 .pool-list::-webkit-scrollbar-thumb:hover {
-  background: var(--text-secondary, #666);
+  background: var(--tx2);
 }

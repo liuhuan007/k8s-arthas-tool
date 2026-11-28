@@ -65,7 +65,13 @@ cookie.txt
 # session temp artifacts (unified under tmp/)
 tmp/
 tmp_*
+# bare tempfile.mkdtemp() leftovers dropped into the repo root by tests (tmp + 8 random [a-z0-9_])
+/tmp[0-9a-z_][0-9a-z_][0-9a-z_][0-9a-z_][0-9a-z_][0-9a-z_][0-9a-z_][0-9a-z_]/
 data/config/ldap.json
+# runtime diagnosis report output (per-session markdown), same class as data/profiler/
+data/reports/
+# Qoder chat exports
+*.qoder-chat.zip
 
 # 打包/构建产物（体积大，不入库）
 k8s-arthas-tool.zip

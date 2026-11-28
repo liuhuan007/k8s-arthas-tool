@@ -44,6 +44,22 @@ def _rpc(method, params=None, rpc_id=1):
     return {"jsonrpc": "2.0", "id": rpc_id, "method": method, "params": params or {}}
 
 
+def _stub_token_owner(monkeypatch, entry):
+    def fetch_one(query, params=()):
+        if "FROM mcp_tokens" in query:
+            return entry
+        if "FROM users" in query:
+            return {
+                "id": entry["user_id"],
+                "username": "active-owner",
+                "auth_source": "local",
+                "status": "active",
+            }
+        return None
+
+    monkeypatch.setattr(proxy.db(), "fetch_one", fetch_one)
+
+
 def _call_proxy(payload, entry):
     with app.test_request_context("/mcp/tok", method="POST", json=payload):
         return proxy._proxy_post("http://127.0.0.1:1/mcp", flask_request, token_entry=entry)
@@ -176,9 +192,33 @@ def test_standard_governed_tool_injects_authenticated_registration(monkeypatch):
     assert captured["args"] == {"session_id": "s1", "action_id": "a1"}
 
 
+def test_proxy_rejects_unusable_token_owner(monkeypatch):
+    entry = _entry()
+
+    def fetch_one(query, params=()):
+        if "FROM mcp_tokens" in query:
+            return entry
+        if "FROM users" in query:
+            return owner
+        return None
+
+    monkeypatch.setattr(proxy.db(), "fetch_one", fetch_one)
+    monkeypatch.setattr(proxy.db(), "update", lambda *args, **kwargs: None)
+    monkeypatch.setattr(proxy, "_token_is_expired", lambda item: False)
+
+    for owner, status in (
+        (None, 401),
+        ({"id": TOKEN_USER, "username": "inactive", "auth_source": "local", "status": "inactive"}, 401),
+        ({"id": TOKEN_USER, "username": "system:proactive-diagnosis", "auth_source": "system", "status": "inactive"}, 401),
+    ):
+        with app.test_client() as client:
+            response = client.post("/mcp/tok", json=_rpc("tools/list"))
+        assert response.status_code == status
+
+
 def test_proxy_lists_allowlisted_governed_tools_without_live_upstream(monkeypatch):
     entry = _entry(allowed=("profiler_cpu",), id=42)
-    monkeypatch.setattr(proxy.db(), "fetch_one", lambda *args, **kwargs: entry)
+    _stub_token_owner(monkeypatch, entry)
     monkeypatch.setattr(proxy.db(), "update", lambda *args, **kwargs: None)
     monkeypatch.setattr(proxy, "_token_is_expired", lambda item: False)
     monkeypatch.setattr(
@@ -214,7 +254,7 @@ def test_proxy_governed_route_does_not_require_live_pod(monkeypatch):
         captured["name"] = name
         return json.dumps({"status": "failed", "reason_code": "diagnosis_context_invalid"})
 
-    monkeypatch.setattr(proxy.db(), "fetch_one", lambda *args, **kwargs: entry)
+    _stub_token_owner(monkeypatch, entry)
     monkeypatch.setattr(proxy.db(), "update", lambda *args, **kwargs: None)
     monkeypatch.setattr(proxy, "_token_is_expired", lambda item: False)
     monkeypatch.setattr(
@@ -254,10 +294,7 @@ def test_proxy_governed_tool_executes_locally_with_authenticated_registration(mo
 
     response = _call_proxy(_rpc("tools/call", {
         "name": "profiler_cpu",
-        "arguments": {
-            "session_id": "s1", "action_id": "a1", "confirmed": False,
-            "user_id": 999, "registration_id": 999, "connection_id": "forged",
-        },
+        "arguments": {"session_id": "s1", "action_id": "a1", "confirmed": False},
     }), entry)
 
     assert response.status_code == 200
@@ -266,6 +303,18 @@ def test_proxy_governed_tool_executes_locally_with_authenticated_registration(mo
     assert captured["name"] == "profiler_cpu"
     assert captured["identity"] == {"user_id": TOKEN_USER, "registration_id": 42}
     assert captured["args"] == {"session_id": "s1", "action_id": "a1", "confirmed": False}
+
+    captured.clear()
+    response = _call_proxy(_rpc("tools/call", {
+        "name": "profiler_cpu",
+        "arguments": {
+            "session_id": "s1", "action_id": "a1", "confirmed": False,
+            "user_id": 999, "registration_id": 999, "connection_id": "forged",
+        },
+    }), entry)
+    assert response.status_code == 403
+    assert response.get_json()["error"]["reason_code"] == "governed_action_required"
+    assert captured == {}
 
 
 def test_standard_analysis_tool_propagates_report_refresh_status(monkeypatch):
@@ -353,13 +402,22 @@ def test_proxy_tools_call_injects_trusted_token_identity(monkeypatch):
 
     response = _call_proxy(_rpc("tools/call", {
         "name": "diagnosis_submit_analysis",
-        "arguments": {"session_id": "s1", "user_id": 999, "summary": "x"},
+        "arguments": {"session_id": "s1", "summary": "x"},
     }), entry)
 
     assert response.status_code == 200
     assert captured["name"] == "diagnosis_submit_analysis"
     assert captured["identity"] == {"user_id": TOKEN_USER, "registration_id": entry["id"]}
     assert captured["args"] == {"session_id": "s1", "summary": "x"}
+
+    captured.clear()
+    response = _call_proxy(_rpc("tools/call", {
+        "name": "diagnosis_submit_analysis",
+        "arguments": {"session_id": "s1", "user_id": 999, "summary": "x"},
+    }), entry)
+    assert response.status_code == 403
+    assert response.get_json()["error"]["reason_code"] == "governed_action_required"
+    assert captured == {}
 
 
 def test_evidence_hub_schemas_hide_user_id():
@@ -417,7 +475,11 @@ def test_malformed_tool_name_is_rejected_without_set_membership_error(monkeypatc
         "name": ["profiler_cpu"],
         "arguments": {},
     })):
-        assert proxy._is_local_only_mcp_request(entry) is False
+        # Malformed tool calls stay on the local deny path and never trigger
+        # connection resolution or native upstream forwarding.
+        assert proxy._is_local_only_mcp_request(entry) is True
+        response = proxy._proxy_post("http://127.0.0.1:1/mcp", flask_request, token_entry=entry)
+    assert response.status_code == 403
     assert proxy._tool_is_allowed(entry, {"name": "profiler_cpu"}) is False
 
 
@@ -526,9 +588,24 @@ def test_proxy_resources_read_scopes_to_token_user(monkeypatch):
     assert unknown_uri.status_code == 403
 
 
+@pytest.mark.parametrize("method", ["resources/list", "resources/read"])
+@pytest.mark.parametrize("user_id", [None, 0, "not-an-id"])
+def test_proxy_resources_fail_closed_without_valid_token_user(monkeypatch, method, user_id):
+    entry = _entry(user_id=user_id)
+    monkeypatch.setattr(
+        "services.agent_harness.evidence_hub.get_evidence_hub",
+        lambda: pytest.fail("invalid token identity must not reach EvidenceHub"),
+    )
+    params = {"uri": "diagnosis://sessions/own/evidence-bundle"} if method == "resources/read" else {}
+
+    response = _call_proxy(_rpc(method, params), entry)
+
+    assert response.status_code == 403
+
+
 def test_proxy_protocol_handshake_works_without_live_pod(monkeypatch):
     entry = _entry(allowed=("diagnosis_list_sessions",))
-    monkeypatch.setattr(proxy.db(), "fetch_one", lambda *args, **kwargs: entry)
+    _stub_token_owner(monkeypatch, entry)
     monkeypatch.setattr(proxy.db(), "update", lambda *args, **kwargs: None)
     monkeypatch.setattr(proxy, "_token_is_expired", lambda item: False)
     monkeypatch.setattr(
@@ -556,7 +633,7 @@ def test_proxy_protocol_handshake_works_without_live_pod(monkeypatch):
 @pytest.mark.parametrize("method", ["resources/list", "resources/read"])
 def test_proxy_resource_requests_still_require_live_pod_resolution(monkeypatch, method):
     entry = _entry(allowed=("diagnosis_list_sessions",))
-    monkeypatch.setattr(proxy.db(), "fetch_one", lambda *args, **kwargs: entry)
+    _stub_token_owner(monkeypatch, entry)
     monkeypatch.setattr(proxy, "_token_is_expired", lambda item: False)
     monkeypatch.setattr(
         proxy,
@@ -605,7 +682,7 @@ def test_proxy_errors_do_not_expose_internal_details(
     monkeypatch, error, status, code, message,
 ):
     entry = _entry(allowed=("jvm_dashboard",))
-    monkeypatch.setattr(proxy.db(), "fetch_one", lambda *args, **kwargs: entry)
+    _stub_token_owner(monkeypatch, entry)
     monkeypatch.setattr(proxy.db(), "update", lambda *args, **kwargs: None)
     monkeypatch.setattr(proxy, "_token_is_expired", lambda item: False)
     monkeypatch.setattr(

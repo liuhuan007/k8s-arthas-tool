@@ -48,6 +48,47 @@ class AgentSessionStore:
         )
         return self.get_session(session_id, user_id=user_id)
 
+    def get_or_create_session(
+        self,
+        user_id: int,
+        scene,
+        scope=None,
+        problem=None,
+        status: str = "active",
+        session_id: Optional[str] = None,
+    ) -> tuple[Dict[str, Any], bool]:
+        scene, scope, problem = self._normalize_create_arguments(scene, scope, problem)
+        session_id = session_id or uuid.uuid4().hex
+        values = (
+            session_id, user_id, scene, scope.scope_type,
+            json.dumps(scope.to_dict(), ensure_ascii=False), problem, status,
+        )
+        with self._db.connection() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            row = connection.execute(
+                "SELECT * FROM agent_sessions WHERE id = ?", (session_id,),
+            ).fetchone()
+            if row:
+                record = dict(row)
+                if (
+                    int(record.get("user_id") or 0) != user_id
+                    or record.get("scene") != scene
+                    or DiagnosisScope.from_dict(json.loads(record["scope_json"])).stable_key()
+                    != scope.stable_key()
+                ):
+                    raise ValueError("session identity conflict")
+                return self._session_from_row(record), False
+            connection.execute(
+                """INSERT INTO agent_sessions
+                   (id, user_id, scene, scope_type, scope_json, problem_text, status)
+                   VALUES (?, ?, ?, ?, ?, ?, ?)""",
+                values,
+            )
+            row = connection.execute(
+                "SELECT * FROM agent_sessions WHERE id = ?", (session_id,),
+            ).fetchone()
+        return self._session_from_row(dict(row)), True
+
     def get_session(self, session_id: str, user_id: Optional[int] = None) -> Dict[str, Any]:
         sql = "SELECT * FROM agent_sessions WHERE id = ?"
         params: tuple = (session_id,)

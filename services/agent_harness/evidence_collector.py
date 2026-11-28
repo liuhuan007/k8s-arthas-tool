@@ -1,10 +1,24 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import math
+import os
 import re
 from datetime import datetime, timezone
-from typing import Any, Callable, Mapping, Optional
+from pathlib import Path
+from typing import Any, Callable, Dict, Mapping, Optional
+
+from services.evidence_parsers import (
+    ArthasJsonParseError,
+    analyze_thread_dump,
+    parse_collapsed_stacks,
+    parse_for_evidence_type,
+    parse_gc_log,
+    parse_hprof_bytes,
+    parse_jstack_text,
+    summarize_facts,
+)
 
 from .contracts import (
     CPU_STEP_EVIDENCE_TYPES,
@@ -16,6 +30,7 @@ from .contracts import (
 from .evidence_adapter_registry import EvidenceAdapterRegistry
 
 
+_MAX_ARTIFACT_BYTES = 256 * 1024 * 1024
 _SUCCESS_STATUSES = {"success", "succeeded", "completed", "complete", "ok"}
 _FAILED_STATUSES = {"failed", "failure", "error"}
 _CANCELLED_STATUSES = {"cancelled", "canceled"}
@@ -66,6 +81,12 @@ _ARTIFACT_ALLOWED_FIELDS = {
     "file_name",
     "path",
     "file_path",
+    "local_path",
+    "relative_path",
+    "content_type",
+    "pod_path",
+    "download_url",
+    "file_size",
     "type",
     "artifact_type",
     "format",
@@ -94,6 +115,11 @@ _FACT_HEADLINE_FIELDS = frozenset(
     if key.startswith("headline_")
 )
 _ALIAS_MISSING = object()
+_TASK_RESULT_TRUSTED_SUMMARY_KEYS = {
+    "run_record.result_json.summary": frozenset(
+        {"stdout", "stderr", "stdout_truncated", "stderr_truncated"}
+    ),
+}
 
 
 def _as_mapping(value: Any, name: str) -> dict[str, Any]:
@@ -141,10 +167,17 @@ def _resolve_alias(
     return resolved
 
 
-def _reject_input_keys(value: Any, path: str = "payload", depth: int = 0) -> None:
+def _reject_input_keys(
+    value: Any,
+    path: str = "payload",
+    depth: int = 0,
+    *,
+    trusted_fields: Optional[Mapping[str, frozenset[str]]] = None,
+) -> None:
     if depth > 8:
         raise ValueError(f"{path} exceeds the maximum depth")
     if type(value) is dict:
+        allowed_fields = (trusted_fields or {}).get(path, frozenset())
         for key, child in value.items():
             if type(key) is not str:
                 raise ValueError(f"{path} contains a non-text key")
@@ -154,12 +187,16 @@ def _reject_input_keys(value: Any, path: str = "payload", depth: int = 0) -> Non
                 or normalized in _UNSAFE_INPUT_MARKERS
                 or any(marker in set(normalized.split("_")) for marker in _UNSAFE_INPUT_MARKERS)
             )
-            if unsafe and not _is_empty_compatibility_value(child):
+            if unsafe and normalized not in allowed_fields and not _is_empty_compatibility_value(child):
                 raise ValueError(f"{path}.{key} contains a forbidden field")
-            _reject_input_keys(child, f"{path}.{key}", depth + 1)
+            _reject_input_keys(
+                child, f"{path}.{key}", depth + 1, trusted_fields=trusted_fields,
+            )
     elif type(value) in {list, tuple}:
         for index, child in enumerate(value):
-            _reject_input_keys(child, f"{path}[{index}]", depth + 1)
+            _reject_input_keys(
+                child, f"{path}[{index}]", depth + 1, trusted_fields=trusted_fields,
+            )
     elif value is None or type(value) in {str, int, bool, datetime}:
         return
     elif type(value) is float:
@@ -242,27 +279,8 @@ def _time_range(payload: Mapping[str, Any], *, required: bool = False) -> tuple[
     return {"start": start, "end": end}, collected_at
 
 
-def _scope_snapshots(scope: Any) -> tuple[dict[str, Any], dict[str, Any]]:
-    if isinstance(scope, DiagnosisScope):
-        normalized = scope
-    elif type(scope) is dict:
-        normalized = DiagnosisScope.from_dict(dict(scope))
-    else:
-        raise ValueError("scope is required")
-    scope_data = normalized.to_dict()
-    runtime_target = dict(scope_data.get("runtime_target") or {})
-    stable = {
-        key: value
-        for key, value in scope_data.items()
-        if key not in {"runtime_target", "metadata"}
-    }
-    stable["scope_key"] = normalized.stable_key()
-    target = {
-        key: value
-        for key, value in runtime_target.items()
-        if key != "metadata"
-    }
-    for key in (
+_RUNTIME_TARGET_IDENTITY_FIELDS = frozenset(
+    {
         "scope_type",
         "cluster_name",
         "namespace",
@@ -274,9 +292,38 @@ def _scope_snapshots(scope: Any) -> tuple[dict[str, Any], dict[str, Any]]:
         "container_name",
         "node_name",
         "incident_id",
-    ):
-        if scope_data.get(key) not in (None, ""):
-            target.setdefault(key, scope_data[key])
+        "connection_id",
+        "java_pid",
+        "local_port",
+    }
+)
+
+
+def _scope_snapshots(scope: Any) -> tuple[dict[str, Any], dict[str, Any]]:
+    if isinstance(scope, DiagnosisScope):
+        normalized = scope
+    elif type(scope) is dict:
+        normalized = DiagnosisScope.from_dict(dict(scope))
+    else:
+        raise ValueError("scope is required")
+    scope_data = normalized.to_dict()
+    stable = {
+        key: value
+        for key, value in scope_data.items()
+        if key not in {"runtime_target", "metadata"}
+    }
+    stable["scope_key"] = normalized.stable_key()
+    target = {
+        key: value
+        for key, value in (scope_data.get("runtime_target") or {}).items()
+        if key in _RUNTIME_TARGET_IDENTITY_FIELDS and value not in (None, "")
+    }
+    for key in _RUNTIME_TARGET_IDENTITY_FIELDS:
+        if key in target:
+            continue
+        value = scope_data.get(key)
+        if value not in (None, ""):
+            target[key] = value
     if not target:
         target = {"scope_key": normalized.stable_key()}
     return stable, target
@@ -302,8 +349,22 @@ def _target_snapshot(action: Optional[Mapping[str, Any]], scope_target: Mapping[
         target = None
     merged = dict(scope_target)
     if target:
-        merged.update(dict(target))
-    merged.pop("metadata", None)
+        merged.update(
+            {
+                key: value
+                for key, value in target.items()
+                if key in _RUNTIME_TARGET_IDENTITY_FIELDS
+            }
+        )
+        runtime_target = target.get("runtime_target")
+        if type(runtime_target) is dict:
+            merged.update(
+                {
+                    key: value
+                    for key, value in runtime_target.items()
+                    if key in _RUNTIME_TARGET_IDENTITY_FIELDS and value not in (None, "")
+                }
+            )
     if not merged:
         raise ValueError("target_snapshot is required")
     return merged
@@ -361,6 +422,8 @@ def _task_run_status(value: Any) -> str:
         return "failed"
     if status in _TASK_CANCELLED_STATUSES:
         return "cancelled"
+    if status == "timeout":
+        return "timeout"
     raise ValueError("task run status must be a known terminal status")
 
 
@@ -411,6 +474,28 @@ def _summary(run_id: str, status: str, run_record: Mapping[str, Any], result: Ma
     return f"Task Center run {run_id} finished with status {status}"
 
 
+def _arthas_log_facts(
+    evidence_type: str,
+    log_path: str,
+    log_reader: Optional[Callable[[str], str]],
+) -> Dict[str, Any]:
+    """Parse the Arthas MCP JSON in a run's execution.log; never raises, never invents."""
+    if not log_reader or not log_path or evidence_type == "cpu_profile":
+        return {}
+    try:
+        text = log_reader(log_path)
+    except Exception:
+        return {}
+    if not isinstance(text, str):
+        return {}
+    try:
+        return parse_for_evidence_type(evidence_type, text)
+    except ArthasJsonParseError:
+        return {}
+    except ValueError:
+        return {}
+
+
 def _artifact_type(artifact: Mapping[str, Any]) -> str:
     descriptor = " ".join(
         str(artifact.get(key) or "").strip().lower()
@@ -458,15 +543,16 @@ def _artifact_metadata(artifact: Mapping[str, Any]) -> dict[str, Any]:
     metadata = {"artifact_id": artifact_id}
     aliases = {
         "name": (("name", "file_name"), (str,)),
-        "path": (("path", "file_path"), (str,)),
+        "path": (("path", "file_path", "local_path"), (str,)),
+        "relative_path": (("relative_path",), (str,)),
         "type": (("type", "artifact_type"), (str,)),
         "format": (("format",), (str,)),
-        "mime_type": (("mime_type",), (str,)),
-        "size": (("size",), (int, float)),
+        "mime_type": (("mime_type", "content_type"), (str,)),
+        "size": (("size", "file_size"), (int, float)),
         "sha256": (("sha256",), (str,)),
         "available": (("available",), (bool,)),
         "status": (("status",), (str,)),
-        "external_ref": (("external_ref", "url"), (str,)),
+        "external_ref": (("external_ref", "url", "download_url"), (str,)),
     }
     for output_key, (input_keys, allowed_types) in aliases.items():
         value = _resolve_alias(raw, input_keys, f"artifact.{output_key}", allowed_types=allowed_types)
@@ -498,16 +584,263 @@ def _artifact_metadata(artifact: Mapping[str, Any]) -> dict[str, Any]:
     return metadata
 
 
+_ARTIFACT_ROOTS = (Path("data/task_runs"), Path("data/profiler"))
+_ARTIFACT_PARSER_VERSIONS = {
+    "cpu_profile_facts": "cpu-profile:collapsed-v1",
+    "gc_log_facts": "gc-log:v1",
+    "thread_dump_facts": "thread-dump:v1",
+    "heap_facts": "heap-dump:hprof-v1",
+}
+
+
+def _artifact_parser(artifact: Mapping[str, Any]) -> str:
+    descriptor = " ".join(
+        str(artifact.get(key) or "").lower()
+        for key in (
+            "type", "artifact_type", "format", "mime_type", "content_type",
+            "name", "file_name", "relative_path",
+        )
+    )
+    suffix = Path(str(artifact.get("relative_path") or artifact.get("name") or artifact.get("file_path") or "")).suffix.lower()
+    if any(marker in descriptor for marker in ("html", "jfr", ".zip", ".tar")):
+        return ""
+    if "collapsed" in descriptor or "cpu_profile" in descriptor or "cpu-profile" in descriptor or re.search(r"(?:^|[\s/_.-])cpu(?:[\s/_.-]|$)", descriptor):
+        return "cpu_profile_facts"
+    if "gc_log" in descriptor or "gc-log" in descriptor or re.search(r"(?:^|[\s/_.-])gc(?:[\s/_.-]|$)", descriptor):
+        return "gc_log_facts"
+    if "thread_dump" in descriptor or "thread-dump" in descriptor or "threaddump" in descriptor or re.search(r"(?:^|[\s/_.-])threads?(?:[\s/_.-]|$)", descriptor):
+        return "thread_dump_facts"
+    if suffix == ".hprof" or "heap_dump" in descriptor or "heapdump" in descriptor:
+        return "heap_facts"
+    if suffix == ".cpu" or ("profiler" in descriptor and suffix not in {".json"}):
+        return "cpu_profile_facts"
+    return ""
+
+
+def _controlled_relative_path(value: Any) -> str:
+    if type(value) is not str or not value.strip():
+        raise ValueError("invalid relative artifact path")
+    text = value.strip().replace("\\", "/")
+    if text.startswith("/") or ":" in text or "\x00" in text:
+        raise ValueError("invalid relative artifact path")
+    parts = text.split("/")
+    if any(part in {"", ".", ".."} for part in parts):
+        raise ValueError("invalid relative artifact path")
+    return "/".join(parts)
+
+
+def _artifact_local_path(artifact: Mapping[str, Any], run_id: str) -> Path:
+    """Resolve only Task Center/profiler files belonging to this run."""
+    if type(run_id) is not str or not re.fullmatch(r"[A-Za-z0-9_-]{1,80}", run_id):
+        raise ValueError("invalid run id")
+    relative = artifact.get("relative_path")
+    if relative not in (None, ""):
+        relative = _controlled_relative_path(relative)
+    raw_path = artifact.get("local_path") or artifact.get("path") or artifact.get("file_path")
+    if raw_path:
+        path = Path(raw_path)
+        if path.is_absolute():
+            resolved = path.resolve(strict=False)
+        else:
+            resolved = Path.cwd().joinpath(path).resolve(strict=False)
+    elif relative:
+        resolved = Path.cwd().joinpath("data/task_runs", run_id, "artifacts", *relative.split("/")).resolve(strict=False)
+    else:
+        raise ValueError("artifact path is required")
+    allowed = False
+    for root_value in _ARTIFACT_ROOTS:
+        root = Path.cwd().joinpath(root_value).resolve(strict=False)
+        run_root = root / run_id
+        try:
+            resolved.relative_to(root)
+            relative_to_run = resolved.relative_to(run_root)
+        except ValueError:
+            continue
+        if root.name == "task_runs":
+            try:
+                relative_to_run.relative_to("artifacts")
+            except ValueError:
+                continue
+            if relative and resolved != run_root.joinpath("artifacts", *relative.split("/")):
+                raise ValueError("artifact relative path and local path conflict")
+        allowed = True
+        break
+    if not allowed:
+        raise ValueError("artifact path is outside the run directories")
+    # Check every component before reading; resolve() alone would hide links.
+    current = root
+    for part in (run_id, *relative_to_run.parts):
+        current = current / part
+        if current.is_symlink() or getattr(current, "is_junction", lambda: False)():
+            raise ValueError("artifact path contains a link")
+    if current != resolved:
+        raise ValueError("artifact path does not resolve consistently")
+    return resolved
+
+
+def _artifact_headlines(evidence_type: str, facts: Mapping[str, Any]) -> dict[str, Any]:
+    if evidence_type == "cpu_profile_facts":
+        top = (facts.get("top_self_methods") or [{}])[0]
+        return {
+            "headline_total_samples": facts["total_samples"],
+            "headline_stack_count": facts["stack_count"],
+            "headline_top_self_method": top.get("method") or "",
+            "headline_top_self_percent": top.get("percent") or 0.0,
+            "headline_unresolved_percent": facts["unresolved_percent"],
+        }
+    if evidence_type == "gc_log_facts":
+        causes = facts.get("cause_counts") or []
+        return {
+            "headline_log_format": facts["log_format"],
+            "headline_pause_count": facts["pause_count"],
+            "headline_full_gc_count": facts["full_gc_count"],
+            "headline_pause_ms_p95": facts["pause_ms_p95"],
+            "headline_pause_ms_max": facts["pause_ms_max"],
+            "headline_throughput_percent": facts.get("throughput_percent"),
+            "headline_top_cause": causes[0]["cause"] if causes else "",
+        }
+    if evidence_type == "thread_dump_facts":
+        locks = facts.get("lock_contention") or []
+        return {
+            "headline_thread_count": facts["thread_count"],
+            "headline_blocked_count": (facts.get("state_counts") or {}).get("BLOCKED", 0),
+            "headline_deadlock_count": facts["deadlock_count"],
+            "headline_top_blocked_lock": locks[0]["lock"] if locks else "",
+        }
+    classes = facts.get("top_classes_by_shallow") or []
+    retained = facts.get("top_retained") or []
+    return {
+        "headline_object_count": facts["object_count"],
+        "headline_total_shallow_bytes": facts["total_shallow_bytes"],
+        "headline_top_class": classes[0]["class_name"] if classes else "",
+        "headline_top_class_percent": classes[0]["percent"] if classes else 0.0,
+        "headline_top_retained_class": retained[0]["class_name"] if retained else "",
+    }
+
+
+def _parse_artifact_bytes(evidence_type: str, content: bytes) -> dict[str, Any]:
+    if evidence_type == "cpu_profile_facts":
+        return parse_collapsed_stacks(content.decode("utf-8")).to_dict()
+    if evidence_type == "gc_log_facts":
+        return parse_gc_log(content.decode("utf-8")).to_dict()
+    if evidence_type == "thread_dump_facts":
+        return analyze_thread_dump(parse_jstack_text(content.decode("utf-8"))).to_dict()
+    return parse_hprof_bytes(content).to_dict()
+
+
 class EvidenceCollector:
     def __init__(
         self,
         owner_id: Optional[int] = None,
         clock: Optional[Callable[[], datetime]] = None,
         adapter_registry: Optional[EvidenceAdapterRegistry] = None,
+        log_reader: Optional[Callable[[str], str]] = None,
     ):
         self.owner_id = owner_id
         self._clock = clock
         self.adapter_registry = adapter_registry or EvidenceAdapterRegistry()
+        self._log_reader = log_reader
+
+    def _from_task_artifact(
+        self,
+        artifact: Mapping[str, Any],
+        metadata: dict[str, Any],
+        artifact_id: str,
+        *,
+        run_id: str,
+        artifact_type: str,
+        source: str,
+        stable_scope: Mapping[str, Any],
+        target: Mapping[str, Any],
+        normalized_range: Mapping[str, str],
+        collected_at: str,
+        anchors: Mapping[str, str],
+    ) -> Evidence:
+        metadata = dict(metadata)
+        if metadata.get("path"):
+            try:
+                controlled_path = Path(metadata["path"]).relative_to(Path.cwd()).as_posix()
+            except (ValueError, TypeError):
+                controlled_path = metadata["path"]
+            if not controlled_path.startswith("data/"):
+                metadata.pop("path", None)
+            else:
+                metadata["path"] = controlled_path
+        integrity: dict[str, Any] = {
+            "original_run_id": run_id,
+            "artifact_type": str(
+                artifact.get("artifact_type") or artifact.get("type")
+                or artifact.get("format") or Path(artifact_id).suffix.lstrip(".") or "file"
+            ),
+        }
+        parsed_type = _artifact_parser(artifact)
+        integrity["parser_version"] = _ARTIFACT_PARSER_VERSIONS.get(
+            parsed_type, "artifact:unsupported-v1"
+        )
+        status = "failed"
+        facts = None
+        try:
+            path = _artifact_local_path(artifact, run_id)
+            if not path.exists():
+                integrity["error_category"] = "artifact_missing"
+            elif not path.is_file():
+                integrity["error_category"] = "artifact_path_rejected"
+            elif not parsed_type:
+                integrity["error_category"] = "artifact_unsupported"
+            else:
+                with path.open("rb") as stream:
+                    content = stream.read(_MAX_ARTIFACT_BYTES + 1)
+                if len(content) > _MAX_ARTIFACT_BYTES:
+                    integrity["error_category"] = "artifact_too_large"
+                else:
+                    digest = hashlib.sha256(content).hexdigest()
+                    expected_digest = str(metadata.get("sha256") or "").strip().lower()
+                    if expected_digest and expected_digest != digest:
+                        integrity["error_category"] = "artifact_sha256_mismatch"
+                    elif metadata.get("size") is not None and metadata["size"] != len(content):
+                        integrity["error_category"] = "artifact_size_mismatch"
+                    else:
+                        metadata["sha256"] = digest
+                        metadata["size"] = len(content)
+                        try:
+                            facts = _parse_artifact_bytes(parsed_type, content)
+                        except Exception:
+                            integrity["error_category"] = "artifact_parse_failed"
+                        else:
+                            status = "success"
+                            integrity["parser_facts"] = facts
+                            metadata.update(_artifact_headlines(parsed_type, facts))
+        except (OSError, ValueError):
+            integrity["error_category"] = "artifact_path_rejected"
+        metadata["status"] = status
+        metadata["available"] = status == "success"
+        metadata.pop("relative_path", None)
+        return Evidence(
+            evidence_type=parsed_type or artifact_type,
+            source=source,
+            source_ref=f"artifact:{run_id}:{artifact_id}",
+            summary=(
+                f"Parser produced facts for artifact {artifact_id} in task run {run_id}"
+                if status == "success"
+                else f"Artifact {artifact_id} in task run {run_id} failed evidence parsing"
+            ),
+            scope_snapshot=dict(stable_scope),
+            target_snapshot=dict(target),
+            time_range=dict(normalized_range),
+            collected_at=collected_at,
+            run_id=run_id,
+            artifact_id=artifact_id,
+            external_ref=metadata.get("external_ref") or "",
+            session_id=anchors["session_id"],
+            plan_id=anchors["plan_id"],
+            action_id=anchors["action_id"],
+            plan_step_id=anchors["plan_step_id"],
+            hypothesis_id=anchors["hypothesis_id"],
+            role_key=anchors["role_key"],
+            attributes=metadata,
+            status=status,
+            integrity=integrity,
+        )
 
     def from_task_run(
         self,
@@ -516,6 +849,7 @@ class EvidenceCollector:
         scope: Any,
         *,
         owner_id: Optional[int] = None,
+        require_plan_anchors: bool = True,
     ) -> list[Evidence]:
         run = _as_mapping(run_record, "run_record")
         action_data = _as_mapping(action, "action")
@@ -544,18 +878,33 @@ class EvidenceCollector:
         if run_owner != action_owner:
             raise ValueError("run owner does not match action owner")
 
-        result = _parse_result_json(run)
+        result = _as_mapping(_parse_result_json(run), "run_record.result_json")
         _reject_input_keys({key: value for key, value in run.items() if key != "result_json"}, "run_record")
-        _reject_input_keys(result, "run_record.result_json")
-        _reject_input_keys(action_data, "action")
-        artifacts = result.get("artifacts", run.get("artifacts", []))
+        _reject_input_keys(result, "run_record.result_json", trusted_fields=_TASK_RESULT_TRUSTED_SUMMARY_KEYS)
+        artifacts = _resolve_alias(
+            result, ("artifacts", "artifact_refs"), "result_json.artifacts", allowed_types=(list,),
+        )
+        if not any(key in result for key in ("artifacts", "artifact_refs")):
+            artifacts = run.get("artifacts", [])
         if artifacts is None or (type(artifacts) is str and artifacts == ""):
             artifacts = []
         if type(artifacts) is not list:
             raise ValueError("artifacts must be an array")
+        log_ref = result.get("log_ref")
+        if log_ref is not None and type(log_ref) is not dict:
+            raise ValueError("result_json.log_ref must be an object")
+        result_facts = {
+            "artifacts": artifacts,
+            "log_path": result.get("log_path") or (log_ref or {}).get("path"),
+        }
+        _reject_input_keys(result_facts, "run_record.result_json")
+        _reject_input_keys(action_data, "action")
         stable_scope, scope_target = _scope_snapshots(scope)
-        anchors = _anchors(action_data, required=True)
-        cpu_evidence_type = _cpu_evidence_type(action_data, anchors["plan_step_id"])
+        anchors = _anchors(action_data, required=require_plan_anchors)
+        if require_plan_anchors:
+            cpu_evidence_type = _cpu_evidence_type(action_data, anchors["plan_step_id"])
+        else:
+            cpu_evidence_type = ""
         target = _target_snapshot(action_data, scope_target)
         status = _task_run_status(run.get("status"))
         if cpu_evidence_type and status == "cancelled":
@@ -569,7 +918,7 @@ class EvidenceCollector:
             raise ValueError("task run requires complete time anchors")
         normalized_range, collected_at = _time_range(time_payload, required=True)
         run_log_path = _optional_text(run.get("log_path"), "log_path")
-        result_log_path = _optional_text(result.get("log_path"), "result_json.log_path")
+        result_log_path = _optional_text(result_facts.get("log_path"), "result_json.log_path")
         if run_log_path and result_log_path and run_log_path != result_log_path:
             raise ValueError("log_path aliases conflict")
         log_path = run_log_path or result_log_path
@@ -589,6 +938,16 @@ class EvidenceCollector:
         if type(source) is not str:
             raise ValueError("action source must be text")
         if cpu_evidence_type:
+            summary = _summary(run_id, status, run, result)
+            facts = _arthas_log_facts(cpu_evidence_type, log_path, self._log_reader)
+            if facts:
+                allowed = _EVIDENCE_ATTRIBUTE_FIELDS.get(cpu_evidence_type, frozenset())
+                for key, value in facts.items():
+                    if key in allowed and value not in (None, ""):
+                        attributes[key] = value
+                parsed_summary = summarize_facts(cpu_evidence_type, facts)
+                if parsed_summary and summary == f"Task Center run {run_id} finished with status {status}":
+                    summary = parsed_summary
             artifact_refs = [_artifact_metadata(artifact) for artifact in artifacts]
             if artifact_refs:
                 attributes["artifact_refs"] = artifact_refs
@@ -603,7 +962,7 @@ class EvidenceCollector:
                         evidence_type=cpu_evidence_type,
                         source=source,
                         source_ref=f"task-run:{run_id}",
-                        summary=_summary(run_id, status, run, result),
+                        summary=summary,
                         scope_snapshot=stable_scope,
                         target_snapshot=target,
                         time_range=normalized_range,
@@ -621,9 +980,13 @@ class EvidenceCollector:
                     )
                 ]
             )
-        base_evidence_type = self.adapter_registry.resolve_base_type(
-            action_data.get("execution_source"),
-            action_data.get("evidence_expectation"),
+        base_evidence_type = (
+            self.adapter_registry.resolve_base_type(
+                action_data.get("execution_source"),
+                action_data.get("evidence_expectation"),
+            )
+            if require_plan_anchors
+            else "task_run"
         )
         base = Evidence(
             evidence_type=base_evidence_type,
@@ -657,6 +1020,23 @@ class EvidenceCollector:
             artifact_source = action_data.get("source_name") or action_data.get("execution_source") or "task_center"
             if type(artifact_source) is not str:
                 raise ValueError("action source must be text")
+            if not require_plan_anchors:
+                items.append(
+                    self._from_task_artifact(
+                        artifact,
+                        metadata,
+                        artifact_id,
+                        run_id=run_id,
+                        artifact_type=_artifact_type(artifact),
+                        source=artifact_source,
+                        stable_scope=stable_scope,
+                        target=target,
+                        normalized_range=normalized_range,
+                        collected_at=collected_at,
+                        anchors=anchors,
+                    )
+                )
+                continue
             items.append(
                 Evidence(
                     evidence_type=_artifact_type(artifact),
@@ -944,9 +1324,21 @@ class EvidenceCollector:
     def dedupe(items: list[Evidence]) -> list[Evidence]:
         seen_ids: dict[str, str] = {}
         seen_hashes: dict[str, str] = {}
+        seen_artifacts: set[tuple[str, str, str, str]] = set()
         result = []
         for item in items:
             evidence = item if isinstance(item, Evidence) else Evidence.from_dict(item)
+            parser_version = evidence.integrity.get("parser_version")
+            if evidence.artifact_id and parser_version:
+                artifact_key = (
+                    evidence.run_id,
+                    evidence.evidence_type,
+                    evidence.artifact_id,
+                    str(parser_version),
+                )
+                if artifact_key in seen_artifacts:
+                    continue
+                seen_artifacts.add(artifact_key)
             existing_hash = seen_ids.get(evidence.evidence_id)
             if existing_hash is not None and existing_hash != evidence.provenance_hash:
                 raise ValueError(f"evidence identity collision for {evidence.evidence_id}")

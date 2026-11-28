@@ -1,8 +1,16 @@
 #!/usr/bin/env python3
 """热更新服务 — jad → 编辑/上传 → mc → redefine → 验证完整链路"""
 import hashlib
+import hmac
 import os
 import logging
+import shlex
+import stat
+import tempfile
+import unicodedata
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Optional, Tuple, Dict, Any
@@ -10,8 +18,30 @@ from typing import Optional, Tuple, Dict, Any
 log = logging.getLogger(__name__)
 
 
+@dataclass(frozen=True)
+class BoundClassArtifact:
+    """Immutable bytes approved for one in-process governed execution."""
+
+    artifact_id: str
+    class_file_path: Path
+    connection_id: str
+    sha256: str
+    content: bytes
+    device: int
+    inode: int
+
+
+_bound_class_artifact: ContextVar[Optional[BoundClassArtifact]] = ContextVar(
+    "hotfix_bound_class_artifact", default=None,
+)
+
+
 class HotfixService:
     """热更新服务 — 管理 jad/mc/redefine 完整生命周期"""
+
+    MAX_ARTIFACT_BYTES = 16 * 1024 * 1024
+    MAX_PATH_SEGMENT_BYTES = 255
+    CLASS_MAGIC = b"\xca\xfe\xba\xbe"
 
     # redefine 8 项技术限制
     REDEFINE_LIMITATIONS = [
@@ -68,6 +98,392 @@ class HotfixService:
     def __init__(self, output_base: str = "data/hotfix"):
         self.output_base = Path(output_base)
         self.output_base.mkdir(parents=True, exist_ok=True)
+
+    @staticmethod
+    def _contains_control_characters(value: str) -> bool:
+        return any(unicodedata.category(char) == "Cc" for char in value)
+
+    @classmethod
+    def _validate_path_segment(cls, value: Any) -> bool:
+        if not isinstance(value, str) or not value or value in {".", ".."}:
+            return False
+        if any(char in value for char in ("/", "\\", ":")):
+            return False
+        if cls._contains_control_characters(value):
+            return False
+        try:
+            if len(value.encode("utf-8")) > cls.MAX_PATH_SEGMENT_BYTES:
+                return False
+        except UnicodeEncodeError:
+            return False
+        return True
+
+    @classmethod
+    def _validate_connection_id(cls, connection_id: Any) -> bool:
+        if not isinstance(connection_id, str) or not connection_id:
+            return False
+        return all(
+            cls._validate_path_segment(segment)
+            for segment in connection_id.split("/")
+        )
+
+    @classmethod
+    def _validate_filename(cls, filename: Any, extensions: Tuple[str, ...]) -> bool:
+        return (
+            cls._validate_path_segment(filename)
+            and ".." not in filename
+            and filename.endswith(extensions)
+        )
+
+    @staticmethod
+    def _is_reparse_point(file_stat) -> bool:
+        attributes = getattr(file_stat, "st_file_attributes", 0)
+        reparse_flag = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0)
+        return stat.S_ISLNK(file_stat.st_mode) or bool(attributes & reparse_flag)
+
+    @staticmethod
+    def _absolute_path(path) -> Path:
+        return Path(os.path.abspath(os.fspath(path)))
+
+    @staticmethod
+    def _windows_path_key(path) -> str:
+        text = os.fspath(path)
+        if text.startswith("\\\\?\\UNC\\"):
+            text = "\\\\" + text[8:]
+        elif text.startswith("\\\\?\\"):
+            text = text[4:]
+        return os.path.normcase(os.path.normpath(text))
+
+    def _open_windows_class_artifact(self, artifact: Path) -> int:
+        """Open without following the final reparse point and verify resolution."""
+        import ctypes
+        import msvcrt
+        from ctypes import wintypes
+
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        create_file = kernel32.CreateFileW
+        create_file.argtypes = (
+            wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID,
+            wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE,
+        )
+        create_file.restype = wintypes.HANDLE
+        get_final_path = kernel32.GetFinalPathNameByHandleW
+        get_final_path.argtypes = (
+            wintypes.HANDLE, wintypes.LPWSTR, wintypes.DWORD, wintypes.DWORD,
+        )
+        get_final_path.restype = wintypes.DWORD
+        close_handle = kernel32.CloseHandle
+        close_handle.argtypes = (wintypes.HANDLE,)
+        close_handle.restype = wintypes.BOOL
+
+        invalid_handle = ctypes.c_void_p(-1).value
+        handle = create_file(
+            os.fspath(artifact),
+            0x80000000,  # GENERIC_READ
+            0x00000001,  # FILE_SHARE_READ; do not share write or delete
+            None,
+            3,          # OPEN_EXISTING
+            0x00200000,  # FILE_FLAG_OPEN_REPARSE_POINT
+            None,
+        )
+        if handle == invalid_handle:
+            raise ctypes.WinError(ctypes.get_last_error())
+        try:
+            required = get_final_path(handle, None, 0, 0)
+            if not required:
+                raise ctypes.WinError(ctypes.get_last_error())
+            buffer = ctypes.create_unicode_buffer(required + 1)
+            written = get_final_path(
+                handle, buffer, len(buffer), 0,  # VOLUME_NAME_DOS
+            )
+            if not written or written >= len(buffer):
+                raise ctypes.WinError(ctypes.get_last_error())
+            if self._windows_path_key(buffer.value) != self._windows_path_key(artifact):
+                raise OSError("resolved artifact path does not match its managed path")
+            descriptor = msvcrt.open_osfhandle(
+                handle, os.O_RDONLY | getattr(os, "O_BINARY", 0),
+            )
+            handle = None
+            return descriptor
+        finally:
+            if handle is not None:
+                close_handle(handle)
+
+    def _open_class_artifact(self, artifact: Path) -> int:
+        """Open the validated object without a path-check/path-open race."""
+        if os.name == "nt":
+            return self._open_windows_class_artifact(artifact)
+
+        root = self._absolute_path(self.output_base)
+        try:
+            relative = artifact.relative_to(root)
+        except ValueError as exc:
+            raise OSError("artifact is outside the managed root") from exc
+        directory_flags = (
+            os.O_RDONLY
+            | getattr(os, "O_DIRECTORY", 0)
+            | getattr(os, "O_NOFOLLOW", 0)
+            | getattr(os, "O_CLOEXEC", 0)
+        )
+        directory_descriptor = os.open(root, directory_flags)
+        try:
+            for part in relative.parts[:-1]:
+                next_descriptor = os.open(
+                    part, directory_flags, dir_fd=directory_descriptor,
+                )
+                os.close(directory_descriptor)
+                directory_descriptor = next_descriptor
+            return os.open(
+                relative.name,
+                os.O_RDONLY
+                | getattr(os, "O_NOFOLLOW", 0)
+                | getattr(os, "O_CLOEXEC", 0),
+                dir_fd=directory_descriptor,
+            )
+        finally:
+            os.close(directory_descriptor)
+
+    def _validate_no_reparse_components(self, root: Path, relative: Path) -> bool:
+        current = root
+        try:
+            if self._is_reparse_point(root.lstat()):
+                return False
+            for part in relative.parts:
+                current = current / part
+                if self._is_reparse_point(current.lstat()):
+                    return False
+        except OSError:
+            return False
+        return True
+
+    def validate_class_artifact(
+        self,
+        class_file_path: str,
+        connection_id: str,
+        timestamp: Optional[str] = None,
+    ) -> Tuple[Optional[Path], Optional[str]]:
+        """Validate a regular managed .class without following links."""
+        if not self._validate_connection_id(connection_id):
+            return None, "unsafe_artifact_path"
+        if timestamp is not None and not self._validate_path_segment(timestamp):
+            return None, "unsafe_artifact_path"
+        if (
+            not isinstance(class_file_path, str)
+            or not class_file_path
+            or "\\" in class_file_path
+            or self._contains_control_characters(class_file_path)
+            or any(part == ".." for part in class_file_path.split("/"))
+        ):
+            return None, "unsafe_artifact_path"
+
+        try:
+            candidate = Path(class_file_path)
+            if candidate.drive and not candidate.is_absolute():
+                return None, "unsafe_artifact_path"
+            root = self._absolute_path(self.output_base)
+            candidate = self._absolute_path(candidate)
+            relative = candidate.relative_to(root)
+        except (OSError, TypeError, ValueError):
+            return None, "unsafe_artifact_path"
+
+        connection_parts = tuple(connection_id.split("/"))
+        if len(relative.parts) != len(connection_parts) + 2:
+            return None, "unsafe_artifact_path"
+        if relative.parts[:len(connection_parts)] != connection_parts:
+            return None, "unsafe_artifact_path"
+        artifact_timestamp = relative.parts[len(connection_parts)]
+        if not self._validate_path_segment(artifact_timestamp):
+            return None, "unsafe_artifact_path"
+        if timestamp is not None and artifact_timestamp != timestamp:
+            return None, "unsafe_artifact_path"
+        if not self._validate_filename(relative.name, (".class",)):
+            return None, "invalid_class_artifact"
+        if not self._validate_no_reparse_components(root, relative):
+            return None, "unsafe_artifact_path"
+
+        try:
+            file_stat = candidate.lstat()
+            if not stat.S_ISREG(file_stat.st_mode):
+                return None, "unsafe_artifact_path"
+            if file_stat.st_size > self.MAX_ARTIFACT_BYTES:
+                return None, "artifact_too_large"
+            descriptor = self._open_class_artifact(candidate)
+            try:
+                opened_stat = os.fstat(descriptor)
+                if (
+                    not stat.S_ISREG(opened_stat.st_mode)
+                    or self._is_reparse_point(opened_stat)
+                    or opened_stat.st_size > self.MAX_ARTIFACT_BYTES
+                ):
+                    return None, "unsafe_artifact_path"
+                if os.read(descriptor, len(self.CLASS_MAGIC)) != self.CLASS_MAGIC:
+                    return None, "invalid_class_artifact"
+            finally:
+                os.close(descriptor)
+        except OSError:
+            return None, "unsafe_artifact_path"
+        return candidate, None
+
+    @contextmanager
+    def bind_class_artifact(self, artifact: BoundClassArtifact):
+        """Bind approved bytes to the current synchronous governance call."""
+        if not isinstance(artifact, BoundClassArtifact):
+            raise ValueError("a bound class artifact is required")
+        token = _bound_class_artifact.set(artifact)
+        try:
+            yield
+        finally:
+            _bound_class_artifact.reset(token)
+
+    def _snapshot_class_artifact(
+        self, artifact: Path,
+    ) -> Tuple[Optional[BoundClassArtifact], Optional[str]]:
+        root = self._absolute_path(self.output_base)
+        try:
+            relative = artifact.relative_to(root)
+        except ValueError:
+            return None, "unsafe_artifact_path"
+        if not self._validate_no_reparse_components(root, relative):
+            return None, "unsafe_artifact_path"
+
+        descriptor = None
+        try:
+            descriptor = self._open_class_artifact(artifact)
+            opened_stat = os.fstat(descriptor)
+            if (
+                not stat.S_ISREG(opened_stat.st_mode)
+                or self._is_reparse_point(opened_stat)
+                or opened_stat.st_size > self.MAX_ARTIFACT_BYTES
+            ):
+                return None, "unsafe_artifact_path"
+            with os.fdopen(descriptor, "rb") as stream:
+                descriptor = None
+                content = stream.read(self.MAX_ARTIFACT_BYTES + 1)
+                final_stat = os.fstat(stream.fileno())
+            if len(content) > self.MAX_ARTIFACT_BYTES:
+                return None, "artifact_too_large"
+            if not content.startswith(self.CLASS_MAGIC):
+                return None, "invalid_class_artifact"
+        except OSError:
+            return None, "unsafe_artifact_path"
+        finally:
+            if descriptor is not None:
+                os.close(descriptor)
+
+        # Compare descriptor identities, never a later path lookup.
+        if (
+            final_stat.st_dev != opened_stat.st_dev
+            or final_stat.st_ino != opened_stat.st_ino
+            or final_stat.st_size != len(content)
+        ):
+            return None, "hotfix_artifact_mismatch"
+        return BoundClassArtifact(
+            artifact_id=relative.as_posix(),
+            class_file_path=artifact,
+            connection_id="",
+            sha256=hashlib.sha256(content).hexdigest(),
+            content=content,
+            device=opened_stat.st_dev,
+            inode=opened_stat.st_ino,
+        ), None
+
+    def prepare_class_artifact(
+        self,
+        class_file_path: str,
+        connection_id: str,
+        artifact_id: Optional[str] = None,
+        artifact_sha256: Optional[str] = None,
+    ) -> Tuple[Optional[BoundClassArtifact], Optional[str]]:
+        """Validate a managed class and lock its exact approved bytes."""
+        managed_path, reason_code = self.validate_class_artifact(
+            class_file_path, connection_id,
+        )
+        if managed_path is None:
+            return None, reason_code
+        try:
+            root = self._absolute_path(self.output_base)
+            expected_id = managed_path.relative_to(root).as_posix()
+        except (OSError, TypeError, ValueError):
+            return None, "unsafe_artifact_path"
+        if artifact_id is not None and artifact_id != expected_id:
+            return None, "hotfix_artifact_mismatch"
+
+        snapshot, reason_code = self._snapshot_class_artifact(managed_path)
+        if snapshot is None:
+            return None, reason_code
+        if artifact_sha256 is not None and not hmac.compare_digest(
+            artifact_sha256, snapshot.sha256,
+        ):
+            return None, "hotfix_artifact_mismatch"
+        return BoundClassArtifact(
+            artifact_id=snapshot.artifact_id,
+            class_file_path=snapshot.class_file_path,
+            connection_id=connection_id,
+            sha256=snapshot.sha256,
+            content=snapshot.content,
+            device=snapshot.device,
+            inode=snapshot.inode,
+        ), None
+
+    def _consume_class_artifact(
+        self, class_file_path: str, connection_id: str,
+    ) -> Tuple[Optional[BoundClassArtifact], Optional[str]]:
+        bound = _bound_class_artifact.get()
+        if bound is None:
+            _, reason_code = self.validate_class_artifact(
+                class_file_path, connection_id,
+            )
+            if reason_code is not None:
+                return None, reason_code
+            return None, "hotfix_artifact_unbound"
+        try:
+            requested_path = self._absolute_path(class_file_path)
+        except (OSError, TypeError, ValueError):
+            return None, "hotfix_artifact_mismatch"
+        try:
+            requested_id = requested_path.relative_to(
+                self._absolute_path(self.output_base),
+            ).as_posix()
+        except ValueError:
+            return None, "hotfix_artifact_mismatch"
+        if (
+            bound.connection_id != connection_id
+            or bound.class_file_path != requested_path
+            or bound.artifact_id != requested_id
+        ):
+            return None, "hotfix_artifact_mismatch"
+
+        # The request identity is checked above, but execution consumes only the
+        # immutable snapshot captured before governance. Reopening this path
+        # would reintroduce a local replacement race and is not evidence that
+        # the approved bytes are still present.
+        return bound, None
+
+    def _ensure_safe_artifact_dir(
+        self, connection_id: str, timestamp: str,
+    ) -> Tuple[Optional[Path], Optional[str]]:
+        if not self._validate_connection_id(connection_id):
+            return None, "unsafe_artifact_path"
+        if not self._validate_path_segment(timestamp):
+            return None, "unsafe_artifact_path"
+        try:
+            root = self._absolute_path(self.output_base)
+            root.mkdir(parents=True, exist_ok=True)
+            current = root
+            if self._is_reparse_point(current.lstat()):
+                return None, "unsafe_artifact_path"
+            for segment in (*connection_id.split("/"), timestamp):
+                current = current / segment
+                try:
+                    directory_stat = current.lstat()
+                except FileNotFoundError:
+                    current.mkdir()
+                    directory_stat = current.lstat()
+                if not stat.S_ISDIR(directory_stat.st_mode) or self._is_reparse_point(directory_stat):
+                    return None, "unsafe_artifact_path"
+            return current, None
+        except OSError:
+            return None, "unsafe_artifact_path"
 
     def _get_artifact_dir(self, connection_id: str, timestamp: Optional[str] = None) -> Path:
         """获取产物目录: data/hotfix/{connection_id}/{timestamp}/"""
@@ -196,20 +612,60 @@ class HotfixService:
                 "error": str (可选)
             }
         """
-        # 验证文件类型
-        if not filename.endswith(('.java', '.class')):
+        if not self._validate_filename(filename, (".java", ".class")):
             return {
                 "ok": False,
-                "error": "Only .java or .class files are allowed"
+                "reason_code": "invalid_filename",
+                "error": "A safe .java or .class basename is required",
+            }
+        if not isinstance(file_content, bytes):
+            return {
+                "ok": False,
+                "reason_code": "invalid_file_content",
+                "error": "File content must be bytes",
+            }
+        if len(file_content) > self.MAX_ARTIFACT_BYTES:
+            return {
+                "ok": False,
+                "reason_code": "artifact_too_large",
+                "error": "Artifact exceeds the 16 MiB limit",
+            }
+        if filename.endswith(".class") and not file_content.startswith(self.CLASS_MAGIC):
+            return {
+                "ok": False,
+                "reason_code": "invalid_class_artifact",
+                "error": "Class artifact has an invalid magic header",
             }
 
         timestamp = datetime.now().strftime('%Y%m%d%H%M%S')
-        artifact_dir = self._get_artifact_dir(connection_id, timestamp)
+        artifact_dir, reason_code = self._ensure_safe_artifact_dir(connection_id, timestamp)
+        if artifact_dir is None:
+            return {
+                "ok": False,
+                "reason_code": reason_code,
+                "error": "Unsafe artifact directory",
+            }
         file_path = artifact_dir / filename
 
         try:
-            # 保存文件
-            file_path.write_bytes(file_content)
+            if os.path.lexists(file_path):
+                target_stat = file_path.lstat()
+                if not stat.S_ISREG(target_stat.st_mode) or self._is_reparse_point(target_stat):
+                    return {
+                        "ok": False,
+                        "reason_code": "unsafe_artifact_path",
+                        "error": "Artifact target is not a safe regular file",
+                    }
+
+            descriptor, temporary_name = tempfile.mkstemp(prefix=".hotfix-upload-", dir=artifact_dir)
+            try:
+                with os.fdopen(descriptor, "wb") as stream:
+                    stream.write(file_content)
+                os.replace(temporary_name, file_path)
+            finally:
+                if os.path.exists(temporary_name):
+                    os.unlink(temporary_name)
+
             sha256 = self._calculate_sha256(file_path)
             file_type = 'java' if filename.endswith('.java') else 'class'
             file_size = len(file_content)
@@ -219,8 +675,8 @@ class HotfixService:
                 "ok": True,
                 "file_name": filename,  # ✅ 前端需要
                 "file_size": file_size,  # ✅ 前端需要
-                "file_path": str(file_path),
-                "artifact_path": str(file_path),  # ✅ 前端需要
+                "file_path": file_path.as_posix(),
+                "artifact_path": file_path.as_posix(),  # ✅ 前端需要
                 "file_type": file_type,
                 "sha256": sha256,
                 "timestamp": timestamp
@@ -230,7 +686,8 @@ class HotfixService:
             log.error("upload exception: %s - %s", filename, str(e))
             return {
                 "ok": False,
-                "error": str(e),
+                "reason_code": "artifact_write_failed",
+                "error": "Unable to store the managed artifact",
                 "timestamp": timestamp
             }
 
@@ -840,10 +1297,20 @@ class HotfixService:
             }
         """
         timestamp = datetime.now().strftime('%Y%m%d%H%M%S')
+        artifact, reason_code = self._consume_class_artifact(
+            class_file_path, connection_id,
+        )
+        if artifact is None:
+            return {
+                "ok": False,
+                "reason_code": reason_code,
+                "error": "Class artifact is not a safe managed file",
+                "timestamp": timestamp,
+            }
 
         try:
-            # 计算 class SHA256
-            sha256 = self._calculate_sha256(Path(class_file_path))
+            # Report the digest of the immutable bytes that are actually uploaded.
+            sha256 = artifact.sha256
             
             # ✅ 关键修复: 先上传到 Pod,再执行 redefine
             import subprocess
@@ -875,7 +1342,7 @@ class HotfixService:
             
             # 上传到 Pod
             pod_tmp_dir = f"/tmp/arthas-hotfix/{timestamp}"
-            class_file_name = PathLib(class_file_path).name
+            class_file_name = artifact.class_file_path.name
             pod_class_file = f"{pod_tmp_dir}/{class_file_name}"
             
             # ✅ 先在 Pod 内创建目录
@@ -909,31 +1376,35 @@ class HotfixService:
             
             log.info("[Redefine] 目录创建成功: %s", pod_tmp_dir)
             
-            # 上传文件
-            log.info("[Redefine] 上传文件到 Pod: %s -> %s", class_file_path, pod_class_file)
-            
-            cp_cmd = ['kubectl', 'cp']
+            # Stream only the immutable approved bytes.  The managed source path
+            # is never reopened or handed to a path-reading upload command.
+            log.info("[Redefine] 上传已绑定工件到 Pod: %s", pod_class_file)
+
+            upload_cmd = ['kubectl', 'exec', '-i']
             if kubeconfig_path:
-                cp_cmd.extend(['--kubeconfig', kubeconfig_path])
+                upload_cmd.extend(['--kubeconfig', kubeconfig_path])
             if context_name:
-                cp_cmd.extend(['--context', context_name])
-            cp_cmd.extend(['-n', namespace, class_file_path, f"{pod_name}:{pod_class_file}"])
+                upload_cmd.extend(['--context', context_name])
+            upload_cmd.extend(['-n', namespace, pod_name])
             if container:
-                cp_cmd.extend(['-c', container])
-            
+                upload_cmd.extend(['-c', container])
+            upload_cmd.extend([
+                '--', 'sh', '-c', f"cat > {shlex.quote(pod_class_file)}",
+            ])
+
             cp_result = subprocess.run(
-                cp_cmd,
+                upload_cmd,
+                input=artifact.content,
                 capture_output=True,
-                text=True,
-                encoding='utf-8',
                 timeout=30
             )
-            
+
             if cp_result.returncode != 0:
-                log.error("[Redefine] 上传失败: %s", cp_result.stderr)
+                stderr = cp_result.stderr.decode('utf-8', errors='replace')
+                log.error("[Redefine] 上传失败: %s", stderr)
                 return {
                     "ok": False,
-                    "error": f"上传文件到 Pod 失败: {cp_result.stderr}",
+                    "error": f"上传文件到 Pod 失败: {stderr}",
                     "sha256": sha256,
                     "timestamp": timestamp
                 }
@@ -989,7 +1460,8 @@ class HotfixService:
             log.error("redefine exception: %s - %s", class_file_path, str(e))
             return {
                 "ok": False,
-                "error": str(e),
+                "reason_code": "hotfix_execution_failed",
+                "error": "Unable to execute the managed hotfix artifact",
                 "timestamp": timestamp
             }
 

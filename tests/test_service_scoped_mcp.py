@@ -725,14 +725,15 @@ def test_proxy_supported_tool_call_aliases_map_to_one_canonical_method():
         "mcp_tools_list",
     ],
 )
-def test_proxy_supported_tool_list_aliases_use_filtered_canonical_discovery(monkeypatch, method):
+def test_proxy_supported_tool_list_aliases_never_use_native_discovery(monkeypatch, method):
     import api.mcp_proxy as mcp_proxy
 
     app = Flask(__name__)
+    native_calls = []
     monkeypatch.setattr(
         mcp_proxy,
         "_fetch_native_tool_definitions",
-        lambda target_url, original_request: [
+        lambda target_url, original_request: native_calls.append((target_url, original_request)) or [
             {"name": "jvm_dashboard"},
             {"name": "thread_top"},
         ],
@@ -756,7 +757,8 @@ def test_proxy_supported_tool_list_aliases_use_filtered_canonical_discovery(monk
 
     payload = json.loads(response.get_data(as_text=True))
     assert response.status_code == 200
-    assert [tool["name"] for tool in payload["result"]["tools"]] == ["jvm_dashboard"]
+    assert [tool["name"] for tool in payload["result"]["tools"]] == []
+    assert native_calls == []
 
 
 @pytest.mark.parametrize(
@@ -828,8 +830,8 @@ def test_proxy_get_filters_every_discovery_tools_collection(monkeypatch):
     )
 
     payload = json.loads(response.get_data(as_text=True))
-    assert [tool["name"] for tool in payload["tools"]] == ["jvm_dashboard"]
-    assert [tool["name"] for tool in payload["result"]["tools"]] == ["jvm_dashboard"]
+    assert [tool["name"] for tool in payload["tools"]] == []
+    assert [tool["name"] for tool in payload["result"]["tools"]] == []
 
 
 class _ChunkedSseResponse:
@@ -864,8 +866,9 @@ def test_proxy_get_sse_filters_chunked_discovery_and_preserves_non_discovery_eve
         token_entry=_token_entry(7),
     ).get_data(as_text=True)
 
-    assert '"name": "jvm_dashboard"' in body
+    assert '"name": "jvm_dashboard"' not in body
     assert '"name": "thread_top"' not in body
+    assert '"tools": []' in body
     assert "event: progress\ndata: not-json\n\n" in body
     assert "tools/discover" not in body
 
@@ -880,5 +883,6 @@ def test_proxy_post_sse_filters_allowlisted_tools_in_one_chunk(monkeypatch):
 
     body = b''.join(mcp_proxy._filtered_sse_stream(response, _token_entry(7))).decode('utf-8')
 
-    assert '"name": "jvm_dashboard"' in body
+    assert '"name": "jvm_dashboard"' not in body
     assert '"name": "thread_top"' not in body
+    assert '"tools": []' in body

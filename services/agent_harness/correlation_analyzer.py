@@ -56,6 +56,10 @@ _NON_FACT_ATTRIBUTE_KEYS = {
     "file_path",
     "log_path",
     "external_ref",
+    # collection-run metadata: describes how the evidence was gathered, not the target
+    "duration",
+    "task",
+    "execution",
 }
 
 
@@ -255,6 +259,59 @@ def _supports(evidence: Evidence) -> bool:
     return True
 
 
+# A hypothesis whose claim is a specific observation needs evidence that actually shows it.
+# Evidence types outside the rule cannot observe the claim: a successful collection proves
+# nothing either way (context such as JVM/GC summaries stays a fact, never a support).
+# Each observing source is gated by the share its own measurement must reach: a thread's
+# CPU% from thread sampling, and the top method's share of samples from a CPU profile
+# (an idle pod yields a flat profile led by the dynamic linker at single digits).
+# The profile gate also requires the top method to be application code: a native library
+# path (/lib/ld-musl-x86_64.so.1) or a JVM runtime frame (GC/JIT compiler threads) can
+# dominate an idle profile without any business method being hot.
+_HOT_THREAD_CPU_PERCENT = 10.0
+_HOT_METHOD_SAMPLE_PERCENT = 20.0
+_NATIVE_FRAME_PREFIXES = ("/lib/", "/usr/lib/", "/opt/")
+_NATIVE_FRAME_SUFFIXES = (".so", ".so.1", ".dylib", ".dll")
+_JVM_RUNTIME_FRAME_PREFIXES = ("GC Thread", "G1 ", "C2 Compiler", "C1 Compiler", "VM Thread", "JIT ", "CompilerTh", "Sweeper", "Reference Handler")
+_OBSERVATION_THRESHOLDS = {
+    "business_thread_hotspot": {
+        "top_cpu_threads": ("headline_top_thread_cpu_percent", _HOT_THREAD_CPU_PERCENT),
+        "thread_stacks": ("headline_top_thread_cpu_percent", _HOT_THREAD_CPU_PERCENT),
+        "cpu_profile": ("headline_top_self_percent", _HOT_METHOD_SAMPLE_PERCENT, "headline_top_self_method"),
+    },
+}
+# Required types that provide context but cannot observe any specific claim. Once collected
+# they are facts; they are neither support nor "missing".
+_CONTEXT_EVIDENCE_TYPES = frozenset({"jvm_overview", "gc_summary", "jvm_info"})
+
+
+def _is_non_business_frame(method: str) -> bool:
+    name = method.strip()
+    if name.startswith(_NATIVE_FRAME_PREFIXES) or name.endswith(_NATIVE_FRAME_SUFFIXES):
+        return True
+    return any(name.startswith(prefix) for prefix in _JVM_RUNTIME_FRAME_PREFIXES)
+
+
+def _observes_claim(evidence: Evidence, hypothesis: Mapping[str, Any]) -> bool:
+    rules = _OBSERVATION_THRESHOLDS.get(hypothesis["hypothesis_id"])
+    if rules is None:
+        return True
+    rule = rules.get(evidence.evidence_type)
+    if rule is None:
+        return False
+    attribute, threshold = rule[0], rule[1]
+    value = evidence.attributes.get(attribute)
+    if type(value) not in {int, float}:
+        return False
+    if value < threshold:
+        return False
+    if len(rule) > 2:
+        method = evidence.attributes.get(rule[2])
+        if type(method) is not str or _is_non_business_frame(method):
+            return False
+    return True
+
+
 class CorrelationAnalyzer:
     def __init__(self, max_evidence: int = 200, max_hypotheses: int = 100):
         self.max_evidence = max(1, min(int(max_evidence), 1000))
@@ -299,15 +356,37 @@ class CorrelationAnalyzer:
         contradicted = []
         for hypothesis in normalized_hypotheses:
             candidates = [item for item in normalized_evidence if _candidate(item, hypothesis)]
-            support_ids = tuple(item.evidence_id for item in candidates if _supports(item))
+            support_ids = tuple(
+                item.evidence_id
+                for item in candidates
+                if _supports(item) and _observes_claim(item, hypothesis)
+            )
             contradict_ids = tuple(item.evidence_id for item in candidates if _contradicts(item) or item.status in _INACTIVE_STATUSES)
             required = hypothesis["required_evidence"]
-            matched_types = {
-                required_type
-                for required_type in required
-                if any(_type_matches(item.evidence_type, required_type) for item in candidates if _supports(item))
-            }
-            missing = tuple(required_type for required_type in required if required_type not in matched_types)
+            support_id_set = set(support_ids)
+            observation_rules = _OBSERVATION_THRESHOLDS.get(hypothesis["hypothesis_id"])
+            matched_types = set()
+            missing = []
+            not_observed = []
+            for required_type in required:
+                observing = [
+                    item for item in candidates
+                    if _type_matches(item.evidence_type, required_type)
+                ]
+                if any(item.evidence_id in support_id_set for item in observing):
+                    matched_types.add(required_type)
+                    continue
+                # A type that could have observed the claim but was collected without
+                # showing it is not missing: saying so would send the reader to collect
+                # evidence that already exists. Context types cannot observe the claim at
+                # all, so once collected they are just facts and are reported as neither.
+                successful = [item for item in observing if _supports(item)]
+                if successful and required_type in _CONTEXT_EVIDENCE_TYPES:
+                    continue
+                if observation_rules is not None and required_type in observation_rules and successful:
+                    not_observed.append((required_type, [item.evidence_id for item in successful]))
+                else:
+                    missing.append(required_type)
             incompatible = [
                 item.evidence_id
                 for item in normalized_evidence
@@ -321,6 +400,15 @@ class CorrelationAnalyzer:
                         "hypothesis_id": hypothesis["hypothesis_id"],
                         "required_evidence": list(missing),
                         "evidence_ids": list(support_ids + contradict_ids),
+                    }
+                )
+            for required_type, collected_ids in not_observed:
+                unresolved.append(
+                    {
+                        "code": "claim_not_observed",
+                        "hypothesis_id": hypothesis["hypothesis_id"],
+                        "required_evidence": [required_type],
+                        "evidence_ids": collected_ids,
                     }
                 )
             if incompatible:
@@ -344,11 +432,20 @@ class CorrelationAnalyzer:
                 text = f"Hypothesis {hypothesis['hypothesis_id']} is contradicted by authoritative evidence"
             else:
                 text = f"Hypothesis {hypothesis['hypothesis_id']} remains unresolved without supporting evidence"
+            # An inference must anchor to the evidence it evaluated. When nothing supported
+            # or contradicted the claim, that is the candidate evidence that was collected
+            # and did not show it; with no candidates at all there is nothing to anchor to,
+            # and an inference without anchors cannot be persisted (it would fail closed).
+            anchor_ids = tuple(sorted(set(support_ids + contradict_ids)))
+            if not anchor_ids:
+                anchor_ids = tuple(sorted(item.evidence_id for item in candidates))
+            if not anchor_ids:
+                continue
             inferences.append(
                 CorrelationStatement(
                     kind="inference",
                     text=text,
-                    evidence_ids=tuple(sorted(set(support_ids + contradict_ids))),
+                    evidence_ids=anchor_ids,
                     supporting_evidence_ids=tuple(sorted(support_ids)),
                     contradicting_evidence_ids=tuple(sorted(contradict_ids)),
                     confidence=confidence,
@@ -402,7 +499,7 @@ class CorrelationAnalyzer:
                 if key in _FACT_SNAPSHOT_KEYS
             )
             for key, value in candidates:
-                text = f"Evidence {item.evidence_id} records {key}={_value_text(value)}"
+                text = f"Evidence {item.evidence_id} records {key}={self._fact_value_text(key, value)}"
                 if text in seen:
                     continue
                 seen.add(text)
@@ -414,6 +511,19 @@ class CorrelationAnalyzer:
                     )
                 )
         return sorted(facts, key=lambda item: (item.evidence_ids, item.text))
+
+    # Profiler frames arrive as collapsed-stack names: Java/JNI frames use '/' between
+    # package parts and native frames look like absolute library paths. Both would trip
+    # the path filter applied to persisted correlation text, so a frame is stated as a
+    # dotted method signature. Only the fact text is normalized; the attribute keeps the
+    # raw frame so conflict detection still compares what the profiler reported.
+    _METHOD_FRAME_KEYS = frozenset({"attribute.headline_top_self_method"})
+
+    def _fact_value_text(self, key: str, value: Any) -> str:
+        text = _value_text(value)
+        if key in self._METHOD_FRAME_KEYS and type(value) is str:
+            return value.strip().strip("/").replace("/", ".") or text
+        return text
 
     @staticmethod
     def _is_non_fact_attribute(key: str) -> bool:
@@ -429,8 +539,13 @@ class CorrelationAnalyzer:
             for key, value in _flatten(item_data["attributes"]):
                 if key in {"supports", "contradicts"} or key.endswith("_hypotheses"):
                     continue
+                if self._is_non_fact_attribute(key):
+                    continue
                 if isinstance(value, (str, int, float, bool)):
-                    observations[(identity, key)].append((item.evidence_id, value))
+                    # headline_* names are reused across evidence types with different meanings
+                    # (top-N list size vs full thread count), so they only compare within a type.
+                    group = identity + (item.evidence_type,) if key.startswith("headline_") else identity
+                    observations[(group, key)].append((item.evidence_id, value))
         conflicts = []
         for (identity, key), values in sorted(observations.items(), key=lambda item: (item[0][0], item[0][1])):
             distinct = {json.dumps(value, sort_keys=True, ensure_ascii=False) for _, value in values}

@@ -4,6 +4,7 @@ import pathlib
 import sys
 import threading
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, r'e:/tmp/k8s-arthas-tool')
 
@@ -50,6 +51,134 @@ class TestProfilerRuntimeLogs(unittest.TestCase):
                 ("prof-test",),
             )
         ]
+
+    def test_profiler_service_tracks_sampling_started_in_memory_without_schema_change(self):
+        """采样开始时间只保存在进程内，不查询或写入数据库新列"""
+        updates = []
+        queries = []
+
+        class FakeDatabase:
+            @staticmethod
+            def update(table, values, where, params):
+                updates.append((table, dict(values), where, params))
+
+            @staticmethod
+            def fetch_one(query, params):
+                queries.append(query)
+                return {}
+
+        service = ProfilerService.__new__(ProfilerService)
+        service.db = FakeDatabase()
+        service._now_text = lambda: "2026-07-25 10:00:00"
+        service._state_lock = threading.RLock()
+        service._sampling_started_at = {}
+
+        service._sync_workflow_progress(
+            "prof-test",
+            {
+                "message": "④ 采样中，共 30 秒...",
+                "timestamp": "2026-07-25 10:00:01",
+                "sampling_started": True,
+            },
+            30,
+        )
+        service._sync_workflow_progress(
+            "prof-test",
+            {
+                "message": "④ 采样中，共 30 秒...",
+                "timestamp": "2026-07-25 10:00:05",
+                "sampling_started": True,
+            },
+            30,
+        )
+
+        assert service._sampling_started_at["prof-test"] == "2026-07-25 10:00:01"
+        assert not any("sampling_started_at" in query.lower() for query in queries)
+        assert not any("sampling_started_at" in values for _, values, _, _ in updates)
+
+    def test_start_task_clears_previous_in_memory_sampling_start(self):
+        """同一任务重试时不能沿用上一轮采样开始时间"""
+        class FakeDatabase:
+            @staticmethod
+            def fetch_one(query, params):
+                return {"id": "prof-test", "run_id": "run-test", "status": "stopped"}
+
+            @staticmethod
+            def update(table, values, where, params):
+                return None
+
+        service = ProfilerService.__new__(ProfilerService)
+        service.db = FakeDatabase()
+        service._state_lock = threading.RLock()
+        service._running_threads = {}
+        service._sampling_started_at = {"prof-test": "2026-07-25 09:00:00"}
+
+        with patch("services.profiler_service.threading.Thread") as thread_class:
+            result = service.start_task("prof-test")
+
+        assert result["success"] is True
+        assert "prof-test" not in service._sampling_started_at
+        thread_class.return_value.start.assert_called_once_with()
+
+    def test_get_task_status_returns_elapsed_and_workflow_logs(self):
+        """状态查询应返回 sampling_started_at/elapsed_seconds，并合并运行中 workflow logs"""
+        class FakeDatabase:
+            @staticmethod
+            def fetch_one(query, params):
+                return {
+                    "id": "prof-test",
+                    "run_id": "",
+                    "connection_id": "c/ns/pod",
+                    "type": "cpu",
+                    "mode": "cpu",
+                    "event": "cpu",
+                    "duration": 30,
+                    "format": "html",
+                    "status": "running",
+                    "progress": 30,
+                    "output_path": "",
+                    "message": "进度 10/30s",
+                    "created_at": "2026-07-25 09:59:50",
+                    "updated_at": "2026-07-25 10:00:10",
+                }
+
+        class FakeWorkflow:
+            @staticmethod
+            def snapshot():
+                return {
+                    "status": "running",
+                    "logs": [
+                        {
+                            "time": "10:00:01",
+                            "level": "info",
+                            "message": "④ 采样中，共 30 秒...",
+                            "timestamp": "2026-07-25 10:00:01",
+                        },
+                        {
+                            "time": "10:00:10",
+                            "level": "dim",
+                            "message": "进度 10/30s",
+                            "timestamp": "2026-07-25 10:00:10",
+                        },
+                    ],
+                    "result": {},
+                }
+
+        service = ProfilerService.__new__(ProfilerService)
+        service.db = FakeDatabase()
+        service._state_lock = threading.RLock()
+        service._running_workflows = {"prof-test": FakeWorkflow()}
+        service._sampling_started_at = {"prof-test": "2026-07-25 10:00:00"}
+        service._elapsed_seconds = staticmethod(lambda _: 12)
+
+        result = service.get_task_status("prof-test")
+        assert result["success"] is True
+        task = result["task"]
+        assert task["sampling_started_at"] == "2026-07-25 10:00:00"
+        assert task["elapsed_seconds"] == 12
+        assert len(task["workflow_logs"]) == 2
+        assert task["workflow_logs"][0]["time"] == "10:00:01"
+        assert task["workflow_logs"][1]["message"] == "进度 10/30s"
 
     def test_profiler_service_preserves_workflow_failure_status(self):
         """Workflow 返回失败时服务层不能把任务误标记为 completed"""
@@ -114,7 +243,9 @@ class TestProfilerRuntimeLogs(unittest.TestCase):
         src = _read('server.py')
 
         assert '"message": task.get(\'message\', \'\')' in src or '"message": task.get("message", "")' in src
-        assert 'logs = [{"message": task[\'message\']' in src or 'logs = [{"message": task["message"]' in src
+        assert "workflow_logs" in src
+        assert '"sampling_started_at"' in src or "'sampling_started_at'" in src
+        assert '"elapsed_seconds"' in src or "'elapsed_seconds'" in src
 
     def test_profile_start_uses_resolved_runtime_connection_id(self):
         """创建任务时应使用 _ensure_connection 返回的真实 connection_id，避免丢失 @u 后缀"""
@@ -122,6 +253,14 @@ class TestProfilerRuntimeLogs(unittest.TestCase):
 
         assert "getattr(conn, 'connection_id', None) or conn_id" in src
         assert '"connection_id": conn_id' in src
+
+    def test_profiler_workflow_marks_sampling_started_on_countdown(self):
+        """async-profiler 倒计时开始时应标记 sampling_started=True"""
+        src = _read('backend/core/profiler.py')
+        run_profiler = src[src.index('def _run_profiler'):src.index('# ─────────────────────────────────────────────────────────────────────────\n    # JDK Flight Recorder')]
+
+        assert 'sampling_started=True' in run_profiler
+        assert 'def _log(self, msg: str, level: str = "info", **extra)' in src
 
 
 class TestProfilerFrontendPolling(unittest.TestCase):
@@ -167,6 +306,10 @@ class TestProfilerFrontendPolling(unittest.TestCase):
         assert 'serverProgress' in poll_fn
         assert '后端仍在执行' in poll_fn
         assert '采样完成，下载中' not in poll_fn
+        assert 'profilerElapsedSeconds' in poll_fn
+        assert 'elapsed_seconds' in src
+        assert 'sampling_started_at' in src
+        assert 'l.time || l.timestamp || d.updated_at' in poll_fn
 
 
 if __name__ == '__main__':

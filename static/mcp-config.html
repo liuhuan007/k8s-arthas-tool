@@ -40,7 +40,7 @@
     .card h2 { font-size:15px; margin-bottom:14px; display:flex; align-items:center; gap:8px; }
     .card h2 .badge {
       font-size:10px; padding:2px 7px; border-radius:10px;
-      background:rgba(122,162,247,.15); color:var(--a); font-weight:500;
+      background:var(--soft-bg); color:var(--a); font-weight:500;
     }
 
     /* 步骤 */
@@ -52,7 +52,7 @@
     .step-num {
       width:28px; height:28px; border-radius:50%; flex-shrink:0;
       display:flex; align-items:center; justify-content:center;
-      font-size:13px; font-weight:700; background:var(--a); color:#000;
+      font-size:13px; font-weight:700; background:var(--a); color:var(--on-accent);
     }
     .step-body h3 { font-size:13px; margin-bottom:6px; }
     .step-body p { font-size:12px; color:var(--tx2); line-height:1.6; }
@@ -75,11 +75,11 @@
       background:var(--bg2); color:var(--tx); font-size:12px; cursor:pointer;
       transition:all .15s;
     }
-    .btn:hover { border-color:var(--a); color:var(--a); }
-    .btn-primary { background:var(--a); color:#000; border-color:var(--a); font-weight:600; }
+    .btn:not(.btn-primary):not(.btn-danger):not(.active):hover { border-color:var(--a); color:var(--a); }
+    .btn-primary { background:var(--a); color:var(--on-accent); border-color:var(--a); font-weight:600; }
     .btn-primary:hover { background:var(--a2); }
     .btn-danger { color:var(--err); border-color:var(--err); }
-    .btn-danger:hover { background:rgba(248,81,73,.1); }
+    .btn-danger:hover { background:var(--err-soft); }
     .btn-sm { padding:4px 10px; font-size:11px; }
 
     /* Token 列表 */
@@ -95,8 +95,8 @@
     .token-item .status {
       font-size:10px; padding:2px 6px; border-radius:8px;
     }
-    .token-item .status.active { background:rgba(63,185,80,.15); color:var(--ok); }
-    .token-item .status.inactive { background:rgba(139,148,158,.1); color:var(--tx3); }
+    .token-item .status.active { background:var(--ok-soft); color:var(--ok); }
+    .token-item .status.inactive { background:color-mix(in srgb,var(--tx3) 10%,transparent); color:var(--tx3); }
 
     /* 配置 JSON 展示 */
     .config-box {
@@ -118,12 +118,12 @@
       background:var(--bg2); border:1px solid var(--bd); cursor:pointer;
       color:var(--tx2); transition:all .15s;
     }
-    .client-tab.active { background:rgba(122,162,247,.15); color:var(--a); border-color:var(--a); }
+    .client-tab.active { background:var(--soft-bg); color:var(--a); border-color:var(--a); }
     .client-tab:hover { color:var(--a); }
 
     /* 提示 */
     .tip {
-      padding:10px 14px; background:rgba(122,162,247,.08); border:1px solid rgba(122,162,247,.2);
+      padding:10px 14px; background:var(--soft-bg); border:1px solid color-mix(in srgb,var(--a) 20%,transparent);
       border-radius:6px; font-size:12px; color:var(--tx2); line-height:1.6;
       margin-top:12px;
     }
@@ -136,8 +136,8 @@
       opacity:0; transition:opacity .3s;
     }
     .toast.show { opacity:1; }
-    .toast.ok { background:rgba(63,185,80,.9); color:#000; }
-    .toast.err { background:rgba(248,81,73,.9); color:#fff; }
+    .toast.ok { background:var(--ok); color:var(--on-accent); }
+    .toast.err { background:var(--err); color:var(--on-accent); }
 
     /* 空状态 */
     .empty { text-align:center; padding:30px; color:var(--tx3); font-size:13px; }
@@ -147,8 +147,8 @@
       display:inline-flex; align-items:center; gap:4px;
       font-size:10px; padding:2px 8px; border-radius:8px;
     }
-    .mcp-badge.yes { background:rgba(63,185,80,.15); color:var(--ok); }
-    .mcp-badge.no { background:rgba(210,153,34,.15); color:var(--warn); }
+    .mcp-badge.yes { background:var(--ok-soft); color:var(--ok); }
+    .mcp-badge.no { background:var(--warn-soft); color:var(--warn); }
 
     /* 新版连接选择器 */
     .conn-selector {
@@ -160,8 +160,8 @@
       background:var(--bg); border:1px solid var(--bd); border-radius:6px;
       cursor:pointer; transition:all .15s;
     }
-    .conn-option:hover { border-color:var(--a); }
-    .conn-option.selected { border-color:var(--a); background:rgba(122,162,247,.08); }
+    .conn-option:hover { border-color:var(--a); background:var(--hover-bg); }
+    .conn-option.selected { border-color:var(--a); background:var(--soft-bg); }
     .conn-option .dot {
       width:8px; height:8px; border-radius:50%; flex-shrink:0;
     }
@@ -170,7 +170,7 @@
     .conn-option .info { flex:1; font-size:12px; }
     .conn-option .info .path { font-family:monospace; font-size:11px; }
     .conn-option .info .meta { font-size:10px; color:var(--tx3); margin-top:2px; }
-    body.embed { background:transparent; }
+    body.embed { background:transparent; min-height:0; }
     body.embed .topbar { display:none; }
     body.embed .main { max-width:none; padding:18px; }
   </style>

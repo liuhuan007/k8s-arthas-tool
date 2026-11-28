@@ -400,6 +400,67 @@ def test_agentscope_failure_persists_safe_failed_task_semantics():
     assert database.rows[0]["error_message"] == "Diagnosis role analysis failed"
 
 
+def test_runtime_exception_is_logged_with_task_id_not_swallowed(caplog):
+    """Regression (C3 real model): every role reported the generic failed string with no log
+    line, so the real cause (structured output missing 'observations') was invisible."""
+    class _ExplodingAdapter:
+        def analyze(self, role, context, capabilities):
+            raise RuntimeError("Structured output is missing required key: observations")
+
+    role = _role("published-role")
+    caplog.set_level(logging.ERROR, logger="services.agent_harness.agent_coordinator")
+    coordinator = AgentCoordinator(
+        role_registry=_Registry([role]),
+        role_router=_Router([role]),
+        runtime_adapter=_ExplodingAdapter(),
+    )
+    context = _context()
+    tasks = coordinator.coordinate(context)
+
+    results = coordinator.run(context, tasks)
+
+    assert results[0].status == "failed"
+    records = [
+        record for record in caplog.records
+        if record.name == "services.agent_harness.agent_coordinator" and record.levelno == logging.ERROR
+    ]
+    assert len(records) == 1
+    assert tasks[0].id in records[0].getMessage()
+    assert "missing required key: observations" in records[0].getMessage()
+
+
+def test_failed_role_result_error_is_logged_not_only_generic_string(caplog):
+    """The builtin adapter catches internally and returns failed(result.error=...); that real
+    reason must reach the log too, otherwise only the generic persisted string survives."""
+    class _FailingAdapter:
+        def analyze(self, role, context, capabilities):
+            from backend.agent.diagnosis_role_contracts import DiagnosisRoleResult
+            return DiagnosisRoleResult.failed(
+                role, "Structured output is missing required key: observations"
+            )
+
+    role = _role("published-role")
+    caplog.set_level(logging.ERROR, logger="services.agent_harness.agent_coordinator")
+    coordinator = AgentCoordinator(
+        role_registry=_Registry([role]),
+        role_router=_Router([role]),
+        runtime_adapter=_FailingAdapter(),
+    )
+    context = _context()
+    tasks = coordinator.coordinate(context)
+
+    results = coordinator.run(context, tasks)
+
+    assert results[0].status == "failed"
+    messages = [
+        record.getMessage() for record in caplog.records
+        if record.name == "services.agent_harness.agent_coordinator" and record.levelno == logging.ERROR
+    ]
+    assert len(messages) == 1
+    assert tasks[0].id in messages[0]
+    assert "missing required key: observations" in messages[0]
+
+
 def test_agentscope_success_log_uses_coordinator_task_id_not_request_context(monkeypatch, caplog):
     role = _role("published-role")
     factory = _CapturingAgentFactory()

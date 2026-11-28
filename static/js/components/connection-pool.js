@@ -629,13 +629,13 @@ const ConnectionPool = (function() {
   function showConfirm(title, message, onConfirm) {
     const overlay = document.createElement('div');
     overlay.className = 'modal-overlay';
-    overlay.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.6);display:flex;align-items:center;justify-content:center;z-index:100;backdrop-filter:blur(4px)';
+    overlay.style.cssText = 'position:fixed;inset:0;background:var(--scrim);display:flex;align-items:center;justify-content:center;z-index:100;backdrop-filter:blur(4px)';
     overlay.innerHTML = `<div style="background:var(--bg1);border:1px solid var(--ln);border-radius:12px;padding:20px;max-width:400px;width:90%;animation:modalIn .2s var(--ease)">
       <div style="font-size:15px;font-weight:600;margin-bottom:12px;font-family:var(--sans)">${title}</div>
       <div style="font-size:12px;color:var(--tx2);white-space:pre-line;margin-bottom:16px;line-height:1.5">${message}</div>
       <div style="display:flex;gap:8px;justify-content:flex-end">
         <button style="padding:6px 16px;border-radius:4px;font-size:12px;border:1px solid var(--ln);background:var(--bg2);color:var(--tx2);cursor:pointer;font-weight:600" onclick="this.closest('.modal-overlay').remove()">取消</button>
-        <button style="padding:6px 16px;border-radius:4px;font-size:12px;border:none;background:var(--a5);color:#fff;cursor:pointer;font-weight:600" id="confirmBtn">确认</button>
+        <button style="padding:6px 16px;border-radius:4px;font-size:12px;border:none;background:var(--err);color:var(--on-status);cursor:pointer;font-weight:600" id="confirmBtn">确认</button>
       </div>
     </div>`;
     document.body.appendChild(overlay);

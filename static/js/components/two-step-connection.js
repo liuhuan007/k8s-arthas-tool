@@ -310,14 +310,14 @@ function updateConnectionStatus(message, type = 'info') {
   const statusEl = document.getElementById('connStatus');
 
   const colors = {
-    info: 'var(--a3)',
-    success: 'var(--green)',
-    warning: '#f59e0b',
-    error: 'var(--red)'
+    info: 'var(--a)',
+    success: 'var(--ok)',
+    warning: 'var(--warn)',
+    error: 'var(--err)'
   };
 
   const html = `
-    <div style="padding: 8px 12px; background: rgba(0,0,0,0.3); border-left: 3px solid ${colors[type]}; border-radius: 4px; font-size: 12px; color: ${colors[type]}">
+    <div style="padding: 8px 12px; background: var(--bg2); border-left: 3px solid ${colors[type]}; border-radius: 4px; font-size: 12px; color: ${colors[type]}">
       ${message}
     </div>
   `;
@@ -390,7 +390,7 @@ function updateRuntimeDisplay() {
   const isPod = _connState === ConnectionState.POD_CONNECTED;
 
   let html = `
-    <div style="padding: 8px 12px; background: rgba(0,0,0,0.2); border-radius: 4px; font-size: 12px;">
+    <div style="padding: 8px 12px; background: var(--bg2); border-radius: 4px; font-size: 12px;">
       <div style="color: var(--a5); margin-bottom: 4px;">运行时环境</div>
       <div style="color: var(--fg); font-size: 14px;">
         ${icon} <strong>${runtimeType === 'unknown' ? '未知' : runtimeType}</strong>${version}

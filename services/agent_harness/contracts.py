@@ -154,7 +154,7 @@ EVIDENCE_TYPES = frozenset(
     }
 ) | CPU_EVIDENCE_TYPES
 EVIDENCE_STATUSES = frozenset(
-    {"success", "failed", "cancelled", "observed", "partial", "unavailable", "corrupt", "unknown"}
+    {"success", "failed", "cancelled", "timeout", "observed", "partial", "unavailable", "corrupt", "unknown"}
 )
 _CPU_PROFILE_HEADLINE_FIELDS = frozenset({
     "headline_total_samples",
@@ -162,6 +162,34 @@ _CPU_PROFILE_HEADLINE_FIELDS = frozenset({
     "headline_top_self_method",
     "headline_top_self_percent",
     "headline_unresolved_percent",
+})
+_TOP_CPU_THREADS_HEADLINE_FIELDS = frozenset({
+    "headline_thread_count",
+    "headline_app_thread_count",
+    "headline_top_thread_name",
+    "headline_top_thread_cpu_percent",
+    "headline_top_frame",
+})
+_JVM_OVERVIEW_HEADLINE_FIELDS = frozenset({
+    "headline_heap_used_bytes",
+    "headline_heap_max_bytes",
+    "headline_heap_used_percent",
+    "headline_gc_count",
+    "headline_gc_total_ms",
+    "headline_thread_count",
+    "headline_system_load_average",
+})
+_GC_SUMMARY_HEADLINE_FIELDS = frozenset({
+    "headline_jvm_start_time",
+    "headline_vm_name",
+    "headline_java_version",
+    "headline_gc_collector",
+    "headline_gc_count",
+    "headline_gc_total_ms",
+    "headline_system_load_average",
+    "headline_processor_count",
+    "headline_thread_count",
+    "headline_deadlock_count",
 })
 _CPU_RUN_ATTRIBUTE_FIELDS = frozenset(
     {
@@ -181,6 +209,10 @@ _CPU_RUN_ATTRIBUTE_FIELDS = frozenset(
 ) | _CPU_PROFILE_HEADLINE_FIELDS
 _EVIDENCE_ATTRIBUTE_FIELDS = {
     **{evidence_type: _CPU_RUN_ATTRIBUTE_FIELDS for evidence_type in CPU_EVIDENCE_TYPES},
+    "top_cpu_threads": _CPU_RUN_ATTRIBUTE_FIELDS | _TOP_CPU_THREADS_HEADLINE_FIELDS,
+    "thread_stacks": _CPU_RUN_ATTRIBUTE_FIELDS | _TOP_CPU_THREADS_HEADLINE_FIELDS,
+    "jvm_overview": _CPU_RUN_ATTRIBUTE_FIELDS | _JVM_OVERVIEW_HEADLINE_FIELDS,
+    "gc_summary": _CPU_RUN_ATTRIBUTE_FIELDS | _GC_SUMMARY_HEADLINE_FIELDS,
     "task_run": frozenset(
         {
             "task_id",

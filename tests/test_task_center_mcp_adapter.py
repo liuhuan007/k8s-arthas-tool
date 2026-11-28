@@ -313,7 +313,12 @@ def test_task_center_mcp_preflight_reports_disconnected_without_success(monkeypa
         error="need_action: Arthas connection for the current stable-scope target is not active",
     )
 
-    preflight = task_center._preflight_task_definition(_mcp_task(), user_id=7)
+    direct = task_center._preflight_task_definition(_mcp_task(), user_id=7)
+    assert direct["can_run"] is False
+    assert direct["reason_code"] == "free_form_execution_forbidden"
+
+    with task_center.governed_agent_execution():
+        preflight = task_center._preflight_task_definition(_mcp_task(), user_id=7)
 
     assert preflight["can_run"] is False
     assert preflight["status"] == "need_action"
@@ -334,7 +339,12 @@ def test_task_center_generic_profiler_adapter_remains_disabled(monkeypatch):
     )
 
     task = _mcp_task("profiler_cpu", {"duration": 30, "event": "cpu"})
-    preflight = task_center._preflight_task_definition(task, user_id=7)
+    direct = task_center._preflight_task_definition(task, user_id=7)
+    assert direct["can_run"] is False
+    assert direct["reason_code"] == "free_form_execution_forbidden"
+
+    with task_center.governed_agent_execution():
+        preflight = task_center._preflight_task_definition(task, user_id=7)
 
     assert preflight["can_run"] is False
     assert preflight["status"] == "need_action"
@@ -433,7 +443,11 @@ def test_task_center_mcp_execution_rejects_revision_change_after_preflight(monke
     )
     task = _mcp_task(source_revision_digest=initial["source_revision_digest"])
 
-    preflight = task_center._preflight_task_definition(task, user_id=7)
+    direct = task_center._preflight_task_definition(task, user_id=7)
+    assert direct["can_run"] is False
+    assert direct["reason_code"] == "free_form_execution_forbidden"
+    with task_center.governed_agent_execution():
+        preflight = task_center._preflight_task_definition(task, user_id=7)
     assert preflight["can_run"] is True
 
     registration["tools"][0] = {

@@ -183,14 +183,23 @@ class KubectlRunner:
             data = json.loads(out)
             events = []
             for item in data.get("items", []):
+                metadata = item.get("metadata") or {}
+                involved = item.get("involvedObject") or {}
+                event_uid = metadata.get("uid") or item.get("uid", "")
+                event_type = item.get("type") or item.get("eventType", "")
                 events.append({
-                    "type": item.get("type", ""),
+                    "type": event_type,
+                    "event_type": event_type,
                     "reason": item.get("reason", ""),
                     "message": item.get("message", ""),
+                    "uid": event_uid,
+                    "event_uid": event_uid,
                     "count": item.get("count", 1),
                     "first_time": item.get("firstTimestamp", ""),
                     "last_time": item.get("lastTimestamp", ""),
                     "source": item.get("source", {}).get("component", ""),
+                    "involvedObject": involved,
+                    "involved_object": involved,
                 })
             return list(reversed(events))  # 最新在前
         except Exception:
@@ -260,6 +269,7 @@ def parse_pod_info(pod_json: dict) -> dict:
             "state": state_key,
             "state_reason": state_detail.get("reason", ""),
             "state_message": state_detail.get("message", ""),
+            "last_state": cs.get("lastState", {}),
             "ready": cs.get("ready", False),
             "restart_count": cs.get("restartCount", 0),
             "started": cs.get("started", False),
@@ -755,6 +765,7 @@ def collect_pod_snapshot(runner: KubectlRunner, ns: str, pod: str,
     return {
         "timestamp": ts,
         "pod_info": pod_info,
+        "pod_json": pod_json,
         "top_metrics": top_metrics,
         "container_metrics": container_metrics,
         "processes": container_metrics.get("processes", []),  # 顶层兼容：前端 renderProcs 优先读 snap.processes

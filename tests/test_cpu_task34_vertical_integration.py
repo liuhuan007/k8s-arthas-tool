@@ -248,7 +248,12 @@ def test_authoritative_cpu_mcp_vertical_chain_is_container_bound_revision_safe_a
         {"scope_key": scope.stable_key()},
     )
 
-    assert set(result) == {"status", "message", "exit_code", "artifact_refs", "log_ref"}
+    assert set(result) == {
+        "status", "message", "exit_code", "artifact_refs", "log_ref",
+        "_evidence_delivery", "delivery_state",
+    }
+    assert result["_evidence_delivery"] == "governed"
+    assert result["delivery_state"] == "governed"
     assert result["log_ref"] == {"path": run["log_path"]}
     assert SECRET_OUTPUT in log_text
     for public_value in (result, api_run, jvm_event.to_dict(), report_sections):

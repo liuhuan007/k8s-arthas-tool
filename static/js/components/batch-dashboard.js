@@ -48,24 +48,24 @@ const BatchDashboard = (function () {
       .bd-tabs{display:flex;gap:6px}
       .bd-tab{background:var(--bg2);border:1px solid var(--ln);color:var(--tx2);border-radius:6px;padding:6px 12px;font-family:var(--mono);font-size:11px;cursor:pointer;transition:background .2s,border-color .2s}
       .bd-tab:hover{border-color:var(--a)}
-      .bd-tab.on{background:var(--a);border-color:var(--a);color:#041426;font-weight:700}
+      .bd-tab.on{background:var(--a);border-color:var(--a);color:var(--on-accent);font-weight:700}
       .bd-tab:focus-visible,.bd-btn:focus-visible{outline:2px solid var(--a);outline-offset:2px}
       .bd-select{background:var(--bg2);border:1px solid var(--ln);border-radius:6px;color:var(--tx);padding:6px 9px;font-family:var(--mono);font-size:11px}
       .bd-btn{background:var(--bg2);border:1px solid var(--ln2);color:var(--tx);border-radius:6px;padding:6px 12px;font-family:var(--mono);font-size:11px;cursor:pointer;transition:background .2s,border-color .2s}
       .bd-btn:hover{background:var(--bg3);border-color:var(--a)}
       .bd-btn[disabled]{opacity:.5;cursor:not-allowed}
       .bd-progress{height:8px;border-radius:4px;background:var(--bg2);border:1px solid var(--ln);overflow:hidden;margin:10px 0}
-      .bd-progress-fill{height:100%;background:var(--a);transition:width .25s;box-shadow:0 0 10px rgba(14,165,255,.35)}
+      .bd-progress-fill{height:100%;background:var(--a);transition:width .25s;box-shadow:0 0 10px color-mix(in srgb,var(--a) 35%,transparent)}
       .bd-meta{display:flex;gap:10px;align-items:center;flex-wrap:wrap;color:var(--tx2);font-size:11px}
       .bd-badge{padding:3px 9px;border-radius:4px;font-size:10px;font-weight:700}
-      .bd-badge.ok{background:rgba(52,211,153,.15);color:var(--a3);border:1px solid rgba(52,211,153,.3)}
-      .bd-badge.fail{background:rgba(248,113,113,.15);color:var(--a5);border:1px solid rgba(248,113,113,.3)}
-      .bd-badge.warn{background:rgba(245,158,11,.15);color:var(--a6);border:1px solid rgba(245,158,11,.3)}
-      .bd-badge.info{background:rgba(14,165,255,.15);color:var(--a2);border:1px solid rgba(14,165,255,.3)}
+      .bd-badge.ok{background:var(--ok-soft);color:var(--ok);border:1px solid color-mix(in srgb,var(--ok) 30%,transparent)}
+      .bd-badge.fail{background:var(--err-soft);color:color-mix(in srgb,var(--a5) 90%,var(--tx));border:1px solid color-mix(in srgb,var(--err) 30%,transparent)}
+      .bd-badge.warn{background:var(--warn-soft);color:var(--a6);border:1px solid color-mix(in srgb,var(--warn) 30%,transparent)}
+      .bd-badge.info{background:var(--soft-bg);color:var(--a2);border:1px solid color-mix(in srgb,var(--a) 30%,transparent)}
       .bd-table{width:100%;border-collapse:collapse;margin-top:12px;font-size:11px}
       .bd-table th{text-align:left;color:var(--tx3);font-weight:600;padding:7px 8px;border-bottom:1px solid var(--ln2);white-space:nowrap}
       .bd-table td{padding:7px 8px;border-bottom:1px solid var(--ln);color:var(--tx2);word-break:break-all}
-      .bd-table tr:hover td{background:rgba(14,165,255,.05)}
+      .bd-table tr:hover td{background:var(--hover-bg)}
       .bd-empty{padding:16px;text-align:center;color:var(--tx3)}
       .bd-legend{color:var(--tx3);font-size:10px;margin-top:10px;line-height:1.6}
       @media (prefers-reduced-motion:reduce){.bd-tab,.bd-btn,.bd-progress-fill{transition:none}}
@@ -107,7 +107,7 @@ const BatchDashboard = (function () {
         <div class="bd-meta" id="bdProgressText">done/total：0/0</div>
         <div id="bdTable"><div class="bd-empty">选择批次后查看双维聚合</div></div>
         <div class="bd-legend">
-          徽标语义沿用 toolbox.js 的 <code>batch-result-badge</code>：
+          徽标语义沿用 toolbox.js 的 <code style="color:var(--a2)">batch-result-badge</code>：
           ✓ 成功 / ✕ 失败；新增 ⚠ 表示部分成功或连接中断（专有态）。
           进度 2 秒轮询 E-05，终态后连续 3 次恒定。
         </div>

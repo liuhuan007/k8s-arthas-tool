@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 from datetime import datetime, timezone
 from typing import Any, Optional
 
@@ -24,6 +25,8 @@ from backend.agent.diagnosis_role_runtime_adapter import (
 
 from .contracts import ContextBundle, sanitize_model_analysis
 from .session_store import AgentSessionStore
+
+log = logging.getLogger(__name__)
 
 
 # NOTE (Deferred, NOT a legacy bug): P1 AgentScope 2.x team APIs (SubAgentTemplate + TeamCreate +
@@ -150,7 +153,16 @@ class AgentCoordinator:
                     result = self._runtime_adapter.analyze(role, runtime_context, capabilities)
                 if not isinstance(result, DiagnosisRoleResult):
                     raise ValueError("Diagnosis Role Runtime returned an invalid result")
-            except Exception:
+                if result.status == "failed":
+                    log.error(
+                        "Diagnosis role analysis failed for task %s (role=%s): %s",
+                        task.id, task.role_key, result.error,
+                    )
+            except Exception as exc:
+                log.error(
+                    "Diagnosis role analysis raised for task %s (role=%s): %s: %s",
+                    task.id, task.role_key, type(exc).__name__, exc,
+                )
                 result = DiagnosisRoleResult.failed(role, "Diagnosis role analysis failed")
             self._persist_result(task, result)
             results.append(result)

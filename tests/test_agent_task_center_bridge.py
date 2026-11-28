@@ -531,3 +531,136 @@ def test_confirmed_risk_action_strips_confirmation_token_before_evidence_collect
     assert event.payload["evidence"]["status"] == ("success" if run_status == "success" else "failed")
     assert "confirmation" not in collector.action_context
     assert "opaque-confirmation-token" not in json.dumps(event.to_dict())
+
+
+# --- Defect C: the real Arthas MCP output only lived in execution.log, so roles saw
+# "Task Center run X finished" instead of the top thread / heap / GC facts. ---
+
+_THREAD_TOP_STDOUT = (
+    '{"command": "thread -n 10", "results": [{"type": "thread", "busyThreads": ['
+    '{"name": "arthas-command-execute", "cpu": 0.96, "stackTrace": [{"className": "sun.management.ThreadImpl", "methodName": "dumpThreads0", "lineNumber": -2}]},'
+    '{"name": "http-nio-8080-exec-3", "cpu": 41.7, "stackTrace": [{"className": "com.seeyon.ctp.affair.manager.AffairManagerImpl", "methodName": "getAffairs", "lineNumber": 212}]}'
+    ']}]}'
+)
+
+
+def _mcp_bridge_fixture(tmp_path, *, execution_runner):
+    role = SimpleNamespace(
+        role_key="cpu-role",
+        status="published",
+        skill_refs=(),
+        tool_refs=(),
+        mcp_tool_refs=("mcp_tool:thread_top",),
+        supported_scope_types=("service",),
+        supports_scope=lambda scope_type: scope_type == "service",
+    )
+    registry = CapabilityRegistry(
+        scope_resolver=_ResolvedScope(),
+        authorization_checker=lambda scope, user_id: (True, ""),
+        task_center_provider=lambda user_id: [],
+        skill_provider=lambda user_id: [],
+        mcp_registration_provider=lambda user_id: [
+            {
+                "id": 1,
+                "user_id": 7,
+                "is_active": True,
+                "connected": True,
+                "name": "arthas-mcp",
+                "scope_type": _scope().scope_type,
+                "scope_json": json.dumps(_scope().to_dict()),
+                "allowed_tools_json": json.dumps(["thread_top"]),
+                "tools": [
+                    {
+                        "name": "thread_top",
+                        "inputSchema": {"type": "object"},
+                        "source_revision_digest": REVISION_A,
+                        "evidence_expectation": ["mcp_result"],
+                    }
+                ],
+            }
+        ],
+        platform_tool_provider=lambda user_id: [],
+        role_registry=SimpleNamespace(
+            get_published=lambda role_key: role if role_key == role.role_key else None,
+        ),
+    )
+
+    def wrapped(draft, user_id, mode):
+        result = dict(execution_runner(draft, user_id, mode))
+        result.setdefault("user_id", user_id)
+        result.setdefault("started_at", "2026-07-19T02:00:00Z")
+        result.setdefault("finished_at", "2026-07-19T02:00:02Z")
+        return result
+
+    bridge = AgentTaskCenterBridge(
+        capability_registry=registry,
+        safety_gate=SafetyGate(registry, preflight_runner=lambda *a, **k: {"can_run": True, "status": "ready"}),
+        execution_runner=wrapped,
+        run_log_root=tmp_path / "task-logs",
+    )
+    return bridge, registry.list_available(_scope(), role, user_id=7)[0]
+
+
+def _cpu_action(bridge, option, plan_step_id, expectation):
+    return bridge.build_task_action(
+        {
+            "plan_step_id": plan_step_id,
+            "plan_id": "plan-1",
+            "action_id": f"action-{plan_step_id}",
+            "session_id": "session-1",
+            "hypothesis_id": "h-cpu",
+            "role_key": "cpu-role",
+            "evidence_expectation": [expectation],
+            "params": {"count": 10},
+        },
+        option,
+        _scope().to_dict(),
+    )
+
+
+def test_bridge_reads_execution_log_for_mcp_thread_top_headlines(tmp_path):
+    from services.run_log_store import RunLogStore, build_result_payload
+
+    def execution_runner(draft, user_id, mode):
+        result = build_result_payload(
+            RunLogStore(tmp_path / "task-logs"), "run-mcp-1", status="success",
+            command="mcp:thread_top", stdout=_THREAD_TOP_STDOUT, stderr="", exit_code=0,
+            include_output_preview=False,
+        )
+        return {"id": "run-mcp-1", "status": "success", "exit_code": 0, "result_json": result}
+
+    bridge, option = _mcp_bridge_fixture(tmp_path, execution_runner=execution_runner)
+    action = _cpu_action(bridge, option, "cpu.thread_top", "top_cpu_threads")
+
+    event = bridge.execute_task_action(action, user_id=7)
+
+    assert event.event_type == "evidence"
+    evidence = event.payload["evidence"]
+    assert evidence["attributes"]["headline_top_thread_name"] == "http-nio-8080-exec-3"
+    assert evidence["attributes"]["headline_top_thread_cpu_percent"] == 41.7
+    assert evidence["attributes"]["headline_app_thread_count"] == 1
+    assert evidence["summary"] == (
+        "thread -n: 1 busy application threads, top 'http-nio-8080-exec-3' cpu=41.7% "
+        "at com.seeyon.ctp.affair.manager.AffairManagerImpl.getAffairs(line 212)"
+    )
+    assert "stackTrace" not in json.dumps(event.to_dict())
+
+
+def test_bridge_without_execution_log_keeps_generic_evidence(tmp_path):
+    bridge, option = _mcp_bridge_fixture(
+        tmp_path,
+        execution_runner=lambda draft, user_id, mode: {
+            "id": "run-mcp-2",
+            "status": "success",
+            "log_path": "run-mcp-2/execution.log",
+            "result_json": {"status": "success", "message": "MCP tool thread_top completed", "artifacts": []},
+        },
+    )
+    action = _cpu_action(bridge, option, "cpu.thread_top", "top_cpu_threads")
+
+    event = bridge.execute_task_action(action, user_id=7)
+
+    assert event.event_type == "evidence"
+    assert event.payload["evidence"]["status"] == "success"
+    assert event.payload["evidence"]["summary"] == "Task Center run run-mcp-2 finished with status success"
+    assert not [k for k in event.payload["evidence"]["attributes"] if k.startswith("headline_")]

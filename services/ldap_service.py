@@ -16,6 +16,7 @@ import bcrypt
 from backend.config import Config
 from models.db import db
 from models.user import User
+from services.agent_harness.proactive_access import PROACTIVE_SYSTEM_USERNAME
 
 log = logging.getLogger(__name__)
 
@@ -142,6 +143,9 @@ class LdapService:
         if not username or not password:
             return None, "用户名和密码必填"
 
+        if username == PROACTIVE_SYSTEM_USERNAME:
+            return None, "系统服务账户不可登录"
+
         # 确保依赖已安装
         _get_ldap3()
 
@@ -156,17 +160,21 @@ class LdapService:
             return None, "用户名或密码错误"
 
         # 3. 本地用户处理
+        from services.audit_service import AuditService
+
         user = User.get_by_username(username)
         if user:
+            if not user.is_active:
+                AuditService.log_login_failed(user.id, username, "账户已停用")
+                return None, "账户已被停用"
             # 如果本地是 local 账号，不允许走 LDAP 通道登录（避免账号冲突）
             if user.auth_source == 'local':
                 return None, "该用户名已存在本地账号，请使用标准登录"
             return user, None
 
         # 4. 首次 LDAP 登录：自动创建本地账号（默认普通用户，需管理员授权）
-        from services.audit_service import AuditService
         placeholder_password = bcrypt.hashpw(
-            f"__ldap_no_local_login__{username}__{Config.SECRET_KEY}__".encode('utf-8'),
+            b"__ldap_no_local_login__",
             bcrypt.gensalt()
         ).decode('utf-8')
         user_id = User.create(
@@ -177,6 +185,9 @@ class LdapService:
             auth_source='ldap',
         )
         user = User.get_by_id(user_id)
+        if not user.is_active:
+            AuditService.log_login_failed(user.id, user.username, "账户已停用")
+            return None, "账户已被停用"
         AuditService.log_login_success(user.id, user.username)
         return user, None
 

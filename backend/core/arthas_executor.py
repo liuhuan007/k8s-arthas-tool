@@ -212,8 +212,7 @@ _COMMAND_TIMEOUT_CONFIG = {
 
 # 高危命令列表（需要二次确认）
 _HIGH_RISK_COMMANDS = {
-    # ✅ 去掉 redefine,热修复场景需要直接执行
-    # 'redefine',      # 类重新定义
+    'redefine',      # 类重新定义
     'retransform',   # 类热替换
     'heapdump',      # 堆Dump（可能影响性能）
     'profiler',      # 性能采样（有一定开销）
@@ -408,7 +407,7 @@ class ArthasCommandExecutor:
             str: 命令名称，如 "trace"
         """
         parts = command.strip().split()
-        return parts[0] if parts else ''
+        return parts[0].lower() if parts else ''
     
     @staticmethod
     def _get_timeout(cmd_name: str) -> int:

@@ -772,3 +772,24 @@ def test_plan_api_returns_cpu_execution_events_and_profiler_pending_confirmation
         event for event in store.list_events(session["id"], user_id=9301) if event["type"] == "plan"
     )
     assert "connection_id" not in json.dumps(persisted_plan, ensure_ascii=False)
+
+
+def test_execution_failure_logs_the_swallowed_bridge_exception(cpu_database, caplog):
+    import logging
+
+    store = AgentSessionStore(database=cpu_database)
+    session = _session(store)
+    _persist_plan(store, session)
+    executor, _bridge = _executor(store, fail_on="thread_top")
+
+    with caplog.at_level(logging.ERROR, logger="services.agent_harness.action_executor"):
+        events = executor.advance_current_cpu_plan(session["id"], user_id=9301)
+
+    failed = next(event for event in events if event.event_type == "failed")
+    assert failed.payload["reason_code"] == "execution_failed"
+    records = [record for record in caplog.records if record.levelno >= logging.ERROR]
+    assert records, "execution_failed must leave a server-side traceback"
+    record = records[-1]
+    assert "thread_top" in record.getMessage() or "action-thread_top" in record.getMessage()
+    assert record.exc_info is not None and record.exc_info[0] is RuntimeError
+    assert "simulated Task Center failure" in str(record.exc_info[1])

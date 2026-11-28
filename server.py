@@ -37,6 +37,11 @@ from flask_login import LoginManager, login_required, current_user
 from backend import Config
 from models import db, User
 from services.authorization_service import AuthorizationService
+from services.agent_harness.entry_safety import (
+    gone_response,
+    managed_path_forbidden_response,
+    resolve_managed_path,
+)
 from services.startup_preflight import (
     StartupContractError,
     StartupPreflight,
@@ -66,6 +71,11 @@ app = Flask(__name__,
 )
 app.secret_key = Config.SECRET_KEY
 app.config['SEND_FILE_MAX_AGE_DEFAULT'] = 0
+app.config['SESSION_COOKIE_HTTPONLY'] = True
+app.config['SESSION_COOKIE_SAMESITE'] = 'Lax'
+app.config['REMEMBER_COOKIE_HTTPONLY'] = True
+app.config['REMEMBER_COOKIE_SAMESITE'] = 'Lax'
+app.config['REMEMBER_COOKIE_DURATION'] = 30 * 24 * 60 * 60
 
 _MONITOR_SNAPSHOT_TTL = 8
 _monitor_snapshot_cache = {}
@@ -353,10 +363,12 @@ def _start_cleanup_scheduler():
 # ── 启动异常检测引擎 ─────────────────────────────────────────────────────────
 def _start_anomaly_detector():
     """初始化异常检测表并启动后台检测线程"""
+    global _anomaly_detector
     try:
         from services.anomaly_detector import get_anomaly_detector
         detector = get_anomaly_detector(db=db)
         detector.start(interval_seconds=60)
+        _anomaly_detector = detector
         log.info("异常检测引擎已启动")
     except Exception as e:
         log.error("启动异常检测引擎失败: %s", e, exc_info=True)
@@ -1131,39 +1143,8 @@ def _ensure_connection(conn_id: str, d: dict):
 @app.route('/api/arthas/exec', methods=['POST'])
 @login_required
 def arthas_exec():
-    """执行 Arthas 命令"""
-    d = request.json or {}
-    # DEPRECATED: conn_id parameter support (remove in v2.0)
-    conn_id = d.get('conn_id') or d.get('connection_id') or ''
-    command = d.get('command', '').strip()
-
-    conn, err = _ensure_connection(conn_id, d)
-    if err:
-        return jsonify({"state": "FAILED", "message": err}), 404
-
-    try:
-        from backend.core.arthas_executor import ArthasCommandExecutor
-        result = ArthasCommandExecutor.execute(
-            conn,
-            command,
-            skip_audit=False,
-            skip_history=False,
-        )
-        
-        # 保存命令历史
-        _save_arthas_command(conn_id, command, json.dumps(result, ensure_ascii=False) if isinstance(result, dict) else str(result), '')
-        
-        # 更新 last_active_at（用于 TTL 过期判断）
-        now_ts = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
-        try:
-            db.update('connections', {'last_active_at': now_ts}, 'id = ?', (conn_id,))
-        except Exception as e:
-            log.warning("更新连接 last_active_at 失败: %s", e)
-        
-        # 直接透传 Arthas HTTP API 原始响应，前端 renderRes 依赖 state/body 结构
-        return jsonify(result)
-    except Exception as e:
-        return jsonify({"state": "FAILED", "message": str(e)}), 500
+    """Retired raw command entry; use the governed diagnosis action chain."""
+    return gone_response()
 
 
 def _save_arthas_command(conn_id: str, command: str, output: str = None, error: str = None):
@@ -1458,21 +1439,8 @@ def arthas_session_create():
 @app.route('/api/arthas/session/exec', methods=['POST'])
 @login_required
 def arthas_session_exec():
-    """在会话中执行命令"""
-    d = request.json or {}
-    conn_id = d.get('conn_id') or d.get('connection_id') or ''
-    session_id = d.get('session_id', '')
-    command = d.get('command', '')
-    
-    conn, err = _ensure_connection(conn_id, d)
-    if err or not conn or not hasattr(conn, 'http_client'):
-        return jsonify({"state": "FAILED", "message": err or "未连接"}), 400
-    
-    try:
-        result = conn.http_client.exec_async(session_id, command) if hasattr(conn.http_client, 'exec_async') else {"state": "FAILED", "message": "不支持会话模式"}
-        return jsonify(result)
-    except Exception as e:
-        return jsonify({"state": "FAILED", "message": str(e)}), 500
+    """Retired raw session command entry; use governed actions."""
+    return gone_response()
 
 
 @app.route('/api/arthas/session/pull', methods=['POST'])
@@ -1611,8 +1579,24 @@ def get_profile_status(task_id: str):
 
     task = result['task']
     logs = []
-    if task.get('message'):
-        logs = [{"message": task['message'], "level": "info", "timestamp": task.get('updated_at', '')}]
+    workflow_logs = task.get('workflow_logs') or []
+    if workflow_logs:
+        logs = [
+            {
+                "time": entry.get("time", ""),
+                "level": entry.get("level", "info"),
+                "message": entry.get("message", ""),
+                "timestamp": entry.get("timestamp", ""),
+            }
+            for entry in workflow_logs
+        ]
+    elif task.get('message'):
+        logs = [{
+            "time": "",
+            "message": task['message'],
+            "level": "info",
+            "timestamp": task.get('updated_at', ''),
+        }]
 
     output_file = None
     if task.get('output_path'):
@@ -1625,6 +1609,8 @@ def get_profile_status(task_id: str):
         "duration": task.get('duration', 60),
         "progress": task.get('progress', 0),
         "message": task.get('message', ''),
+        "sampling_started_at": task.get('sampling_started_at', ''),
+        "elapsed_seconds": task.get('elapsed_seconds'),
         "output_file": output_file,
         "logs": logs,
         "created_at": task.get('created_at', ''),
@@ -1841,16 +1827,24 @@ def download_profiler_result(task_id: str):
     if task['status'] != 'completed':
         return jsonify({"error": "任务未完成"}), 400
     
-    # 从 output_path 字段获取文件路径
+    # output_path may be absolute, but the resolved file must stay under OUTPUT_DIR.
     output_path = task.get('output_path', '')
-    if output_path and Path(output_path).exists():
-        return send_file(str(output_path), as_attachment=True, download_name=Path(output_path).name)
-    
-    # output_path 为空或文件不存在，尝试多种方式查找
-    # 1. 按 task_id 匹配文件名
-    for f in OUTPUT_DIR.rglob(f"*{task_id}*"):
-        if f.is_file():
-            return send_file(str(f), as_attachment=True, download_name=f.name)
+    if output_path:
+        try:
+            managed_output = resolve_managed_path(OUTPUT_DIR, output_path, allow_absolute=True)
+        except ValueError:
+            return managed_path_forbidden_response()
+        if managed_output.is_file():
+            return send_file(str(managed_output), as_attachment=True, download_name=managed_output.name)
+
+    # output_path 为空或文件不存在，只在受管输出根内查找。
+    for candidate in OUTPUT_DIR.rglob(f"*{task_id}*"):
+        try:
+            managed_output = resolve_managed_path(OUTPUT_DIR, candidate, allow_absolute=True)
+        except ValueError:
+            continue
+        if managed_output.is_file():
+            return send_file(str(managed_output), as_attachment=True, download_name=managed_output.name)
     
     # 2. 按 pod_name + mode + 创建时间匹配
     pod_name = task.get('pod_name', '')
@@ -2102,6 +2096,78 @@ def monitor_events():
 # GC 日志
 # ═══════════════════════════════════════════════════════════════════════════════
 
+def _discover_gc_log_config(runner, namespace: str, pod_name: str, container: str) -> Dict:
+    """Discover GC log paths from the selected JVM, never from caller paths."""
+    if not pod_name:
+        raise ValueError('pod_name 必填')
+
+    rc, jps_out, _ = runner.exec_pod(
+        namespace, pod_name, container,
+        "jps -l 2>/dev/null || ps -ef 2>/dev/null | grep java | grep -v grep",
+        timeout=8,
+    )
+    pid = None
+    skip = {"arthas", "jps", "sun.tools.jps"}
+    if rc == 0:
+        for line in jps_out.strip().splitlines():
+            parts = line.strip().split(None, 1)
+            if len(parts) >= 1 and parts[0].isdigit():
+                desc = (parts[1] if len(parts) > 1 else "").lower()
+                if not any(key in desc for key in skip):
+                    pid = parts[0]
+                    break
+    if not pid:
+        raise ValueError('未找到 Java 进程')
+
+    _, cmdline, _ = runner.exec_pod(
+        namespace, pod_name, container,
+        f"cat /proc/{pid}/cmdline 2>/dev/null | tr '\\0' ' '",
+        timeout=5,
+    )
+    gc_flags = []
+    log_paths = []
+    stdout_gc = False
+    patterns = [
+        (r'(-Xloggc:(\S+))', 2),
+        (r'(-Xlog:[^:]*:file=([^:,\s]+))', 2),
+        (r'(-Xlog:[^:]*:(stdout|stderr))', 2),
+        (r'(-XX:\+Print\w*GC\w*)', None),
+        (r'(-verbose:gc)', None),
+    ]
+    for pattern, path_group in patterns:
+        for match in re.finditer(pattern, cmdline):
+            gc_flags.append(match.group(1).strip())
+            if path_group:
+                value = match.group(path_group)
+                if value in ('stdout', 'stderr'):
+                    stdout_gc = True
+                elif '/' in value:
+                    log_paths.append(value.strip())
+
+    if not log_paths and not stdout_gc:
+        scan_patterns = [
+            '/app/logs/gc*.log', '/app/logs/gc.log',
+            '/logs/gc*.log', '/var/log/gc.log',
+            '/tmp/gc*.log', '/home/admin/logs/gc.log',
+        ]
+        for pattern in scan_patterns:
+            rc2, out2, _ = runner.exec_pod(
+                namespace, pod_name, container,
+                f"ls {pattern} 2>/dev/null | head -3", timeout=5,
+            )
+            if rc2 == 0 and out2.strip():
+                log_paths.extend(out2.strip().splitlines())
+                break
+
+    return {
+        'pid': pid,
+        'cmdline': cmdline,
+        'gc_flags': gc_flags,
+        'log_paths': list(dict.fromkeys(log_paths)),
+        'stdout_gc': stdout_gc,
+    }
+
+
 @app.route('/api/gc/info', methods=['POST'])
 @login_required
 def gc_info():
@@ -2110,95 +2176,39 @@ def gc_info():
     runner, err = _make_runner(d.get('cluster_name', ''))
     if err:
         return jsonify({"error": err}), 400
-    
+
     ns = d.get('namespace', 'default')
     pod = d.get('pod_name', '')
     ctr = d.get('container', '')
-    
-    if not pod:
-        return jsonify({"error": "pod_name 必填"}), 400
-    
-    # 找 Java PID
-    rc, jps_out, _ = runner.exec_pod(ns, pod, ctr,
-        "jps -l 2>/dev/null || ps -ef 2>/dev/null | grep java | grep -v grep",
-        timeout=8)
-    
-    pid = None
-    skip = {"arthas", "jps", "sun.tools.jps"}
-    if rc == 0:
-        for line in jps_out.strip().splitlines():
-            parts = line.strip().split(None, 1)
-            if len(parts) >= 1 and parts[0].isdigit():
-                desc = (parts[1] if len(parts) > 1 else "").lower()
-                if not any(k in desc for k in skip):
-                    pid = parts[0]
-                    break
-    
-    if not pid:
-        return jsonify({"error": "未找到 Java 进程", "gc_flags": [], "log_paths": []}), 400
-    
-    # 读取 /proc/PID/cmdline
-    _, cmdline, _ = runner.exec_pod(ns, pod, ctr,
-        f"cat /proc/{pid}/cmdline 2>/dev/null | tr '\\0' ' '",
-        timeout=5)
-    
-    # 解析 GC 日志参数
-    import re as _re
-    gc_flags = []
-    log_paths = []
-    stdout_gc = False
-    
-    patterns = [
-        (r'(-Xloggc:(\S+))', 2),
-        (r'(-Xlog:[^:]*:file=([^:,\s]+))', 2),
-        (r'(-Xlog:[^:]*:(stdout|stderr))', 2),
-        (r'(-XX:\+Print\w*GC\w*)', None),
-        (r'(-verbose:gc)', None),
-    ]
-    
-    for pattern, path_grp in patterns:
-        for m in _re.finditer(pattern, cmdline):
-            gc_flags.append(m.group(1).strip())
-            if path_grp:
-                val = m.group(path_grp)
-                if val in ('stdout', 'stderr'):
-                    stdout_gc = True
-                elif '/' in val:
-                    log_paths.append(val.strip())
-    
-    # 扫描常见路径
-    if not log_paths and not stdout_gc:
-        scan_patterns = [
-            '/app/logs/gc*.log', '/app/logs/gc.log',
-            '/logs/gc*.log', '/var/log/gc.log',
-            '/tmp/gc*.log', '/home/admin/logs/gc.log',
-        ]
-        for p in scan_patterns:
-            rc2, out2, _ = runner.exec_pod(ns, pod, ctr,
-                f"ls {p} 2>/dev/null | head -3", timeout=5)
-            if rc2 == 0 and out2.strip():
-                log_paths.extend(out2.strip().splitlines())
-                break
-    
-    # 读取日志内容
+    try:
+        config = _discover_gc_log_config(runner, ns, pod, ctr)
+    except ValueError as exc:
+        return jsonify({"error": str(exc), "gc_flags": [], "log_paths": []}), 400
+
+    pid = config['pid']
+    cmdline = config['cmdline']
+    gc_flags = config['gc_flags']
+    log_paths = config['log_paths']
+    stdout_gc = config['stdout_gc']
     log_content = ""
     log_path_used = ""
-    
+
     if stdout_gc:
         log_content = "GC 输出到 stdout，请使用「Pod 监控 → 日志」标签查看容器日志"
         log_path_used = "stdout"
     elif log_paths:
         log_path_used = log_paths[0]
-        rc3, content_out, _ = runner.exec_pod(ns, pod, ctr,
-            f"tail -500 '{log_path_used}' 2>/dev/null || echo '__FILE_NOT_FOUND__'",
-            timeout=15)
+        rc3, content_out, _ = runner.exec_pod(
+            ns, pod, ctr,
+            f"tail -500 {shlex.quote(log_path_used)} 2>/dev/null || echo '__FILE_NOT_FOUND__'",
+            timeout=15,
+        )
         if rc3 == 0 and "__FILE_NOT_FOUND__" not in content_out:
             log_content = content_out
         else:
             log_content = f"文件不可读: {log_path_used}"
-    
+
     gc_enabled = bool(gc_flags or log_paths or stdout_gc)
-    
     return jsonify({
         "pid": pid,
         "gc_flags": gc_flags,
@@ -2227,21 +2237,30 @@ def _fetch_gc_log_to_temp(d: dict):
         return None, None, (jsonify({"error": err}), 400)
 
     log_path = d.get('log_path', '')
-    if not log_path:
+    if not isinstance(log_path, str) or not log_path.strip():
         return None, None, (jsonify({"error": "log_path 必填"}), 400)
 
     namespace = d.get('namespace', 'default')
     pod_name = d.get('pod_name', '')
     container = d.get('container', '')
+    try:
+        config = _discover_gc_log_config(runner, namespace, pod_name, container)
+    except ValueError as exc:
+        return None, None, (jsonify({"error": str(exc)}), 400)
+    if log_path.strip() not in config['log_paths']:
+        return None, None, (jsonify({
+            "error": "GC log path is not configured for the selected JVM.",
+            "reason_code": "managed_path_forbidden",
+        }), 403)
 
-    filename = os.path.basename(log_path)
+    filename = os.path.basename(log_path.strip())
     ts = datetime.now().strftime("%Y%m%d%H%M%S")
     pod_name_safe = pod_name[:40] if pod_name else "pod"
     local_name = f"gc-{pod_name_safe}-{ts}{Path(filename).suffix or '.log'}"
     tmp_dir = Path(tempfile.mkdtemp(prefix="gc_dl_"))
     local_path = str(tmp_dir / local_name)
 
-    rc, out, err2 = runner.cp_from_pod(namespace, pod_name, container, log_path, local_path)
+    rc, out, err2 = runner.cp_from_pod(namespace, pod_name, container, log_path.strip(), local_path)
     if rc != 0 or not os.path.exists(local_path):
         shutil.rmtree(str(tmp_dir), ignore_errors=True)
         return None, None, (jsonify({"error": f"下载失败: {err2 or out}"}), 500)
@@ -2328,129 +2347,29 @@ def gc_analyze():
 @app.route('/api/pod/files', methods=['POST'])
 @login_required
 def list_pod_files():
-    """列出 Pod 内文件"""
-    d = request.json or {}
-    runner, err = _make_runner(d.get('cluster_name', ''))
-    if err:
-        return jsonify({"error": err}), 400
-    
-    ns = d.get('namespace', 'default')
-    pod = d.get('pod_name', '')
-    container = d.get('container', '')
-    path = d.get('path', '/')
-    
-    rc, out, err = runner.exec_pod(ns, pod, container, f"ls -la {shlex.quote(path)} 2>/dev/null", timeout=10)
-    
-    if rc != 0:
-        return jsonify({"error": err or "无法列出文件"}), 400
-    
-    files = []
-    for line in out.splitlines()[1:]:
-        parts = line.split()
-        if len(parts) >= 9:
-            name = parts[-1]
-            mode = parts[0]
-            is_dir = mode.startswith('d')
-            files.append({
-                "name": name,
-                "path": f"{path.rstrip('/')}/{name}",
-                "is_dir": is_dir,
-                "mode": mode,
-                "size": parts[4],
-                "modified": " ".join(parts[5:8])
-            })
-    
-    return jsonify({"files": files, "path": path})
+    """Retired arbitrary Pod file browser; use governed evidence collection."""
+    return gone_response()
 
 
 @app.route('/api/pod/files/read', methods=['POST'])
 @login_required
 def read_pod_file():
-    """读取 Pod 内文件内容"""
-    d = request.json or {}
-    runner, err = _make_runner(d.get('cluster_name', ''))
-    if err:
-        return jsonify({"error": err}), 400
-    
-    ns = d.get('namespace', 'default')
-    pod = d.get('pod_name', '')
-    container = d.get('container', '')
-    path = d.get('path', '')
-    
-    if not path:
-        return jsonify({"error": "path 必填"}), 400
-    
-    rc, out, err = runner.exec_pod(ns, pod, container, f"cat {shlex.quote(path)}", timeout=30)
-    
-    if rc != 0:
-        return jsonify({"error": err or "读取失败"}), 400
-    
-    return jsonify({"content": out})
+    """Retired arbitrary Pod file reader."""
+    return gone_response()
 
 
 @app.route('/api/pod/files/download', methods=['POST'])
 @login_required
 def download_pod_file():
-    """从 Pod 下载文件"""
-    d = request.json or {}
-    runner, err = _make_runner(d.get('cluster_name', ''))
-    if err:
-        return jsonify({"error": err}), 400
-    
-    ns = d.get('namespace', 'default')
-    pod = d.get('pod_name', '')
-    container = d.get('container', '')
-    path = d.get('path', '')
-    
-    if not path:
-        return jsonify({"error": "path 必填"}), 400
-    
-    # 复制到临时目录
-    temp_dir = tempfile.mkdtemp()
-    local_path = os.path.join(temp_dir, os.path.basename(path))
-    
-    try:
-        rc, out, err = runner.cp_from_pod(ns, pod, container, path, local_path)
-        
-        if rc != 0:
-            return jsonify({"error": err or "下载失败"}), 400
-        
-        # 记录审计日志
-        from services.audit_service import AuditService
-        AuditService.log_file_downloaded(current_user.id, os.path.basename(path))
-        
-        return send_file(local_path, as_attachment=True)
-    finally:
-        shutil.rmtree(temp_dir, ignore_errors=True)
+    """Retired arbitrary Pod file downloader."""
+    return gone_response()
 
 
 @app.route('/api/pod/files/tail', methods=['POST'])
 @login_required
 def tail_pod_file():
-    """Tail Pod 内文件"""
-    d = request.json or {}
-    runner, err = _make_runner(d.get('cluster_name', ''))
-    if err:
-        return jsonify({"error": err, "content": ""}), 400
-    
-    ns = d.get('namespace', 'default')
-    pod = d.get('pod_name', '')
-    container = d.get('container', '')
-    path = d.get('path', '')
-    lines = int(d.get('lines', 200))
-    
-    if not path:
-        return jsonify({"error": "path 必填", "content": ""}), 400
-    
-    rc, out, err2 = runner.exec_pod(
-        ns, pod, container,
-        f"tail -n {lines} {shlex.quote(path)} 2>&1", timeout=10
-    )
-    
-    if rc != 0:
-        return jsonify({"error": out or err2, "content": ""})
-    
-    return jsonify({"content": out, "path": path})
+    """Retired arbitrary Pod file tailer."""
+    return gone_response()
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -2460,77 +2379,15 @@ def tail_pod_file():
 @app.route('/api/pod/exec', methods=['POST'])
 @login_required
 def pod_exec():
-    """在 Pod 内执行命令"""
-    d = request.json or {}
-    runner, err = _make_runner(d.get('cluster_name', ''))
-    if err:
-        return jsonify({"error": err, "stdout": "", "stderr": "", "rc": -1}), 400
-    
-    ns = d.get('namespace', 'default')
-    pod = d.get('pod_name', '')
-    container = d.get('container', '')
-    command = d.get('command', '').strip()
-    cwd = d.get('cwd', '').strip()
-    timeout = min(int(d.get('timeout', 30)), 60)
-    
-    if not pod or not command:
-        return jsonify({"error": "pod_name 和 command 必填", "stdout": "", "stderr": "", "rc": -1}), 400
-    
-    # 危险命令检测：阻止明显的破坏性操作
-    _DANGEROUS_PATTERNS = re.compile(
-        r'(?:;\s*(?:rm\s|mkfs\b|dd\s+if=|chmod\s|chown\s|shutdown\b|reboot\b|init\s+[06])'
-        r'|`[^`]*`|\$\([^)]*\)|\|\s*(?:rm\s|mkfs\b|dd\s+if=|shutdown\b|reboot\b)'
-        r'|&&\s*(?:rm\s|mkfs\b|dd\s+if=|chmod\s|chown\s|shutdown\b|reboot\b))',
-        re.IGNORECASE
-    )
-    if _DANGEROUS_PATTERNS.search(command):
-        return jsonify({"error": "命令包含不允许的危险操作", "stdout": "", "stderr": "", "rc": -1}), 400
-
-    if cwd and cwd != "/":
-        shell_cmd = f'cd {shlex.quote(cwd)} && ( {command} ); echo "__RC__=$?"'
-    else:
-        shell_cmd = f'( {command} ); echo "__RC__=$?"'
-    
-    rc_exec, raw_out, raw_err = runner.exec_pod(ns, pod, container, shell_cmd, timeout=timeout)
-    
-    rc_actual = rc_exec
-    out_clean = raw_out
-    if "__RC__=" in raw_out:
-        lines = raw_out.rsplit("__RC__=", 1)
-        out_clean = lines[0]
-        try:
-            rc_actual = int(lines[1].strip().splitlines()[0])
-        except (ValueError, IndexError):
-            pass
-    
-    return jsonify({
-        "stdout": out_clean,
-        "stderr": raw_err,
-        "rc": rc_actual,
-        "cwd": cwd,
-    })
+    """Retired arbitrary Pod shell entry."""
+    return gone_response()
 
 
 @app.route('/api/pod/exec/cwd', methods=['POST'])
 @login_required
 def pod_exec_cwd():
-    """获取 Pod 内当前工作目录"""
-    d = request.json
-    runner, err = _make_runner(d.get('cluster_name', ''))
-    if not runner:
-        return jsonify({"cwd": "/", "hostname": "", "user": "root"}), 400
-    
-    ns, pod, ctr = d.get('namespace', 'default'), d.get('pod_name', ''), d.get('container', '')
-    
-    _, cwd, _ = runner.exec_pod(ns, pod, ctr, "pwd 2>/dev/null || echo /", timeout=5)
-    _, host, _ = runner.exec_pod(ns, pod, ctr, "hostname 2>/dev/null || echo pod", timeout=5)
-    _, user, _ = runner.exec_pod(ns, pod, ctr, "whoami 2>/dev/null || echo root", timeout=5)
-    
-    return jsonify({
-        "cwd": cwd.strip() or "/",
-        "hostname": host.strip() or pod,
-        "user": user.strip() or "root",
-    })
+    """Retired raw Pod shell metadata entry."""
+    return gone_response()
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -2596,10 +2453,13 @@ def list_local_files():
 @login_required
 def download_local_file(filename: str):
     """下载本地输出文件（按用户隔离）"""
-    p = OUTPUT_DIR / filename
-    if not p.exists():
+    try:
+        p = resolve_managed_path(OUTPUT_DIR, filename)
+    except ValueError:
+        return managed_path_forbidden_response()
+    if not p.is_file():
         return jsonify({"error": "不存在"}), 404
-    
+
     # 非管理员检查文件归属
     if not current_user.is_admin:
         task = db.fetch_one(
@@ -2608,12 +2468,12 @@ def download_local_file(filename: str):
         )
         if not task:
             return jsonify({"error": "无权限"}), 403
-    
+
     # 记录审计日志
     from services.audit_service import AuditService
-    AuditService.log_file_downloaded(current_user.id, filename)
-    
-    return send_file(str(p), as_attachment=True, download_name=filename)
+    AuditService.log_file_downloaded(current_user.id, p.name)
+
+    return send_file(str(p), as_attachment=True, download_name=p.name)
 
 
 
@@ -2622,6 +2482,7 @@ def download_local_file(filename: str):
 # ═══════════════════════════════════════════════════════════════════════════════
 
 _runtime_services_initialized = False
+_anomaly_detector = None
 
 
 def initialize_runtime_services():
@@ -2639,6 +2500,7 @@ def initialize_runtime_services():
         from api.mcp_proxy import init_mcp_tables
         from api.ai_chat import init_ai_tables
         from api.task_center import start_task_scheduler
+        from services.agent_harness.evidence_delivery import get_evidence_delivery_service
 
         initialize_model_gateway(database=db)
         init_mcp_tables()
@@ -2646,6 +2508,7 @@ def initialize_runtime_services():
         OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
         _sync_clusters_to_db()
         start_task_scheduler()
+        get_evidence_delivery_service(db())
         _start_cleanup_scheduler()
         _start_anomaly_detector()
         _initialize_connection_runtime()
@@ -2661,10 +2524,48 @@ def initialize_runtime_services():
         raise
 
 
+def _cleanup_runtime_services():
+    global _anomaly_detector
+    detector = _anomaly_detector
+    _anomaly_detector = None
+    if detector is not None:
+        try:
+            detector.stop()
+        except Exception as e:
+            print(f"[CLEANUP] 停止异常检测引擎失败: {e}")
+    try:
+        from services.agent_harness.evidence_delivery import stop_evidence_delivery_service
+        stop_evidence_delivery_service(db())
+    except Exception as e:
+        print(f"[CLEANUP] 停止证据投递失败: {e}")
+    try:
+        from backend.pod_monitor import stop_all_metrics_polling
+        stop_all_metrics_polling()
+    except Exception as e:
+        print(f"[CLEANUP] 停止监控轮询失败: {e}")
+    try:
+        with _connections_lock:
+            entries = list(_connections.items())
+            _connections.clear()
+        for _, entry in entries:
+            conn = entry.get("conn") if isinstance(entry, dict) else None
+            if conn and hasattr(conn, "disconnect"):
+                conn.disconnect()
+    except Exception as e:
+        print(f"[CLEANUP] 清理活跃连接失败: {e}")
+    try:
+        from backend.app_context import get_connection_pool
+        pool = get_connection_pool()
+        if pool is not None:
+            pool.disconnect_all()
+    except Exception as e:
+        print(f"[CLEANUP] 清理 port-forward 进程失败: {e}")
+
+
 if __name__ == "__main__":
     import argparse
     import atexit
-    
+
     parser = argparse.ArgumentParser(description="K8s Arthas Tool Server")
     parser.add_argument("--port", type=int, default=Config.DEFAULT_PORT)
     parser.add_argument("--host", default=Config.DEFAULT_HOST)
@@ -2673,31 +2574,7 @@ if __name__ == "__main__":
     args = parser.parse_args()
     
     initialize_runtime_services()
-    # 注册退出清理钩子，释放所有 kubectl port-forward 进程
-    def _cleanup_port_forwards():
-        try:
-            from backend.pod_monitor import stop_all_metrics_polling
-            stop_all_metrics_polling()
-        except Exception as e:
-            print(f"[CLEANUP] 停止监控轮询失败: {e}")
-        try:
-            with _connections_lock:
-                entries = list(_connections.items())
-                _connections.clear()
-            for _, entry in entries:
-                conn = entry.get("conn") if isinstance(entry, dict) else None
-                if conn and hasattr(conn, "disconnect"):
-                    conn.disconnect()
-        except Exception as e:
-            print(f"[CLEANUP] 清理活跃连接失败: {e}")
-        try:
-            from backend.app_context import get_connection_pool
-            pool = get_connection_pool()
-            if pool is not None:
-                pool.disconnect_all()
-        except Exception as e:
-            print(f"[CLEANUP] 清理 port-forward 进程失败: {e}")
-    atexit.register(_cleanup_port_forwards)
+    atexit.register(_cleanup_runtime_services)
     # Stable secrets are validated by StartupPreflight before workers start.
     print(f"[START] K8s Arthas Tool v2026.03.23 -> http://{args.host}:{args.port}")
     app.run(

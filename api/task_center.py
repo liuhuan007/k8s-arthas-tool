@@ -49,6 +49,11 @@ from services.audit_service import AuditService
 from services.tool_distribution_gateway import tool_distribution_gateway
 from services.run_log_store import DEFAULT_RUN_LOG_ROOT, RunLogStore, build_result_payload
 from services.task_execution_gateway import TaskExecutionGateway, task_execution_metadata
+from services.agent_harness.runtime_config import evidence_automation_enabled
+from services.agent_harness.entry_safety import (
+    EntrySafetyDenied,
+    task_execution_denial,
+)
 
 
 task_bp = Blueprint('task_center', __name__, url_prefix='/api/tasks')
@@ -2397,6 +2402,15 @@ def _row_to_run(row: Dict[str, Any], include_logs: bool = False) -> Dict[str, An
     item['rendered_tool_command'] = item['params'].get('rendered_tool_command') or ''
     item['run_id'] = item.get('id')
     item['execution_id'] = item.get('id')
+    if isinstance(item.get('result'), dict):
+        result = item['result']
+        delivery_state = result.get('delivery_state') or result.get('_evidence_delivery')
+        if delivery_state:
+            item['evidence_delivery'] = {
+                'state': delivery_state,
+                'cycle': int(result.get('delivery_cycle', 1)),
+                'attempt_count': int(result.get('delivery_attempt_count', 0)),
+            }
     summary = item['result'].get('summary', {}) if isinstance(item.get('result'), dict) else {}
     if include_logs and item['execution_source'] == 'mcp_tool':
         item.pop('stdout', None)
@@ -2556,14 +2570,57 @@ def _error(message: str, status: int = 400, **extra):
     return jsonify(payload), status
 
 
+def _draft_execution_policy_denial(data: Dict[str, Any], *, trusted_agent_mcp: bool = False):
+    params = data.get('params') if isinstance(data.get('params'), dict) else {}
+    tool_option = data.get('tool_option') if isinstance(data.get('tool_option'), dict) else {}
+    source = (
+        data.get('execution_source')
+        or tool_option.get('source')
+        or params.get('execution_source')
+        or ('script_template' if data.get('template_id') or tool_option.get('template_id') else 'inline_script')
+    )
+    return task_execution_denial(
+        data.get('execution_mode') or 'node',
+        _normalize_execution_source(source),
+        trusted_agent_mcp=trusted_agent_mcp,
+    )
+
+
+def _require_draft_execution_policy(data: Dict[str, Any]):
+    denial = _draft_execution_policy_denial(data)
+    if denial:
+        raise EntrySafetyDenied(**denial)
+
+
+def _task_execution_policy_denial(task: Dict[str, Any]):
+    try:
+        metadata = task_execution_metadata(task)
+    except (TypeError, ValueError):
+        metadata = {}
+    return task_execution_denial(
+        task.get('execution_mode') or 'node',
+        metadata.get('execution_source'),
+        trusted_agent_mcp=bool(_GOVERNED_AGENT_EXECUTION.get()),
+    )
+
+
+def _require_task_execution_policy(task: Dict[str, Any]) -> None:
+    denial = _task_execution_policy_denial(task)
+    if denial:
+        raise _TaskSourceError(**denial)
+
+
 def _preflight_response(preflight: Dict[str, Any]):
     payload = dict(preflight or {})
     http_status = int(payload.pop('http_status', 200) or 200)
     if http_status >= 400:
+        reason_code = payload.get('reason_code')
+        extra = {'reason_code': reason_code} if reason_code else {}
         return _error(
             payload.get('message') or '任务预检未通过',
             http_status,
             preflight=payload,
+            **extra,
         )
     return jsonify({'ok': True, **payload})
 
@@ -3946,6 +4003,21 @@ def _ensure_diagnosis_capability_ready(task: Dict[str, Any], user_id: int) -> No
 
 
 def _preflight_task_definition(task: Dict[str, Any], user_id: int) -> Dict[str, Any]:
+    policy_denial = _task_execution_policy_denial(task)
+    if policy_denial:
+        return {
+            'can_run': False,
+            'status': 'invalid',
+            **policy_denial,
+            'http_status': 410,
+            'execution_source': (
+                _json_loads(task.get('params_json'), {}).get('execution_source')
+                if isinstance(_json_loads(task.get('params_json'), {}), dict)
+                else task.get('execution_source')
+            ),
+            'execution_mode': task.get('execution_mode') or 'node',
+            'requires_distribution': False,
+        }
     raw_metadata = task_execution_metadata(task)
     raw_execution_source = raw_metadata.get('execution_source')
     raw_execution_mode = task.get('execution_mode') or 'node'
@@ -4101,6 +4173,59 @@ def _preflight_task_definition(task: Dict[str, Any], user_id: int) -> Dict[str, 
     }
 
 
+_TERMINAL_TASK_STATUSES = {'success', 'succeeded', 'completed', 'failed', 'error', 'cancelled', 'timeout'}
+
+
+def _prepare_evidence_delivery(payload: Dict[str, Any]) -> Dict[str, Any]:
+    if _GOVERNED_AGENT_EXECUTION.get():
+        payload['_evidence_delivery'] = 'governed'
+        payload['delivery_state'] = 'governed'
+        return payload
+    if not evidence_automation_enabled():
+        return payload
+    payload['_evidence_delivery'] = 'pending'
+    payload['delivery_state'] = 'pending'
+    payload.setdefault('delivery_cycle', 1)
+    payload.setdefault('delivery_attempt_count', 0)
+    payload.setdefault('delivery_next_retry_at', 0)
+    return payload
+
+
+def _commit_terminal_task_log(
+    run_id: str,
+    updates: Dict[str, Any],
+    payload: Dict[str, Any],
+) -> tuple[Optional[Dict[str, Any]], bool]:
+    updates = dict(updates)
+    updates['result_json'] = _json_dumps(_prepare_evidence_delivery(payload))
+    with db.connection() as connection:
+        connection.execute('BEGIN IMMEDIATE')
+        row = connection.execute('SELECT * FROM task_logs WHERE id = ?', (run_id,)).fetchone()
+        if not row:
+            return None, False
+        record = dict(row)
+        if str(record.get('status') or '').lower() in _TERMINAL_TASK_STATUSES:
+            return record, False
+        assignments = ', '.join(f'{key} = ?' for key in updates)
+        connection.execute(
+            f'UPDATE task_logs SET {assignments} WHERE id = ?',
+            (*updates.values(), run_id),
+        )
+        record.update(updates)
+        return record, True
+
+
+def _deliver_task_run_evidence(run_id: str) -> None:
+    if _GOVERNED_AGENT_EXECUTION.get():
+        return
+    try:
+        from services.agent_harness.evidence_delivery import EvidenceDeliveryService
+
+        EvidenceDeliveryService(database=db).deliver_once(run_id)
+    except Exception:
+        log.exception('Task Center evidence delivery pending for run %s', run_id)
+
+
 def _finish_run_record(run_id: str, result: Dict[str, Any]) -> Dict[str, Any]:
     current = db.fetch_one(
         'SELECT status, execution_type, params_json, target_json FROM task_logs WHERE id = ?',
@@ -4114,19 +4239,22 @@ def _finish_run_record(run_id: str, result: Dict[str, Any]) -> Dict[str, Any]:
         result,
         include_output_preview=metadata.get('execution_source') not in {'mcp_tool', 'diagnosis_capability'},
     )
-    db.update('task_logs', {
+    record, transitioned = _commit_terminal_task_log(run_id, {
         'status': result['status'],
         'exit_code': result['exit_code'],
         'duration_ms': result['duration_ms'],
-        'result_json': _json_dumps(payload),
         'finished_at': _now_text(),
         'error_message': result['error_message'],
         'log_path': payload['log_ref']['path'],
-    }, 'id = ?', (run_id,))
-    return db.fetch_one('SELECT * FROM task_logs WHERE id = ?', (run_id,))
+    }, payload)
+    if transitioned:
+        _deliver_task_run_evidence(run_id)
+        return db.fetch_one('SELECT * FROM task_logs WHERE id = ?', (run_id,))
+    return record or db.fetch_one('SELECT * FROM task_logs WHERE id = ?', (run_id,))
 
 
 def _execute_task_definition(task: Dict[str, Any], user_id: int, execution_mode: str = 'manual') -> Dict[str, Any]:
+    _require_task_execution_policy(task)
     task = _bind_task_source_revision(task, user_id)
     if task_execution_metadata(task).get('execution_source') != 'mcp_tool':
         task = _prepare_task_for_execution(task, user_id)
@@ -4157,12 +4285,12 @@ def _audit_task_run(run_record: Dict[str, Any], task: Dict[str, Any], user_id: i
 
 def _create_failed_task_log(task_id: Optional[int], user_id: int, execution_mode: str, error_message: str) -> str:
     run_id = uuid.uuid4().hex
-    payload = _task_result_payload(run_id, {
+    payload = _prepare_evidence_delivery(_task_result_payload(run_id, {
         'status': 'failed',
         'stderr': error_message,
         'exit_code': 1,
         'error_message': error_message,
-    })
+    }))
     db.insert('task_logs', {
         'id': run_id,
         'task_id': task_id,
@@ -4179,6 +4307,7 @@ def _create_failed_task_log(task_id: Optional[int], user_id: int, execution_mode
         'error_message': error_message,
         'log_path': payload['log_ref']['path'],
     })
+    _deliver_task_run_evidence(run_id)
     return run_id
 
 
@@ -5735,6 +5864,32 @@ def _validate_definition_pod_target(target_payload: Any) -> Dict[str, str]:
     return target
 
 
+def _is_governed_agent_mcp_draft(data: Dict[str, Any], execution_source: Optional[str]) -> bool:
+    """Recognize the internal Agent draft shape; HTTP routes still reject MCP.
+
+    This keeps the existing Agent bridge callable without making request-body
+    fields a trust signal.  Actual MCP execution additionally requires the
+    process-local ``governed_agent_execution`` ContextVar in preflight/execute.
+    """
+    if execution_source != 'mcp_tool':
+        return False
+    params = data.get('params') if isinstance(data.get('params'), dict) else {}
+    snapshot = data.get('source_snapshot') if isinstance(data.get('source_snapshot'), dict) else {}
+    if snapshot.get('source') != 'mcp_tool':
+        snapshot = params.get('source_snapshot') if isinstance(params.get('source_snapshot'), dict) else {}
+    registration_id = snapshot.get('registration_id') or params.get('registration_id')
+    tool_name = snapshot.get('tool_name') or params.get('tool_name')
+    source_id = str(
+        data.get('source_id') or params.get('source_id') or snapshot.get('source_id') or ''
+    ).strip()
+    return (
+        snapshot.get('source') == 'mcp_tool'
+        and bool(registration_id)
+        and tool_name in _TASK_CENTER_MCP_TOOLS
+        and source_id == f'{registration_id}:{tool_name}'
+    )
+
+
 def _build_task_definition_payload(
     data: Dict[str, Any],
     user_id: Optional[int] = None,
@@ -5752,6 +5907,12 @@ def _build_task_definition_payload(
             'script_template' if template_id else 'inline_script'
         )
     )
+    policy_denial = _draft_execution_policy_denial(
+        data,
+        trusted_agent_mcp=_is_governed_agent_mcp_draft(data, execution_source),
+    )
+    if policy_denial:
+        return None, _error(policy_denial['message'], 410, reason_code=policy_denial['reason_code'])
     tool_package_id = _safe_int(data.get('tool_package_id') or tool_option.get('tool_package_id'))
     capability_id = _safe_int(data.get('capability_id') or tool_option.get('capability_id'))
     template_id = template_id or _safe_int(tool_option.get('template_id'))
@@ -5855,9 +6016,11 @@ def _build_task_definition_payload(
                     or package.get('install_path')
                     or ''
                 )
-            if not script_body and not template_id:
-                script_body = _build_tool_package_script(package, tool_params)
-                runtime = 'shell'
+            # A tool package is an authoritative executable source.  Caller
+            # script/template fields must never override its deterministic script.
+            script_body = _build_tool_package_script(package, tool_params)
+            template_id = None
+            runtime = 'shell'
         elif execution_source == 'script_template':
             template_id = resolved_source['template_id']
         elif execution_source == 'diagnosis_capability':
@@ -5933,6 +6096,10 @@ def _build_task_definition_payload(
 @login_required
 def create_definition():
     data = request.json or {}
+    try:
+        _require_draft_execution_policy(data)
+    except EntrySafetyDenied as exc:
+        return _error(str(exc), exc.status_code, reason_code=exc.reason_code)
     payload, error_response = _build_task_definition_payload(data, user_id=current_user.id)
     if error_response:
         return error_response
@@ -5951,6 +6118,10 @@ def update_definition(task_id: int):
     if not row:
         return _error('任务不存在或无权限', 404)
     data = request.json or {}
+    try:
+        _require_draft_execution_policy(data)
+    except EntrySafetyDenied as exc:
+        return _error(str(exc), exc.status_code, reason_code=exc.reason_code)
     payload, error_response = _build_task_definition_payload(data, user_id=current_user.id)
     if error_response:
         return error_response
@@ -6018,13 +6189,15 @@ def run_definition(task_id: int):
         return _error('任务不是 active 状态，不能执行')
     if not _validate_execution_mode(task.get('execution_mode') or 'node'):
         return _error('执行位置仅支持 node / pod')
-    # 安全限制：node 模式下在服务器本地执行脚本，仅限 admin
-    if task.get('execution_mode') == 'node' and not _is_admin_user():
-        return _error('Node 本机执行仅限管理员', 403)
 
     preflight = _preflight_task_definition(task, current_user.id)
     if not preflight.get('can_run'):
-        return _error(preflight.get('message') or '任务预检未通过，不能执行', 409, preflight=preflight)
+        return _error(
+            preflight.get('message') or '任务预检未通过，不能执行',
+            int(preflight.get('http_status', 409) or 409),
+            reason_code=preflight.get('reason_code'),
+            preflight=preflight,
+        )
 
     run = _execute_task_definition(task, current_user.id)
     return jsonify({'ok': True, 'run': _row_to_run(run, include_logs=True)})
@@ -6110,6 +6283,28 @@ def download_run_log(run_id: str):
         download_name=f'{_safe_run_id(run_id)}-execution.log',
         mimetype='text/plain; charset=utf-8',
     )
+
+
+@task_bp.route('/runs/<run_id>/evidence/redrive', methods=['POST'])
+@login_required
+def redrive_run_evidence(run_id: str):
+    if not _is_admin_user():
+        return _error('仅管理员可重驱证据投递', 403)
+    body = request.get_json(silent=True) or {}
+    reason = body.get('reason') if isinstance(body, dict) else ''
+    if not isinstance(reason, str) or not reason.strip():
+        return _error('证据投递重驱原因不能为空', 400)
+    from services.agent_harness.evidence_delivery import get_evidence_delivery_service
+
+    try:
+        delivery = get_evidence_delivery_service(db).redrive(
+            _safe_run_id(run_id), operator_id=current_user.id, reason=reason,
+        )
+    except LookupError:
+        return _error('执行记录不存在', 404)
+    except ValueError as exc:
+        return _error(str(exc), 400)
+    return jsonify({'ok': True, 'run_id': run_id, 'delivery': delivery})
 
 
 @task_bp.route('/runs/<run_id>/artifacts', methods=['GET'])
@@ -6269,12 +6464,18 @@ def cancel_task_run(run_id: str):
     if row.get('status') not in ('pending', 'running'):
         return _error('当前状态不可取消', 400)
 
-    db.update(
-        'task_logs',
-        {'status': 'cancelled', 'finished_at': _now_text(), 'error_message': '用户取消执行'},
-        'id = ?',
-        (run_id,),
-    )
+    payload = _json_loads(row.get('result_json'), {})
+    if not isinstance(payload, dict):
+        payload = {}
+    payload['cancelled_by'] = current_user.id
+    payload['cancel_reason'] = '用户取消执行'
+    record, transitioned = _commit_terminal_task_log(run_id, {
+        'status': 'cancelled',
+        'finished_at': _now_text(),
+        'error_message': '用户取消执行',
+    }, payload)
+    if transitioned:
+        _deliver_task_run_evidence(run_id)
 
     # 通知 DiagnosisExecutorPool 设置取消信号（加速场景方案步骤中断）
     try:
@@ -6390,6 +6591,9 @@ def create_schedule():
     )
     if not task:
         return _error('任务不存在、无权限或已停用', 404)
+    policy_denial = _task_execution_policy_denial(task)
+    if policy_denial:
+        return _error(policy_denial['message'], 410, reason_code=policy_denial['reason_code'])
 
     now = _now_text()
     next_run_at = _compute_next_run_at(interval_seconds, now)
@@ -6445,6 +6649,17 @@ def update_schedule(schedule_id: int):
         if updates.get('status', row['status']) == 'active':
             updates['next_run_at'] = _compute_next_run_at(updates['interval_seconds'])
 
+    if updates.get('status', row['status']) == 'active':
+        task = db.fetch_one(
+            'SELECT * FROM task_definitions WHERE id = ? AND created_by = ? AND status = ?',
+            (row['task_id'], current_user.id, 'active'),
+        )
+        if not task:
+            return _error('任务不存在、无权限或已停用', 404)
+        policy_denial = _task_execution_policy_denial(task)
+        if policy_denial:
+            return _error(policy_denial['message'], 410, reason_code=policy_denial['reason_code'])
+
     db.update('task_schedules', updates, 'id = ?', (schedule_id,))
     row = db.fetch_one('SELECT * FROM task_schedules WHERE id = ?', (schedule_id,))
     return jsonify({'ok': True, 'schedule': _row_to_schedule(row)})
@@ -6489,27 +6704,33 @@ def _run_due_schedules_once() -> int:
 
         user_id = schedule.get('user_id') or task.get('created_by') or 0
         _sched_log.info('调度 %s 触发: task=%s user=%s', schedule['id'], task['id'], user_id)
-        try:
-            prepared_task = _prepare_task_for_execution(task, user_id)
-            preflight = _preflight_task_definition(prepared_task, user_id)
-        except (PermissionError, ValueError) as exc:
-            _sched_log.warning('调度 %s 预检异常，跳过执行: %s', schedule['id'], exc)
-        except Exception as exc:
-            _sched_log.error('调度 %s 预检异常: %s', schedule['id'], exc)
-            _create_failed_task_log(task.get('id'), user_id, 'scheduled', str(exc))
+        policy_denial = _task_execution_policy_denial(task)
+        if policy_denial:
+            # Safety denials advance the schedule but never prepare a runner or
+            # create a failed task_log/evidence record.
+            preflight = {'can_run': False, **policy_denial}
         else:
-            if not preflight.get('can_run'):
-                _sched_log.warning(
-                    '调度 %s 预检未通过，跳过执行: %s',
-                    schedule['id'],
-                    preflight.get('message') or preflight.get('status') or 'unknown',
-                )
+            try:
+                prepared_task = _prepare_task_for_execution(task, user_id)
+                preflight = _preflight_task_definition(prepared_task, user_id)
+            except (PermissionError, ValueError) as exc:
+                _sched_log.warning('调度 %s 预检异常，跳过执行: %s', schedule['id'], exc)
+            except Exception as exc:
+                _sched_log.error('调度 %s 预检异常: %s', schedule['id'], exc)
+                _create_failed_task_log(task.get('id'), user_id, 'scheduled', str(exc))
             else:
-                try:
-                    _execute_task_definition(prepared_task, user_id, execution_mode='scheduled')
-                except Exception as exc:
-                    _sched_log.error('调度 %s 执行异常: %s', schedule['id'], exc)
-                    _create_failed_task_log(task.get('id'), user_id, 'scheduled', str(exc))
+                if not preflight.get('can_run'):
+                    _sched_log.warning(
+                        '调度 %s 预检未通过，跳过执行: %s',
+                        schedule['id'],
+                        preflight.get('message') or preflight.get('status') or 'unknown',
+                    )
+                else:
+                    try:
+                        _execute_task_definition(prepared_task, user_id, execution_mode='scheduled')
+                    except Exception as exc:
+                        _sched_log.error('调度 %s 执行异常: %s', schedule['id'], exc)
+                        _create_failed_task_log(task.get('id'), user_id, 'scheduled', str(exc))
 
         next_run = _compute_next_run_at(schedule['interval_seconds'])
         db.update('task_schedules', {
@@ -6651,16 +6872,17 @@ def _update_task_log_success(run_id: str, result: Dict[str, Any]) -> Optional[Di
     normalized_result = dict(result)
     normalized_result['status'] = status
     payload = _task_result_payload(run_id, normalized_result, append_log=True)
-    db.update('task_logs', {
+    record, transitioned = _commit_terminal_task_log(run_id, {
         'status': status,
-        'result_json': _json_dumps(payload),
         'exit_code': payload.get('exit_code'),
         'duration_ms': result.get('duration_ms', result.get('total_duration_ms', 0)),
         'finished_at': _now_text(),
         'error_message': result.get('error_message') or result.get('error') or '',
         'log_path': payload['log_ref']['path'],
-    }, 'id = ?', (run_id,))
-    return db.fetch_one('SELECT * FROM task_logs WHERE id = ?', (run_id,))
+    }, payload)
+    if transitioned:
+        _deliver_task_run_evidence(run_id)
+    return record or db.fetch_one('SELECT * FROM task_logs WHERE id = ?', (run_id,))
 
 
 def _update_task_log_failed(run_id: str, error: Any) -> Optional[Dict[str, Any]]:
@@ -6673,15 +6895,16 @@ def _update_task_log_failed(run_id: str, error: Any) -> Optional[Dict[str, Any]]
         'exit_code': 1,
         'error_message': str(error),
     }, append_log=True)
-    db.update('task_logs', {
+    record, transitioned = _commit_terminal_task_log(run_id, {
         'status': 'failed',
-        'result_json': _json_dumps(payload),
         'exit_code': 1,
         'error_message': str(error),
         'finished_at': _now_text(),
         'log_path': payload['log_ref']['path'],
-    }, 'id = ?', (run_id,))
-    return db.fetch_one('SELECT * FROM task_logs WHERE id = ?', (run_id,))
+    }, payload)
+    if transitioned:
+        _deliver_task_run_evidence(run_id)
+    return record or db.fetch_one('SELECT * FROM task_logs WHERE id = ?', (run_id,))
 
 
 def _is_task_log_cancelled(run_id: str) -> bool:
@@ -6864,6 +7087,140 @@ def _run_diagnosis_execution(
         raise
 
 
+class GovernedExecutionError(Exception):
+    """Typed failure of the governed capability chain; ``status`` is the HTTP status to return."""
+
+    def __init__(self, message: str, status: int = 409):
+        super().__init__(message)
+        self.status = status
+
+
+def governed_capability_execution(capability_id, connection_id, params, user) -> tuple[Any, int]:
+    """authorization → availability → SafetyGate → one Task Center run → Evidence.
+
+    The only capability execution chain in the codebase; the Task Center entry and the
+    orchestrator compatibility adapters both delegate here so no adapter can mint a
+    parallel execution path.
+    """
+    if not capability_id:
+        raise GovernedExecutionError('capability_id 不能为空', 400)
+    if not connection_id:
+        raise GovernedExecutionError('connection_id 不能为空', 400)
+
+    capability = db.fetch_one('SELECT * FROM diagnosis_capabilities WHERE id = ?', (capability_id,))
+    if not capability:
+        raise GovernedExecutionError('诊断能力不存在', 404)
+
+    if not AuthorizationService.can_access_capability(user, capability):
+        raise GovernedExecutionError('无权执行该诊断能力', 403)
+
+    extension = load_extension(capability['category'], capability_id)
+    error = ParameterValidator.validate(capability.get('parameters_schema', '{}'), params)
+    if error:
+        raise GovernedExecutionError(error, 400)
+
+    connection = db.fetch_one('SELECT * FROM connections WHERE id = ?', (connection_id,))
+    if not connection:
+        raise GovernedExecutionError('连接不存在', 404)
+    if connection.get('owner_user_id') != user.id and not getattr(user, 'is_admin', False):
+        raise GovernedExecutionError('无权使用该连接', 403)
+
+    try:
+        _ensure_connection_ready_for_capability(connection, capability)
+    except ValueError as exc:
+        raise GovernedExecutionError(str(exc), 409) from exc
+
+    from backend.core.diagnosis_executor_pool import ConcurrencyError
+
+    from api import agent as agent_api
+    try:
+        event, session_id = agent_api.execute_selected_capability(
+            capability,
+            connection,
+            params,
+            user.id,
+            connection_id=connection_id,
+            confirmed=False,
+        )
+    except ConcurrencyError as exc:
+        raise GovernedExecutionError(str(exc), 429) from exc
+    except PermissionError as exc:
+        raise GovernedExecutionError(str(exc), 403) from exc
+    except ValueError as exc:
+        raise GovernedExecutionError(str(exc), 409) from exc
+
+    return _governed_execution_response(event, session_id, capability)
+
+
+def _governed_execution_response(event, session_id, capability) -> tuple[Any, int]:
+    """Map the terminal governed event onto the §8.2 body: run_id / status / evidence_refs / artifacts."""
+    payload = event.payload or {}
+    if event.event_type == 'need_confirmation':
+        return (
+            {
+                'ok': False,
+                'status': 'needs_confirmation',
+                'session_id': session_id,
+                'action_id': event.action_id,
+                'risk_level': payload.get('risk_level') or capability.get('risk_level'),
+                'message': payload.get('reason') or '该诊断动作需要人工确认后执行',
+                'error': payload.get('reason') or '该诊断动作需要人工确认后执行',
+                'capability_id': capability.get('id'),
+            },
+            409,
+        )
+    if event.event_type == 'tool_start' and event.status == 'running':
+        return (
+            {
+                'ok': True,
+                'run_id': event.run_id,
+                'execution_id': event.run_id,
+                'status': 'running',
+                'evidence_refs': [],
+                'artifacts': [],
+            },
+            200,
+        )
+    if event.event_type != 'evidence':
+        raise GovernedExecutionError(payload.get('reason') or '诊断执行失败', 409)
+
+    evidence_items = payload.get('evidence_items') or []
+    base = evidence_items[0] if evidence_items and isinstance(evidence_items[0], dict) else {}
+    summary = base.get('summary') if isinstance(base.get('summary'), dict) else {}
+    status = 'success' if base.get('status') == 'success' else (base.get('status') or 'failed')
+    artifacts = payload.get('artifacts') or []
+    evidence_refs = [
+        item.get('evidence_id') for item in evidence_items
+        if isinstance(item, dict) and item.get('evidence_id')
+    ]
+    result = {
+        'status': status,
+        'stdout': str(summary.get('stdout') or ''),
+        'stderr': str(summary.get('stderr') or ''),
+        'error_message': str(summary.get('error') or base.get('error') or ''),
+        'evidence_items': evidence_items,
+        'artifacts': artifacts,
+        'log_path': payload.get('log_path') or '',
+        'session_id': session_id,
+    }
+    run_id = event.run_id or payload.get('run_id')
+    body = {
+        'ok': status == 'success',
+        'run_id': run_id,
+        'execution_id': run_id,
+        'log_id': run_id,
+        'session_id': session_id,
+        'status': status,
+        'evidence_refs': evidence_refs,
+        'artifacts': artifacts,
+        'result': result,
+    }
+    if status != 'success':
+        body['error'] = result['error_message'] or '诊断执行失败'
+        return body, 409
+    return body, 200
+
+
 @task_bp.route('/diagnosis/execute', methods=['POST'])
 @login_required
 def execute_diagnosis():
@@ -6873,89 +7230,11 @@ def execute_diagnosis():
     params = data.get('params') or {}
     connection_id = data.get('connection_id')
 
-    if not capability_id:
-        return _error('capability_id 不能为空')
-    if not connection_id:
-        return _error('connection_id 不能为空')
-
-    capability = db.fetch_one('SELECT * FROM diagnosis_capabilities WHERE id = ?', (capability_id,))
-    if not capability:
-        return _error('诊断能力不存在', 404)
-
-    if not AuthorizationService.can_access_capability(current_user, capability):
-        return _error('无权执行该诊断能力', 403)
-
-    extension = load_extension(capability['category'], capability_id)
-    error = ParameterValidator.validate(capability.get('parameters_schema', '{}'), params)
-    if error:
-        return _error(error)
-
-    connection = db.fetch_one('SELECT * FROM connections WHERE id = ?', (connection_id,))
-    if not connection:
-        return _error('连接不存在', 404)
-    if connection.get('owner_user_id') != current_user.id and not getattr(current_user, 'is_admin', False):
-        return _error('无权使用该连接', 403)
-
     try:
-        _ensure_connection_ready_for_capability(connection, capability)
-        active_conn = _get_active_arthas_connection(connection_id, connection)
-    except ValueError as exc:
-        return _error(str(exc), 409)
-
-    from backend.core.diagnosis_executor_pool import get_diagnosis_executor_pool, ConcurrencyError
-
-    run_id = uuid.uuid4().hex
-    rendered_command = _resolve_rendered_command(capability, extension, params)
-    pool = get_diagnosis_executor_pool()
-    try:
-        submit_result = pool.submit_diagnosis(
-            connection_id=connection_id,
-            capability_id=capability_id,
-            params=params,
-            user_id=current_user.id,
-            execution_id=run_id,
-        )
-    except ConcurrencyError as exc:
-        return _error(str(exc), 429)
-
-    if not submit_result.get('ok'):
-        return _error(submit_result.get('error', '提交失败'))
-
-    _create_task_log_for_diagnosis(
-        run_id=run_id,
-        capability=capability,
-        extension=extension,
-        connection=connection,
-        params=params,
-        user_id=current_user.id,
-        rendered_command=rendered_command,
-    )
-
-    cleanup = submit_result['cleanup']
-    cancel_event = submit_result.get('cancel_event')
-    if capability['category'] in ('scenario', 'ai'):
-        thread = threading.Thread(
-            target=lambda: _run_diagnosis_execution(
-                run_id, connection_id, capability, extension, params,
-                active_conn, connection, current_user.id, cleanup,
-                cancel_event=cancel_event,
-            ),
-            name=f'diagnosis-{run_id[:8]}',
-            daemon=True,
-        )
-        thread.start()
-        return jsonify({'ok': True, 'run_id': run_id, 'execution_id': run_id, 'status': 'running'})
-
-    try:
-        result = _run_diagnosis_execution(
-            run_id, connection_id, capability, extension, params,
-            active_conn, connection, current_user.id, cleanup,
-            cancel_event=cancel_event,
-        )
-    except Exception as exc:
-        return _error(f'诊断执行失败: {str(exc)}', 500)
-
-    return jsonify({'ok': True, 'run_id': run_id, 'execution_id': run_id, 'log_id': run_id, 'result': result})
+        body, status = governed_capability_execution(capability_id, connection_id, params, current_user)
+    except GovernedExecutionError as exc:
+        return _error(str(exc), exc.status)
+    return jsonify(body), status
 
 
 @task_bp.route('/diagnosis/executions/<run_id>/status', methods=['GET'])
@@ -7016,6 +7295,11 @@ def _execute_scenario(capability, extension, params, connection, run_id=None, ca
     steps = extension.get('steps', [])
     if not steps:
         raise ValueError('场景方案未配置步骤')
+
+    if (capability.get('risk_level') or 'low') in ('medium', 'high'):
+        raise ValueError(
+            '场景包含中/高风险步骤，需人工确认后才能执行（confirmation required）'
+        )
 
     # 执行步骤（支持跨步数据传递）
     step_outputs = {}

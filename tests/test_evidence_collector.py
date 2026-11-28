@@ -350,6 +350,9 @@ def test_task_evidence_requires_owner_real_times_and_all_action_anchors():
         ({"stdout": "raw output"}, {}, {}),
         ({"stderr": "raw error"}, {}, {}),
         ({}, {"rawOutput": "raw output"}, {}),
+        ({}, {"summary": {"rawOutput": "raw output"}}, {}),
+        ({}, {"summary": {"command": "kubectl get pods"}}, {}),
+        ({}, {"summary": {"stderr": {"secret": "credential"}}}, {}),
         ({}, {}, {"params": {"command": "kubectl get pods"}}),
         ({"secret": "credential"}, {}, {}),
     ],
@@ -676,3 +679,177 @@ def test_task_run_rejects_conflicting_target_and_scope_aliases():
     )
     with pytest.raises(ValueError, match="target|scope"):
         EvidenceCollector(owner_id=7).from_task_run(_run(), action, _scope())
+
+
+def _resolved_pod_scope():
+    return DiagnosisScope(
+        scope_type="pod",
+        cluster_name="prod",
+        namespace="orders",
+        pod_name="orders-1",
+        container_name="orders",
+        runtime_target={
+            "status": "resolved",
+            "source": "live",
+            "connection_status": "ready",
+            "connection_id": "prod/orders/orders-1",
+            "cluster_name": "prod",
+            "namespace": "orders",
+            "pod_name": "orders-1",
+            "container_name": "orders",
+            "java_pid": 10,
+            "local_port": 32512,
+            "level": "arthas",
+        },
+    )
+
+
+def test_task_run_accepts_resolved_runtime_target_with_connection_status():
+    scope = _resolved_pod_scope()
+    action = _action(target=scope.to_dict(), scope=scope.to_dict())
+    items = EvidenceCollector(owner_id=7).from_task_run(_run(), action, scope)
+    assert items[0].status == "success"
+    assert items[0].target_snapshot["connection_id"] == "prod/orders/orders-1"
+    assert items[0].target_snapshot["java_pid"] == 10
+
+
+def test_task_run_target_snapshot_does_not_leak_runtime_lifecycle_fields():
+    scope = _resolved_pod_scope()
+    action = _action(target=scope.to_dict(), scope=scope.to_dict())
+    items = EvidenceCollector(owner_id=7).from_task_run(_run(), action, scope)
+    snapshot = dict(items[0].target_snapshot)
+    assert "runtime_target" not in snapshot
+    for key in snapshot:
+        assert "connection" not in key or key == "connection_id", key
+        assert key not in {"status", "source", "level"}, key
+
+
+# --- Arthas MCP headline facts (defect C: real tool output only lived in execution.log) ---
+
+_CPU_STEP_BY_EXPECTATION = {
+    "top_cpu_threads": "cpu.thread_top",
+    "thread_stacks": "cpu.thread_stack",
+    "jvm_overview": "cpu.jvm_overview",
+    "gc_summary": "cpu.jvm_info",
+}
+
+
+def _mcp_action(source_name, expectation):
+    return _action(
+        plan_step_id=_CPU_STEP_BY_EXPECTATION[expectation],
+        execution_source="mcp_tool",
+        source_id=f"1:{source_name}",
+        source_name=source_name,
+        evidence_expectation=[expectation],
+    )
+
+
+_THREAD_TOP_LOG = (
+    "run_id: run-1\n[command]\nmcp:thread_top\n[stdout]\n"
+    '{"command": "thread -n 10", "results": [{"type": "thread", "busyThreads": ['
+    '{"name": "arthas-command-execute", "cpu": 0.96, "stackTrace": [{"className": "sun.management.ThreadImpl", "methodName": "dumpThreads0", "lineNumber": -2}]},'
+    '{"name": "http-nio-8080-exec-3", "cpu": 41.7, "stackTrace": [{"className": "com.seeyon.ctp.affair.manager.AffairManagerImpl", "methodName": "getAffairs", "lineNumber": 212}]}'
+    "]}]}\n[stderr]\n\n"
+)
+
+_DASHBOARD_LOG = (
+    "run_id: run-1\n[command]\nmcp:jvm_dashboard\n[stdout]\n"
+    '{"command": "dashboard -n 1", "results": [{"type": "dashboard", '
+    '"gcInfos": [{"collectionCount": 690, "collectionTime": 29900}], '
+    '"memoryInfo": {"heap": [{"name": "heap", "used": 899152688, "max": 2147483648}]}, '
+    '"runtimeInfo": {"systemLoadAverage": 1.83}, "threads": [{"cpu": 0.0}, {"cpu": 0.0}]}]}\n[stderr]\n\n'
+)
+
+
+def _run_without_summary(log_path="run-1/execution.log"):
+    return _run(
+        log_path=log_path,
+        result_json={
+            "status": "success",
+            "message": "MCP tool thread_top completed",
+            "artifacts": [],
+            "log_ref": {"path": log_path},
+        },
+    )
+
+
+def test_mcp_thread_top_evidence_carries_parsed_headline_facts_and_summary():
+    logs = {"run-1/execution.log": _THREAD_TOP_LOG}
+    collector = EvidenceCollector(owner_id=7, log_reader=logs.__getitem__)
+
+    items = collector.from_task_run(
+        _run_without_summary(), _mcp_action("thread_top", "top_cpu_threads"), _scope()
+    )
+
+    attrs = items[0].attributes
+    assert items[0].summary == (
+        "thread -n: 1 busy application threads, top 'http-nio-8080-exec-3' cpu=41.7% "
+        "at com.seeyon.ctp.affair.manager.AffairManagerImpl.getAffairs(line 212)"
+    )
+    assert attrs["headline_top_thread_name"] == "http-nio-8080-exec-3"
+    assert attrs["headline_top_thread_cpu_percent"] == 41.7
+    assert attrs["headline_app_thread_count"] == 1
+    assert attrs["log_path"] == "run-1/execution.log"
+    round_tripped = Evidence.from_dict(items[0].to_dict())
+    assert round_tripped.attributes["headline_top_thread_cpu_percent"] == 41.7
+
+
+def test_mcp_dashboard_evidence_carries_heap_and_gc_headlines():
+    logs = {"run-1/execution.log": _DASHBOARD_LOG}
+    collector = EvidenceCollector(owner_id=7, log_reader=logs.__getitem__)
+
+    items = collector.from_task_run(
+        _run_without_summary(), _mcp_action("jvm_dashboard", "jvm_overview"), _scope()
+    )
+
+    assert items[0].summary == (
+        "dashboard: heap 857MB used (41.9%), gc count=690 total 29900ms, threads=2, system load=1.83"
+    )
+    assert items[0].attributes["headline_heap_used_percent"] == 41.9
+    assert items[0].attributes["headline_system_load_average"] == 1.83
+
+
+def test_unparseable_log_keeps_generic_summary_and_never_invents_facts():
+    logs = {"run-1/execution.log": "run_id: run-1\n[command]\nmcp:thread_top\n[stdout]\nnot json\n[stderr]\n"}
+    collector = EvidenceCollector(owner_id=7, log_reader=logs.__getitem__)
+
+    items = collector.from_task_run(
+        _run_without_summary(), _mcp_action("thread_top", "top_cpu_threads"), _scope()
+    )
+
+    assert items[0].summary == "Task Center run run-1 finished with status success"
+    assert not [key for key in items[0].attributes if key.startswith("headline_")]
+
+
+def test_missing_or_unreadable_log_does_not_block_evidence():
+    def missing(path):
+        raise FileNotFoundError(path)
+
+    collector = EvidenceCollector(owner_id=7, log_reader=missing)
+    items = collector.from_task_run(
+        _run_without_summary(), _mcp_action("thread_top", "top_cpu_threads"), _scope()
+    )
+
+    assert items[0].status == "success"
+    assert items[0].summary == "Task Center run run-1 finished with status success"
+
+
+def test_explicit_result_summary_wins_over_parsed_log_summary():
+    logs = {"run-1/execution.log": _THREAD_TOP_LOG}
+    collector = EvidenceCollector(owner_id=7, log_reader=logs.__getitem__)
+    run = _run_without_summary()
+    run["result_json"]["summary"] = "curated upstream summary"
+
+    items = collector.from_task_run(run, _mcp_action("thread_top", "top_cpu_threads"), _scope())
+
+    assert items[0].summary == "curated upstream summary"
+    assert items[0].attributes["headline_top_thread_name"] == "http-nio-8080-exec-3"
+
+
+def test_collector_without_log_reader_preserves_existing_behaviour():
+    items = EvidenceCollector(owner_id=7).from_task_run(
+        _run_without_summary(), _mcp_action("thread_top", "top_cpu_threads"), _scope()
+    )
+
+    assert items[0].summary == "Task Center run run-1 finished with status success"
+    assert "headline_top_thread_name" not in items[0].attributes

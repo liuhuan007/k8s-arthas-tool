@@ -946,7 +946,7 @@ def test_profiler_preflight_is_ready_only_for_fixed_authoritative_cpu_parameters
         )
 
     assert direct["can_run"] is False
-    assert direct["reason_code"] == "execution_adapter_missing"
+    assert direct["reason_code"] == "free_form_execution_forbidden"
     assert ready["can_run"] is True
     assert ready["status"] == "ready"
     assert invalid_duration["can_run"] is False

@@ -13,6 +13,7 @@ from typing import Any, Dict, Iterable, Optional
 DEFAULT_RUN_LOG_ROOT = Path('data/task-logs')
 MAX_STREAM_PREVIEW_BYTES = 2000
 MAX_LOG_PREVIEW_BYTES = 4096
+MAX_LOG_TEXT_BYTES = 2 * 1024 * 1024
 MAX_RESULT_JSON_BYTES = 16 * 1024
 _MAX_ARTIFACT_REFS = 50
 _MAX_ARTIFACT_FIELD_BYTES = 512
@@ -165,6 +166,16 @@ class RunLogStore:
         truncated = len(data) > max_bytes
         preview = data[:max_bytes].decode('utf-8', errors='replace')
         return {'text': preview, 'truncated': truncated, 'max_bytes': max_bytes}
+
+    def read_text(self, log_path: Any, max_bytes: int = MAX_LOG_TEXT_BYTES) -> str:
+        resolved = self.resolve_log_path(log_path)
+        if not resolved.is_file():
+            raise FileNotFoundError(str(resolved))
+        with resolved.open('rb') as handle:
+            data = handle.read(max_bytes + 1)
+        if len(data) > max_bytes:
+            raise ValueError('execution log exceeds text read limit')
+        return data.decode('utf-8', errors='replace')
 
 
 def build_result_payload(

@@ -94,14 +94,7 @@ def test_hotfix_api_requires_authentication():
 
 
 def test_hotfix_api_redefine_requires_login(client):
-    """redefine 是登录态端点。
-
-    注意：redefine 的独立二次确认是被**有意移除**的（api/hotfix.py 中
-    "去掉 confirm 验证,直接执行"，与 arthas_executor 将 redefine 移出
-    _HIGH_RISK_COMMANDS 同源）。热替换的安全边界由登录态 + 连接属主校验
-    (_get_connection 的 owner_user_id 检查) + 审计日志共同承担。若将来要恢复
-    显式确认，应同时恢复本测试对确认位的断言，而不是只改产品代码。
-    """
+    """redefine 是登录态端点，真实执行还必须绑定持久化高风险动作与确认。"""
     response = client.post("/api/hotfix/redefine", json={
         "connection_id": "prod/orders/orders-1",
         "class_file_path": "/tmp/x.class",

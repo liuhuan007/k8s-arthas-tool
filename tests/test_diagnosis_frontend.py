@@ -823,6 +823,71 @@ class TestDiagnosisCss:
         content = (STATIC_DIR / 'css' / 'components' / 'diagnosis.css').read_text(encoding='utf-8')
         assert '.multi-step-results' in content
 
+    def test_agent_workbench_surfaces_follow_theme_tokens(self):
+        """诊断工作台不在浅色主题保留硬编码深色面板"""
+        content = (STATIC_DIR / 'css' / 'components' / 'diagnosis.css').read_text(encoding='utf-8')
+        start = content.index('.diagnosis-agent-scope,')
+        end = content.index('\n}', start) + 2
+        surfaces = content[start:end]
+        assert 'var(--diagnosis-agent-panel-raised)' in surfaces
+        assert 'var(--diagnosis-agent-panel-muted)' in surfaces
+        assert 'rgba(15, 45, 79' not in surfaces
+        assert 'rgba(6, 20, 38' not in surfaces
+
+    def test_scope_uses_simple_responsive_layout_and_visible_field_structure(self):
+        """范围选择器不依赖多余外层网格并支持可见字段标签"""
+        content = (STATIC_DIR / 'css' / 'components' / 'diagnosis.css').read_text(encoding='utf-8')
+        start = content.index('.diagnosis-agent-scope {')
+        end = content.index('\n}', start)
+        scope = content[start:end]
+        assert 'grid-template-columns: 130px' not in scope
+        assert '.diagnosis-agent-scope-help' in content
+        assert '.diagnosis-agent-scope-field' in content
+        fields_start = content.index('.diagnosis-agent-scope-fields {')
+        fields_end = content.index('\n}', fields_start)
+        assert 'grid-column:' not in content[fields_start:fields_end]
+
+    def test_tablet_scope_keeps_summary_and_fields_in_one_column(self):
+        """平板断点不把折叠标题和表单拆到不同列"""
+        content = (STATIC_DIR / 'css' / 'components' / 'diagnosis.css').read_text(encoding='utf-8')
+        start = content.index('@media (max-width: 1024px)', content.index('.diagnosis-agent-workbench'))
+        end = content.index('@media (max-width: 768px)', start)
+        assert '.diagnosis-agent-scope {' not in content[start:end]
+
+    def test_main_app_declares_mobile_viewport(self):
+        """主应用按设备宽度渲染响应式诊断界面"""
+        content = (STATIC_DIR / 'index.html').read_text(encoding='utf-8')
+        assert '<meta name="viewport" content="width=device-width, initial-scale=1">' in content
+
+    def test_main_app_exposes_accessible_mobile_navigation(self):
+        """窄屏导航提供可访问的开关、目标与背景遮罩"""
+        content = (STATIC_DIR / 'index.html').read_text(encoding='utf-8')
+        assert 'id="mobileNavToggle"' in content
+        assert 'aria-controls="mainSidebar"' in content
+        assert 'aria-expanded="false"' in content
+        assert 'id="mainSidebar"' in content
+        assert 'id="mobileNavBackdrop"' in content
+
+    def test_mobile_shell_uses_offcanvas_sidebar_and_full_width_main(self):
+        """移动端侧栏不挤占诊断内容宽度"""
+        content = (STATIC_DIR / 'css' / 'app.css').read_text(encoding='utf-8')
+        assert '.mobile-nav-toggle' in content
+        start = content.index('@media (max-width: 768px)', content.index('.mobile-nav-toggle'))
+        mobile_shell = content[start:]
+        assert re.search(r'transform:\s*translateX\(-100%\)', mobile_shell)
+        assert 'body.mobile-nav-open .sidebar' in mobile_shell
+        assert re.search(r'\.main\s*\{[^}]*width:\s*100%', mobile_shell)
+        assert re.search(r'\.sidebar\s*\{[^}]*visibility:\s*hidden', mobile_shell)
+        assert re.search(r'body\.mobile-nav-open \.sidebar\s*\{[^}]*visibility:\s*visible', mobile_shell)
+
+    def test_light_theme_does_not_repaint_terminal_input_as_light_form_control(self):
+        """终端输入框保持透明背景和终端焦点语言"""
+        content = (STATIC_DIR / 'css' / 'app.css').read_text(encoding='utf-8')
+        assert 'html[data-ops-theme="devops"] input:not(.xterm-input)' in content
+        assert 'html[data-ops-theme="devops"] select:not(.xterm-input)' in content
+        assert 'html[data-ops-theme="devops"] textarea:not(.xterm-input)' in content
+        assert 'html[data-ops-theme="devops"] input:not(.xterm-input):focus' in content
+
     def test_diagnosis_css_has_responsive_rules(self):
         """包含响应式规则"""
         content = (STATIC_DIR / 'css' / 'components' / 'diagnosis.css').read_text(encoding='utf-8')

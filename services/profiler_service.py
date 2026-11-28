@@ -37,6 +37,7 @@ class ProfilerService:
         self.workflow_factory = ProfilerWorkflow
         self._running_workflows: Dict[str, ProfilerWorkflow] = {}
         self._running_threads: Dict[str, threading.Thread] = {}
+        self._sampling_started_at: Dict[str, str] = {}
         self._state_lock = threading.RLock()
 
     def create_task(
@@ -112,12 +113,16 @@ class ProfilerService:
                 match = re.search(r"(?:progress|进度)\s+(\d+)/(\d+)s", message, re.I)
                 if match:
                     progress = min(95, int(int(match.group(1)) / max(int(match.group(2)), 1) * 100))
+            now_ts = entry.get("timestamp") or self._now_text()
             update_data = {
                 "message": "CPU profiler sampling in progress" if bound_run else message[:1000],
-                "updated_at": entry.get("timestamp") or self._now_text(),
+                "updated_at": now_ts,
             }
             if progress:
                 update_data["progress"] = progress
+            if entry.get("sampling_started"):
+                with self._state_lock:
+                    self._sampling_started_at.setdefault(task_id, str(now_ts))
             self.db.update("profiler_tasks", update_data, "id = ?", (task_id,))
         except Exception:
             log.debug("Unable to synchronize profiler progress: task_id=%s", task_id, exc_info=True)
@@ -157,6 +162,7 @@ class ProfilerService:
             name=f"profiler-{task_id}",
         )
         with self._state_lock:
+            self._sampling_started_at.pop(task_id, None)
             self._running_threads[task_id] = thread
         try:
             thread.start()
@@ -621,6 +627,24 @@ class ProfilerService:
         task = self.db.fetch_one("SELECT * FROM profiler_tasks WHERE id = ?", (task_id,))
         if not task:
             return {"success": False, "message": f"Profiler task {task_id} does not exist"}
+        workflow_logs: List[Dict[str, Any]] = []
+        with self._state_lock:
+            sampling_started_at = self._sampling_started_at.get(task_id, "")
+            workflow = self._running_workflows.get(task_id)
+        elapsed_seconds = self._elapsed_seconds(sampling_started_at)
+        if workflow is not None:
+            try:
+                for entry in workflow.snapshot().get("logs") or []:
+                    workflow_logs.append(
+                        {
+                            "time": entry.get("time") or "",
+                            "level": entry.get("level") or "info",
+                            "message": entry.get("message") or "",
+                            "timestamp": entry.get("timestamp") or "",
+                        }
+                    )
+            except Exception:
+                log.debug("Unable to snapshot workflow logs: task_id=%s", task_id, exc_info=True)
         return {
             "success": True,
             "task": {
@@ -636,10 +660,34 @@ class ProfilerService:
                 "progress": task.get("progress", 0),
                 "output_path": task.get("output_path", ""),
                 "message": task.get("message", ""),
+                "sampling_started_at": sampling_started_at,
+                "elapsed_seconds": elapsed_seconds,
+                "workflow_logs": workflow_logs,
                 "created_at": task.get("created_at", ""),
                 "updated_at": task.get("updated_at", ""),
             },
         }
+
+    @staticmethod
+    def _elapsed_seconds(sampling_started_at: Any) -> Optional[int]:
+        text = str(sampling_started_at or "").strip()
+        if not text:
+            return None
+        started = None
+        for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%dT%H:%M:%S"):
+            try:
+                started = datetime.strptime(text[:19], fmt)
+                break
+            except ValueError:
+                continue
+        if started is None:
+            try:
+                started = datetime.fromisoformat(text)
+            except ValueError:
+                return None
+        if started.tzinfo is not None:
+            started = started.replace(tzinfo=None)
+        return max(0, int((datetime.now() - started).total_seconds()))
 
     def list_tasks(
         self,

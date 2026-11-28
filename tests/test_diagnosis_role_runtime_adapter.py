@@ -70,6 +70,55 @@ def test_builtin_and_agentscope_adapters_default_to_agent_prompt_root():
     assert agentscope._runtime.config_root == DEFAULT_AGENT_CONFIG_ROOT.resolve()
 
 
+class _RecordingGateway:
+    def __init__(self, reply):
+        self.requests = []
+        self.reply = reply
+
+    def complete(self, request):
+        self.requests.append(request)
+        return self.reply
+
+
+def test_role_prompt_declares_output_schema_so_the_model_can_satisfy_validation(tmp_path):
+    """Regression (C3 real qwen-flash): the output_schema was only used to validate the
+    reply and never shown to the model, so the model invented its own shape
+    (diagnosis_scope/next_steps/notes) and every role failed structured validation."""
+    gateway = _RecordingGateway(reply=json.dumps(_valid_output()))
+    runtime = DiagnosisRoleRuntime(_runtime_root(tmp_path))
+    role = _role()
+
+    runtime.run(role, {"problem": "cpu high"}, gateway)
+
+    sent = gateway.requests[0]
+    system_prompt = sent.messages[0]["content"]
+    assert "capability_requests" in system_prompt
+    for key in role.output_schema["required"]:
+        assert key in system_prompt
+    assert json.dumps(role.output_schema, ensure_ascii=False, sort_keys=True) in system_prompt
+
+
+def test_undeclared_capability_request_is_dropped_but_role_analysis_survives(tmp_path):
+    """Regression (C3 real qwen-flash): one out-of-scope capability request (e.g. a role asks
+    for thread_top it does not own) used to raise and discard the whole role result, so four
+    valid hypotheses vanished. Governance must reject the action, not the reasoning."""
+    output = _valid_output()
+    output["capability_requests"] = [
+        {"source": "tool", "source_id": "jvm.thread_snapshot", "params": {}, "evidence_expectation": "thread states"},
+        {"source": "mcp_tool", "source_id": "thread_top", "params": {}, "evidence_expectation": "top cpu threads"},
+    ]
+    gateway = _RecordingGateway(reply=json.dumps(output))
+    runtime = DiagnosisRoleRuntime(_runtime_root(tmp_path))
+    role = _role()  # declares tool jvm.thread_snapshot + mcp_tool metrics.read only
+
+    result = runtime.run(role, {"problem": "cpu high"}, gateway)
+
+    assert result.status == "completed"
+    assert [h["title"] for h in result.hypotheses] == ["A hot thread may explain the CPU pressure."]
+    assert [c["source_id"] for c in result.capability_requests] == ["jvm.thread_snapshot"]
+    assert any("thread_top" in item and "not declared" in item for item in result.unresolved_items)
+
+
 def _valid_output():
     return {
         "hypotheses": [

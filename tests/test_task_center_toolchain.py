@@ -105,7 +105,7 @@ def _revision_task(source, source_id, digest):
     return {
         'id': None,
         'name': f'{source}-{source_id}',
-        'execution_mode': 'node',
+        'execution_mode': 'pod',
         'template_id': source_id if source == 'script_template' else None,
         'runtime': 'shell',
         'script_body': '',
@@ -183,8 +183,15 @@ def test_task_center_execute_fails_closed_when_source_revision_changes(
         lambda *args, **kwargs: pytest.fail('revision mismatch must stop before runner creation'),
     )
 
-    with pytest.raises(ValueError, match='source revision'):
-        task_center._execute_task_definition(task, user_id=7, execution_mode='agent')
+    if source == 'script_template':
+        with pytest.raises(ValueError) as error:
+            task_center._execute_task_definition(task, user_id=7, execution_mode='agent')
+        assert getattr(error.value, 'reason_code', '') == 'free_form_execution_forbidden'
+        with pytest.raises(ValueError, match='source revision'):
+            task_center._bind_task_source_revision(task, user_id=7)
+    else:
+        with pytest.raises(ValueError, match='source revision'):
+            task_center._execute_task_definition(task, user_id=7, execution_mode='agent')
 
 
 @pytest.mark.parametrize(
@@ -205,6 +212,19 @@ def test_task_center_execute_binds_unchanged_authoritative_content_once(
     monkeypatch.setattr(task_center, 'db', database)
     expected = _authoritative_revision(source, source_id)
     task = _revision_task(source, source_id, expected)
+    if source == 'script_template':
+        monkeypatch.setattr(
+            task_center,
+            '_bind_task_source_revision',
+            lambda *args, **kwargs: pytest.fail('retired template must be denied before source binding'),
+        )
+        with pytest.raises(ValueError) as error:
+            task_center._execute_task_definition(task, user_id=7, execution_mode='agent')
+        assert getattr(error.value, 'reason_code', '') == 'free_form_execution_forbidden'
+        return
+
+    monkeypatch.setattr(task_center, '_prepare_task_for_execution', lambda task, user_id: task)
+    monkeypatch.setattr(task_center, '_preflight_task_definition', lambda task, user_id: {'can_run': True})
     monkeypatch.setattr(task_center, '_create_run_record', lambda *args, **kwargs: 'run-revision')
     monkeypatch.setattr(
         task_center,
@@ -233,14 +253,14 @@ def test_task_center_execute_binds_unchanged_authoritative_content_once(
     assert expected_marker in executed[0]['script_body']
 
 
-def test_registered_source_missing_digest_fails_closed_but_inline_manual_preflight_remains_compatible(monkeypatch):
+def test_registered_source_missing_digest_fails_closed_but_inline_manual_preflight_is_retired(monkeypatch):
     database = _RevisionDb()
     monkeypatch.setattr(task_center, 'db', database)
-    registered = _revision_task('script_template', 1, '')
+    registered = _revision_task('tool_package', 2, '')
     inline = {
         'id': None,
         'name': 'manual-inline',
-        'execution_mode': 'node',
+        'execution_mode': 'pod',
         'runtime': 'shell',
         'script_body': 'echo manual',
         'timeout_seconds': 60,
@@ -253,7 +273,8 @@ def test_registered_source_missing_digest_fails_closed_but_inline_manual_preflig
 
     assert registered_preflight['can_run'] is False
     assert registered_preflight['reason_code'] == 'source_revision_missing'
-    assert inline_preflight['can_run'] is True
+    assert inline_preflight['can_run'] is False
+    assert inline_preflight['reason_code'] == 'free_form_execution_forbidden'
 
 
 @pytest.mark.parametrize(
@@ -300,17 +321,23 @@ def test_template_authority_revocation_blocks_build_preflight_and_execute(monkey
         )
     assert payload is None
     assert error is not None
+    assert error[1] == 410
+    assert error[0].get_json()['reason_code'] == 'free_form_execution_forbidden'
 
     task = _revision_task('script_template', 1, digest)
     preflight = task_center._preflight_task_definition(task, user_id=7)
     assert preflight['can_run'] is False
+    assert preflight['reason_code'] == 'free_form_execution_forbidden'
     monkeypatch.setattr(
         task_center,
         '_create_run_record',
         lambda *args, **kwargs: pytest.fail('revoked source must stop before runner creation'),
     )
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError) as error:
         task_center._execute_task_definition(task, user_id=7, execution_mode='agent')
+    assert getattr(error.value, 'reason_code', '') == 'free_form_execution_forbidden'
+    with pytest.raises(ValueError):
+        task_center._bind_task_source_revision(task, user_id=7)
 
 
 def test_authoritative_digest_changes_when_capability_authorization_mode_changes(monkeypatch):
@@ -812,28 +839,35 @@ def test_task_definition_payload_accepts_service_name_pod_target(monkeypatch):
         is_admin = True
 
     monkeypatch.setattr(task_center, 'current_user', FakeUser())
+    monkeypatch.setattr(task_center, 'db', _RevisionDb())
     monkeypatch.setattr(
         task_center.AuthorizationService,
         'require_namespace_access',
         lambda user, cluster, namespace: (None, 200),
     )
 
-    payload, error = task_center._build_task_definition_payload({
-        'name': 'order service check',
-        'execution_mode': 'pod',
-        'runtime': 'shell',
-        'script_body': 'echo ok',
-        'target': {
-            'cluster_name': 'prod',
-            'namespace': 'order',
-            'service_name': 'order-service',
-            'container': 'app',
-        },
-        'execution_source': 'inline_script',
-    })
+    app = Flask(__name__)
+    with app.app_context():
+        payload, error = task_center._build_task_definition_payload({
+            'name': 'order service check',
+            'execution_mode': 'pod',
+            'runtime': 'shell',
+            'script_body': 'echo caller-override-must-not-be-used',
+            'target': {
+                'cluster_name': 'prod',
+                'namespace': 'order',
+                'service_name': 'order-service',
+                'container': 'app',
+            },
+            'execution_source': 'tool_package',
+            'tool_package_id': 2,
+            'tool_params': {},
+        }, user_id=1)
 
     assert error is None
     assert payload['execution_mode'] == 'pod'
+    assert 'package-v1' in payload['script_body']
+    assert 'caller-override' not in payload['script_body']
     target = json.loads(payload['target_json'])
     assert target['service_name'] == 'order-service'
     assert target['pod_name'] == ''
@@ -1207,17 +1241,40 @@ def test_run_log_store_serializes_concurrent_appends(tmp_path):
 def test_finish_run_record_updates_only_authoritative_task_log_columns(monkeypatch, tmp_path):
     updates = []
 
+    class FakeConnection:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, exc_type, exc_value, traceback):
+            return False
+
+        def execute(self, sql, params=()):
+            if sql == 'BEGIN IMMEDIATE':
+                return None
+            if sql.startswith('SELECT * FROM task_logs'):
+                return SimpleNamespace(fetchone=lambda: {'id': params[0], 'status': 'running'})
+            if sql.startswith('UPDATE task_logs SET '):
+                assignments = sql.removeprefix('UPDATE task_logs SET ').split(' WHERE id = ?')[0].rstrip(',')
+                data = dict(zip(
+                    (item.split(' = ', 1)[0].strip() for item in assignments.split(', ')),
+                    params[:-1],
+                ))
+                updates.append(('task_logs', data, 'id = ?', (params[-1],)))
+                return None
+            raise AssertionError(sql)
+
     class FakeDb:
         def fetch_one(self, sql, params=()):
             if 'SELECT status' in sql:
                 return {'status': 'running'}
             return {'id': params[0], 'status': 'success'}
 
-        def update(self, table, data, where, params):
-            updates.append((table, data, where, params))
+        def connection(self):
+            return FakeConnection()
 
     monkeypatch.setattr(task_center, 'db', FakeDb())
     monkeypatch.setattr(task_center, '_RUN_LOG_ROOT', tmp_path / 'task-logs')
+    monkeypatch.setattr(task_center, '_deliver_task_run_evidence', lambda run_id: None)
 
     task_center._finish_run_record('run-finish-123', {
         'status': 'success',
@@ -1665,7 +1722,9 @@ def test_task_execution_gateway_contract_is_used_by_task_center_runs():
     assert '_ensure_tool_package_distribution_ready' in TASK_CENTER
     assert 'preflight = _preflight_task_definition(task, user_id)' in TASK_CENTER
     assert 'preflight = _preflight_task_definition(task, current_user.id)' in TASK_CENTER
-    assert "return _error(preflight.get('message') or '任务预检未通过，不能执行', 409, preflight=preflight)" in TASK_CENTER
+    assert "preflight.get('message') or '任务预检未通过，不能执行'" in TASK_CENTER
+    assert "int(preflight.get('http_status', 409) or 409)" in TASK_CENTER
+    assert "reason_code=preflight.get('reason_code')" in TASK_CENTER
     assert "'capability_snapshot_json': _json_dumps(metadata.get('source_snapshot') or {})" in TASK_CENTER
     assert "r.task_id IS NOT NULL" in TASK_CENTER
 
@@ -1673,7 +1732,7 @@ def test_task_execution_gateway_contract_is_used_by_task_center_runs():
 def test_task_definition_preflight_rejects_registered_source_without_revision_digest():
     preflight = task_center._preflight_task_definition({
         'id': 7,
-        'execution_mode': 'node',
+        'execution_mode': 'pod',
         'params_json': json.dumps({
             'execution_source': 'tool_package',
             'tool_package_id': 3,
@@ -1682,7 +1741,7 @@ def test_task_definition_preflight_rejects_registered_source_without_revision_di
 
     assert preflight['can_run'] is False
     assert preflight['reason_code'] == 'source_revision_missing'
-    assert preflight['requires_distribution'] is False
+    assert preflight['requires_distribution'] is True
 
 
 def test_task_definition_preflight_rejects_pod_tool_task_without_package_id():
@@ -1926,7 +1985,14 @@ def test_due_schedule_executes_task_definition_as_scheduled(monkeypatch):
 
         def fetch_one(self, sql, params=()):
             assert 'task_definitions' in sql
-            return {'id': 7, 'name': 'tool task', 'created_by': 3, 'status': 'active'}
+            return {
+                'id': 7,
+                'name': 'tool task',
+                'created_by': 3,
+                'status': 'active',
+                'execution_mode': 'pod',
+                'params_json': json.dumps({'execution_source': 'tool_package', 'tool_package_id': 2}),
+            }
 
         def update(self, table, updates, where, params=()):
             self.updates.append((table, updates, where, params))
@@ -1939,6 +2005,8 @@ def test_due_schedule_executes_task_definition_as_scheduled(monkeypatch):
         return {'id': 'run-1', 'status': 'success'}
 
     monkeypatch.setattr(task_center, 'db', fake_db)
+    monkeypatch.setattr(task_center, '_prepare_task_for_execution', lambda task, user_id: task)
+    monkeypatch.setattr(task_center, '_preflight_task_definition', lambda task, user_id: {'can_run': True})
     monkeypatch.setattr(task_center, '_execute_task_definition', fake_execute)
     monkeypatch.setattr(task_center, '_compute_next_run_at', lambda interval: '2099-01-01 00:00:00')
 
@@ -1961,7 +2029,14 @@ def test_due_schedule_failure_writes_failed_task_log(monkeypatch):
             }]
 
         def fetch_one(self, sql, params=()):
-            return {'id': 8, 'name': 'bad task', 'created_by': 4, 'status': 'active'}
+            return {
+                'id': 8,
+                'name': 'bad task',
+                'created_by': 4,
+                'status': 'active',
+                'execution_mode': 'pod',
+                'params_json': json.dumps({'execution_source': 'diagnosis_capability', 'capability_id': 3}),
+            }
 
         def update(self, table, updates, where, params=()):
             pass
@@ -1976,6 +2051,8 @@ def test_due_schedule_failure_writes_failed_task_log(monkeypatch):
         return 'failed-run'
 
     monkeypatch.setattr(task_center, 'db', FakeDb())
+    monkeypatch.setattr(task_center, '_prepare_task_for_execution', lambda task, user_id: task)
+    monkeypatch.setattr(task_center, '_preflight_task_definition', lambda task, user_id: {'can_run': True})
     monkeypatch.setattr(task_center, '_execute_task_definition', fake_execute)
     monkeypatch.setattr(task_center, '_create_failed_task_log', fake_failed_log)
     monkeypatch.setattr(task_center, '_compute_next_run_at', lambda interval: '2099-01-01 00:00:00')
@@ -2006,6 +2083,7 @@ def test_due_schedule_preflight_failure_skips_run_without_failed_log(monkeypatch
                 'created_by': 5,
                 'status': 'active',
                 'execution_mode': 'pod',
+                'params_json': json.dumps({'execution_source': 'tool_package', 'tool_package_id': 2}),
             }
 
         def update(self, table, updates, where, params=()):

@@ -13,6 +13,7 @@
 |---|---|
 | 技术栈 | Python 3.11+ / Flask / SQLite（单文件 WAL）/ 原生 JavaScript（无框架）/ kubectl / Arthas / async-profiler |
 | 默认监听 | `127.0.0.1:5005`（环境变量 `HOST` / `PORT` 覆盖；容器内以 `--host 0.0.0.0 --port 5005` 启动） |
+| 主动自动化开关 | `EVIDENCE_AUTOMATION_ENABLED`（默认 `1`）。设为 `0` / `off` / falsey 后：异常检测器不再自动委托主动预检与证据补充，Task Center 拒绝系统账户的自动执行，Evidence Hub 不再自动触发 triage / 自动投递证据；人工发起的会话与手工分析不受影响 |
 | 部署形态 | **单实例、单控制进程**。不支持多副本 / HA / 共享 SQLite |
 | 数据库 | **仅支持空库重建**。检测到旧库或不兼容库时 fail closed，不做原位 `ALTER TABLE` 升级 |
 | Agent 运行时 | 默认 `builtin`（确定性单编排器）；`agentscope==2.0.4.post1` 为同进程可选项，须精确锁版，缺失或错版即 fail closed，不静默回退 |
@@ -88,9 +89,9 @@ python services/mcp_server.py     # 需先 pip install "mcp>=1.0,<2"（2.x 移�
 |---|---|---|
 | `/api/auth` | auth | 登录 / 登出 / 改密 / 当前用户 / 认证配置 |
 | `/api/clusters`、`/api/users`、`/api/audit-logs` | clusters, users, audit | 集群 CRUD 与连通性测试、用户与集群授权、审计日志查询 |
-| `/api/diagnosis` | diagnosis | 人工诊断工作台：快速诊断、场景执行、结果与产物 |
+| `/api/diagnosis` | diagnosis | 兼容层：`execute` / `cancel` / `execute-skill` / `batch-execute` 已退役，统一返回 `410 governed_action_required`；仅保留只读 `GET /status/<execution_id>` 与 `GET /connections/<connection_id>/info`。真实诊断动作走 `/api/tasks/diagnosis/execute` 或 Task Center |
 | `/api/tasks` | task_center + task_batch | **治理链终点**：任务定义、执行、run 记录；批量远程操作 |
-| `/api/toolbox` | toolbox | 工具箱分发与版本管理；`POST /api/toolbox/probe-pod` 探测目标 Pod 架构 / libc / `/tmp` 余量，`POST /api/toolbox/cleanup-pod` 受控清理已分发文件（拒绝系统敏感目录） |
+| `/api/toolbox` | toolbox | 能力目录与受治理执行：`GET /capabilities`、`POST /capabilities/<id>/execute`（委托 Task Center 治理链，客户端 `confirmed` 不参与授权；中/高风险返回 `409 needs_confirmation`）；`POST /api/toolbox/probe-pod` 探测目标 Pod 架构 / libc / `/tmp` 余量，`POST /api/toolbox/cleanup-pod` 受控清理已分发文件（拒绝系统敏感目录） |
 | `/api/skills` | skills | Skill 导入 / 校验 / 发布 / 版本 |
 | `/api/hotfix` | hotfix | 热更新：jad → 编辑/上传 → mc → redefine → 验证 |
 | `/api/knowledge` | knowledge | 知识与记忆候选 |
@@ -145,7 +146,7 @@ CapabilityRegistry → SafetyGate → ActionExecutor → Task Center → task_lo
 
 **GC 事实落库**：`/api/gc/analyze` 在请求体带 `session_id` 时，会把解析出的 `gc_log_facts` 写入该会话 Evidence 并返回 `evidence_id`；它仍不产生 Task Center `run_id`——这是对日志文本的分析，不是受治理的命令执行（与 `/api/gc/download` 同口径审计）。`/api/gc/*` 路由定义在 `server.py` 而非独立蓝图，早期文档与索引曾因此漏记。
 
-**主动发现与自动预检**：`[repo] services/anomaly_detector.py` 的阈值检测命中 warning 及以上异常、且不在 15 分钟冷却窗口时，委托 `[repo] services/agent_harness/evidence_hub.py` 幂等创建诊断会话并推进低风险预检；结果经 WebSocket 事件 `proactive_diagnosis_brief` 与可选 Webhook（`AGENT_WEBHOOK_URLS`）推送。分析回传或新增证据时广播 `agent_session_update`；WebSocket 客户端将这两种消息分别映射为同名 `window.CustomEvent`，诊断工作台无需刷新即可更新简报与当前会话。外部 Agent 可从 `diagnosis_list_sessions` / `diagnosis_get_evidence_bundle` / REST `bundle` 拉取脱敏证据，再经 `diagnosis_submit_analysis` / REST `feedback` 回传；回传的 `supporting_evidence_ids` 必须真实存在于当前会话，`suggested_actions` 只接受能力 ID + 参数形式。已有报告时，回传会生成新版本；外部结论只作为带来源和当前计划证据引用的 `inference`，无有效引用则进入 `unresolved_items`，不改写 `facts` 或确定性关联结论；响应返回 `report_status` / `report_id` / `report_version`。
+**主动发现与自动预检**：`[repo] services/anomaly_detector.py` 的阈值检测命中 warning 及以上异常时，按「集群 + Namespace + Workload + 规则」合并，同一 Workload 多 Pod 的同规则异常在冷却窗口内只建一个 Workload 级会话；随后委托 `[repo] services/agent_harness/evidence_hub.py` 幂等创建诊断会话并推进低风险预检。会话由无登录权限的系统服务账户持有，可见性按集群 / Namespace 授权判定，REST 与 MCP 共用同一判断。整条自动链路受 `EVIDENCE_AUTOMATION_ENABLED` 控制。结果经 WebSocket 事件 `proactive_diagnosis_brief` 与可选 Webhook（`AGENT_WEBHOOK_URLS`）推送。分析回传或新增证据时广播 `agent_session_update`；WebSocket 客户端将这两种消息分别映射为同名 `window.CustomEvent`，诊断工作台无需刷新即可更新简报与当前会话。外部 Agent 可从 `diagnosis_list_sessions` / `diagnosis_get_evidence_bundle` / REST `bundle` 拉取脱敏证据，再经 `diagnosis_submit_analysis` / REST `feedback` 回传；回传的 `supporting_evidence_ids` 必须真实存在于当前会话，`suggested_actions` 只接受能力 ID + 参数形式。已有报告时，回传会生成新版本；外部结论只作为带来源和当前计划证据引用的 `inference`，无有效引用则进入 `unresolved_items`，不改写 `facts` 或确定性关联结论；响应返回 `report_status` / `report_id` / `report_version`。
 
 因此 Agent 可以自主完成：低风险快照采集与编排、collapsed 热点归因、线程状态与死锁/锁竞争分析、GC 暂停与吞吐分析（在有日志文本时）、heap dump 的按类浅层排名与 retained top-N、阈值型异常检测、跨 Pod 横向对比、证据归集与报告骨架生成。
 Agent **不应**声称能自主完成：JFR 分析、泄漏的**业务归因**（retained 排名只是线索，"这个 HashMap 为什么涨"需要业务语义）、锁竞争的**业务因果**判断。给出这类结论时必须注明证据缺口。

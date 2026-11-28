@@ -33,6 +33,13 @@ class _StubRunner:
             handle.write(self.content.encode("utf-8"))
         return 0, "", ""
 
+    def exec_pod(self, namespace, pod, container, command, timeout=30):
+        if command.startswith("jps "):
+            return 0, "42 com.example.OrdersApplication\n", ""
+        if command.startswith("cat /proc/42/cmdline"):
+            return 0, "java -Xlog:gc*:file=/app/logs/gc.log:time,tags com.example.OrdersApplication\n", ""
+        return 1, "", "unsupported probe command"
+
 
 @pytest.fixture
 def client(conformant_database, monkeypatch):
@@ -106,6 +113,17 @@ def test_analyze_requires_login(conformant_database, monkeypatch, stub_runner):
         response = anonymous.post("/api/gc/analyze", json=_payload(), buffered=True)
 
     assert response.status_code in (401, 302)
+
+
+def test_analyze_rejects_arbitrary_pod_path_before_copy(client, stub_runner):
+    payload = _payload()
+    payload["log_path"] = "/etc/passwd"
+
+    response = client.post("/api/gc/analyze", json=payload, buffered=True)
+
+    assert response.status_code == 403
+    assert response.get_json()["reason_code"] == "managed_path_forbidden"
+    assert stub_runner["runner"].calls == []
 
 
 def test_download_still_streams_the_raw_log(client, stub_runner):

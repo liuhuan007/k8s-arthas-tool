@@ -21,6 +21,15 @@ Contract shared by every parser in this package:
   belongs to the rule engine or a human.
 """
 
+from .arthas_json import (
+    ArthasJsonParseError,
+    extract_stdout_json,
+    parse_for_evidence_type,
+    parse_jvm_dashboard,
+    parse_jvm_info,
+    parse_thread_top,
+    summarize_facts,
+)
 from .cpu_profile import (
     CpuProfileFacts,
     CpuProfileParseError,
@@ -41,6 +50,7 @@ from .thread_dump import (
 )
 
 __all__ = [
+    "ArthasJsonParseError",
     "CpuProfileFacts",
     "CpuProfileParseError",
     "DeadlockCycle",
@@ -53,9 +63,15 @@ __all__ = [
     "ThreadDumpParseError",
     "aggregate_hot_frames",
     "analyze_thread_dump",
+    "extract_stdout_json",
     "parse_collapsed_file",
     "parse_collapsed_stacks",
+    "parse_for_evidence_type",
     "parse_gc_log",
     "parse_hprof_bytes",
     "parse_jstack_text",
+    "parse_jvm_dashboard",
+    "parse_jvm_info",
+    "parse_thread_top",
+    "summarize_facts",
 ]

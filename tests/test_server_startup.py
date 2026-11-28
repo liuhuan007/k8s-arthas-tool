@@ -51,6 +51,7 @@ def test_initialize_runtime_services_runs_preflight_first_and_only_once(monkeypa
     import server
     from api import ai_chat, mcp_proxy, task_center
     from services import model_gateway
+    from services.agent_harness import evidence_delivery
     from services.startup_preflight import StartupSnapshot, StartupStatus
 
     calls = []
@@ -80,6 +81,11 @@ def test_initialize_runtime_services_runs_preflight_first_and_only_once(monkeypa
     monkeypatch.setattr(mcp_proxy, 'init_mcp_tables', lambda: calls.append('mcp'))
     monkeypatch.setattr(ai_chat, 'init_ai_tables', lambda: calls.append('ai'))
     monkeypatch.setattr(task_center, 'start_task_scheduler', lambda: calls.append('task_scheduler'))
+    monkeypatch.setattr(
+        evidence_delivery,
+        'get_evidence_delivery_service',
+        lambda database: calls.append(('evidence_delivery', database)),
+    )
     monkeypatch.setattr(server, '_sync_clusters_to_db', lambda: calls.append('cluster_seed'))
     monkeypatch.setattr(server, '_start_cleanup_scheduler', lambda: calls.append('cleanup'))
     monkeypatch.setattr(server, '_start_anomaly_detector', lambda: calls.append('anomaly'))
@@ -105,6 +111,7 @@ def test_initialize_runtime_services_runs_preflight_first_and_only_once(monkeypa
         'output_dir',
         'cluster_seed',
         'task_scheduler',
+        ('evidence_delivery', server.db()),
         'cleanup',
         'anomaly',
         'connections',
@@ -116,6 +123,7 @@ def test_preflight_failure_starts_no_background_services(monkeypatch):
     import server
     from api import ai_chat, mcp_proxy, task_center
     from services import model_gateway
+    from services.agent_harness import evidence_delivery
     from services.startup_preflight import StartupContractError, StartupStatus
 
     calls = []
@@ -137,6 +145,11 @@ def test_preflight_failure_starts_no_background_services(monkeypatch):
     monkeypatch.setattr(mcp_proxy, 'init_mcp_tables', lambda: calls.append('mcp'))
     monkeypatch.setattr(ai_chat, 'init_ai_tables', lambda: calls.append('ai'))
     monkeypatch.setattr(task_center, 'start_task_scheduler', lambda: calls.append('scheduler'))
+    monkeypatch.setattr(
+        evidence_delivery,
+        'get_evidence_delivery_service',
+        lambda database: calls.append('evidence_delivery'),
+    )
     monkeypatch.setattr(server, '_start_cleanup_scheduler', lambda: calls.append('cleanup'))
     monkeypatch.setattr(server, '_start_anomaly_detector', lambda: calls.append('anomaly'))
     monkeypatch.setattr(server, '_initialize_connection_runtime', lambda: calls.append('connections'))
@@ -198,3 +211,81 @@ def test_main_uses_the_explicit_runtime_initializer_without_duplicate_database_i
 
     assert main_block.count('initialize_runtime_services()') == 1
     assert 'db.initialize()' not in main_block
+
+
+def test_runtime_cleanup_stops_evidence_delivery_even_if_connections_fail(monkeypatch):
+    import server
+    from services.agent_harness import evidence_delivery
+
+    calls = []
+
+    class BrokenConnection:
+        def disconnect(self):
+            raise RuntimeError('connection cleanup failed')
+
+    monkeypatch.setattr(server, '_connections', {'broken': {'conn': BrokenConnection()}})
+    monkeypatch.setattr(server, '_connections_lock', threading.Lock())
+    monkeypatch.setattr(server, '_anomaly_detector', None, raising=False)
+    monkeypatch.setattr(
+        evidence_delivery,
+        'stop_evidence_delivery_service',
+        lambda database: calls.append(('evidence_delivery', database)) or True,
+    )
+    from backend import app_context
+    monkeypatch.setattr(app_context, 'get_connection_pool', lambda: None)
+
+    server._cleanup_runtime_services()
+
+    assert calls == [('evidence_delivery', server.db())]
+
+
+def test_start_anomaly_detector_retains_started_instance(monkeypatch):
+    import server
+    from services import anomaly_detector
+
+    calls = []
+
+    class FakeDetector:
+        def start(self, *, interval_seconds):
+            calls.append(("start", interval_seconds))
+
+    detector = FakeDetector()
+    monkeypatch.setattr(anomaly_detector, "get_anomaly_detector", lambda db: detector)
+    monkeypatch.setattr(server, "_anomaly_detector", None, raising=False)
+
+    server._start_anomaly_detector()
+
+    assert server._anomaly_detector is detector
+    assert calls == [("start", 60)]
+
+
+def test_runtime_cleanup_stops_anomaly_detector_even_if_other_cleanup_fails(monkeypatch):
+    import server
+    from services.agent_harness import evidence_delivery
+
+    calls = []
+
+    class FakeDetector:
+        def stop(self):
+            calls.append("anomaly_stop")
+
+    class BrokenConnection:
+        def disconnect(self):
+            raise RuntimeError("connection cleanup failed")
+
+    monkeypatch.setattr(server, "_anomaly_detector", FakeDetector(), raising=False)
+    monkeypatch.setattr(server, "_connections", {"broken": {"conn": BrokenConnection()}})
+    monkeypatch.setattr(server, "_connections_lock", threading.Lock())
+    monkeypatch.setattr(
+        evidence_delivery,
+        "stop_evidence_delivery_service",
+        lambda database: (_ for _ in ()).throw(RuntimeError("evidence cleanup failed")),
+    )
+    from backend import app_context, pod_monitor
+    monkeypatch.setattr(pod_monitor, "stop_all_metrics_polling", lambda: None)
+    monkeypatch.setattr(app_context, "get_connection_pool", lambda: None)
+
+    server._cleanup_runtime_services()
+
+    assert calls == ["anomaly_stop"]
+    assert server._anomaly_detector is None

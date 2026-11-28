@@ -13,6 +13,12 @@ from .contracts import (
 )
 from .evidence_collector import EvidenceCollector
 from .safety_gate import SafetyDecision, SafetyGate
+from services.run_log_store import DEFAULT_RUN_LOG_ROOT, RunLogStore
+
+
+def _execution_log_reader(run_log_root: Any) -> Callable[[str], str]:
+    store = RunLogStore(run_log_root if run_log_root is not None else DEFAULT_RUN_LOG_ROOT)
+    return store.read_text
 
 
 def _without_connection_id(value: Any) -> Any:
@@ -43,6 +49,7 @@ class AgentTaskCenterBridge:
         safety_gate: Optional[SafetyGate] = None,
         confirmation_store: Any = None,
         evidence_collector: Optional[EvidenceCollector] = None,
+        run_log_root: Any = None,
     ):
         self._preflight_runner = preflight_runner
         self._execution_runner = execution_runner
@@ -52,7 +59,9 @@ class AgentTaskCenterBridge:
             preflight_runner=self._safety_preflight,
             confirmation_store=confirmation_store,
         )
-        self._evidence_collector = evidence_collector or EvidenceCollector()
+        self._evidence_collector = evidence_collector or EvidenceCollector(
+            log_reader=_execution_log_reader(run_log_root),
+        )
 
     def build_task_action(
         self,
