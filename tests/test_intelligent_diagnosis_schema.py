@@ -10,8 +10,8 @@ import pytest
 from flask import Flask, jsonify, request
 
 from backend.config import Config
-from models import db as db_module
 from models.db import Database
+from tests.db_singletons import reset_db_singletons
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -22,13 +22,11 @@ def fresh_db(tmp_path, monkeypatch):
     monkeypatch.setenv("MODEL_CONFIG_ENCRYPTION_KEY", "task-3-test-encryption-key")
     original_db_file = Config.DB_FILE
     Config.DB_FILE = str(tmp_path / "intelligent-diagnosis.db")
-    Database._instance = None
-    db_module._db_instance = None
+    reset_db_singletons()
     database = Database()
     database.initialize()
     yield database
-    Database._instance = None
-    db_module._db_instance = None
+    reset_db_singletons()
     Config.DB_FILE = original_db_file
 
 
@@ -871,6 +869,12 @@ def test_mcp_non_object_json_rpc_payload_is_rejected_without_proxy(
 
 
 def test_mcp_tools_list_filters_native_and_local_tools(fresh_db, monkeypatch):
+    """tools/list never consults native upstream discovery.
+
+    An allowlisted native name is not a licence to surface whatever the upstream
+    returns; only local governed/performance definitions that match the token's
+    allowlist are listed, and the upstream is not contacted at all.
+    """
     import api.mcp_proxy as mcp_proxy
 
     app = Flask(__name__)
@@ -887,6 +891,8 @@ def test_mcp_tools_list_filters_native_and_local_tools(fresh_db, monkeypatch):
         ]),
     })
     monkeypatch.setattr(mcp_proxy, "db", fresh_db)
+
+    upstream_calls = []
 
     class FakeResponse:
         status = 200
@@ -906,7 +912,11 @@ def test_mcp_tools_list_filters_native_and_local_tools(fresh_db, monkeypatch):
         def close(self):
             return None
 
-    monkeypatch.setattr(mcp_proxy.urllib.request, "urlopen", lambda *args, **kwargs: FakeResponse())
+    def _urlopen(*args, **kwargs):
+        upstream_calls.append(args)
+        return FakeResponse()
+
+    monkeypatch.setattr(mcp_proxy.urllib.request, "urlopen", _urlopen)
     with app.test_request_context(
         "/mcp/filtered-token",
         method="POST",
@@ -915,7 +925,8 @@ def test_mcp_tools_list_filters_native_and_local_tools(fresh_db, monkeypatch):
         request.view_args = {"token": "filtered-token"}
         response = mcp_proxy._proxy_post("http://127.0.0.1:1/mcp", request)
     names = [tool["name"] for tool in response.get_json()["result"]["tools"]]
-    assert names == ["native_allowed", "arthas_get_dashboard"]
+    assert names == ["arthas_get_dashboard"]
+    assert upstream_calls == []
 
 
 def test_mcp_unknown_tool_is_denied_even_if_persisted_allowlist_names_it(

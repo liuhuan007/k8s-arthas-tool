@@ -6,18 +6,17 @@ from flask import Flask, Response, jsonify
 
 from api import agent as agent_module
 from backend.config import Config
-from models import db as db_module
 from models.db import Database
 from services.agent_harness.contracts import DiagnosisScope
 from services.agent_harness.session_store import AgentSessionStore
+from tests.db_singletons import reset_db_singletons
 
 
 @pytest.fixture
 def api_store(tmp_path, monkeypatch):
     original_db_file = Config.DB_FILE
     Config.DB_FILE = str(tmp_path / "agent-api.db")
-    Database._instance = None
-    db_module._db_instance = None
+    reset_db_singletons()
     database = Database()
     database.initialize()
     for user_id in (7001, 7002, 7003, 7004):
@@ -31,8 +30,7 @@ def api_store(tmp_path, monkeypatch):
     monkeypatch.setattr(agent_module, "_fetch_anomaly_context", lambda connection_id: "")
     monkeypatch.setattr(agent_module, "_fetch_anomaly_events_list", lambda connection_id: [])
     yield store
-    Database._instance = None
-    db_module._db_instance = None
+    reset_db_singletons()
     Config.DB_FILE = original_db_file
 
 

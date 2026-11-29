@@ -4,12 +4,12 @@ import pytest
 
 from api.agent import _iter_fallback_diagnosis_events
 from backend.config import Config
-from models import db as db_module
 from models.db import Database
 from services.agent_harness.contracts import DiagnosisScope
 from services.agent_harness.diagnostic_reporter import DeterministicDiagnosisReporter
 from services.agent_harness.problem_analyzer import ProblemAnalyzer
 from services.agent_harness.session_store import AgentSessionStore
+from tests.db_singletons import reset_db_singletons
 
 
 def _sse_payloads(chunks):
@@ -25,8 +25,7 @@ def _sse_payloads(chunks):
 def fallback_session_store(tmp_path):
     original_db_file = Config.DB_FILE
     Config.DB_FILE = str(tmp_path / "fallback-stream.db")
-    Database._instance = None
-    db_module._db_instance = None
+    reset_db_singletons()
     database = Database()
     database.initialize()
     database.execute(
@@ -46,8 +45,7 @@ def fallback_session_store(tmp_path):
         "order-service CPU is high",
     )
     yield store, session
-    Database._instance = None
-    db_module._db_instance = None
+    reset_db_singletons()
     Config.DB_FILE = original_db_file
 
 

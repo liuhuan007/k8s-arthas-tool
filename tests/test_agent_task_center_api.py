@@ -1,5 +1,4 @@
 import json
-import sys
 from types import SimpleNamespace
 
 import pytest
@@ -7,6 +6,7 @@ from flask import Flask
 
 from api import agent as agent_module
 from api import task_center as task_center_module
+from tests.db_singletons import reset_db_singletons
 from backend.config import Config
 from models.db import Database
 from services.agent_harness.contracts import DiagnosisPlan, PlanStep, ServiceKey
@@ -31,11 +31,7 @@ def _response_json(response):
 def agent_store(tmp_path, monkeypatch):
     original_db_file = Config.DB_FILE
     Config.DB_FILE = str(tmp_path / "agent-task-center.db")
-    # models/__init__.py rebinds ``db`` to a _DbProxy; only the sys.modules
-    # handle reaches the real get_db() global that the proxy resolves through.
-    models_db_module = sys.modules["models.db"]
-    Database._instance = None
-    models_db_module._db_instance = None
+    reset_db_singletons()
     database = Database()
     database.initialize()
     for user_id in (8101, 8102):
@@ -46,8 +42,7 @@ def agent_store(tmp_path, monkeypatch):
     store = AgentSessionStore(database=database)
     monkeypatch.setattr(agent_module, "get_agent_session_store", lambda database=None: store)
     yield store
-    Database._instance = None
-    models_db_module._db_instance = None
+    reset_db_singletons()
     Config.DB_FILE = original_db_file
 
 

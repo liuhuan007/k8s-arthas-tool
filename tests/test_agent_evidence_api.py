@@ -5,10 +5,10 @@ from flask import Flask
 
 from api import agent as agent_module
 from backend.config import Config
-from models import db as db_module
 from models.db import Database
 from services.agent_harness.contracts import AgentEvent, DiagnosisPlan, DiagnosisScope, Evidence, PlanStep
 from services.agent_harness.session_store import AgentSessionStore
+from tests.db_singletons import reset_db_singletons
 
 
 def _scope():
@@ -76,8 +76,7 @@ def _response(response):
 def _setup_store(tmp_path):
     original_db_file = Config.DB_FILE
     Config.DB_FILE = str(tmp_path / "task9-agent.db")
-    Database._instance = None
-    db_module._db_instance = None
+    reset_db_singletons()
     database = Database()
     database.initialize()
     for user_id in (9101, 9102):
@@ -143,8 +142,7 @@ def test_evidence_api_is_owner_filtered_and_current_plan_only(tmp_path, monkeypa
             response = agent_module.list_agent_session_evidence.__wrapped__(session["id"])
         assert _status(response) == 404
     finally:
-        Database._instance = None
-        db_module._db_instance = None
+        reset_db_singletons()
         Config.DB_FILE = original_db_file
 
 
@@ -173,8 +171,7 @@ def test_session_list_uses_shared_proactive_visibility(tmp_path, monkeypatch):
         assert response.status_code == 200
         assert [item["session_id"] for item in response.get_json()["sessions"]] == [proactive["id"]]
     finally:
-        Database._instance = None
-        db_module._db_instance = None
+        reset_db_singletons()
         Config.DB_FILE = original_db_file
 
 
@@ -204,8 +201,7 @@ def test_correlate_rejects_client_evidence_and_persists_typed_current_plan_event
         assert "forged" not in json.dumps(data)
         assert any(event["type"] == "correlation" for event in store.list_events(session["id"], user_id=9101))
     finally:
-        Database._instance = None
-        db_module._db_instance = None
+        reset_db_singletons()
         Config.DB_FILE = original_db_file
 
 
@@ -225,8 +221,7 @@ def test_evidence_api_rejects_corrupt_payload_and_closed_session(tmp_path, monke
             response = agent_module.list_agent_session_evidence.__wrapped__(session["id"])
         assert _status(response) == 409
     finally:
-        Database._instance = None
-        db_module._db_instance = None
+        reset_db_singletons()
         Config.DB_FILE = original_db_file
 
 
@@ -256,8 +251,7 @@ def test_evidence_api_accepts_runless_external_evidence_with_type_anchor(tmp_pat
         assert response.status_code == 200
         assert "ev-external" in {item["evidence_id"] for item in response.get_json()["evidence_items"]}
     finally:
-        Database._instance = None
-        db_module._db_instance = None
+        reset_db_singletons()
         Config.DB_FILE = original_db_file
 
 
@@ -286,8 +280,7 @@ def test_evidence_api_rejects_empty_persisted_session_anchor(tmp_path, monkeypat
             response = agent_module.list_agent_session_evidence.__wrapped__(session["id"])
         assert _status(response) == 409
     finally:
-        Database._instance = None
-        db_module._db_instance = None
+        reset_db_singletons()
         Config.DB_FILE = original_db_file
 
 
@@ -319,8 +312,7 @@ def test_evidence_ids_selector_filters_without_time_selector(tmp_path, monkeypat
         assert response.status_code == 200
         assert [item["evidence_id"] for item in response.get_json()["evidence_items"]] == ["ev-current"]
     finally:
-        Database._instance = None
-        db_module._db_instance = None
+        reset_db_singletons()
         Config.DB_FILE = original_db_file
 
 
@@ -444,8 +436,7 @@ def test_shared_proactive_session_is_readable_by_authorized_user(tmp_path, monke
         assert _status(raw_response) == 200
         assert _response(raw_response).get_json()["report"]["report_id"] == report["report_id"]
     finally:
-        Database._instance = None
-        db_module._db_instance = None
+        reset_db_singletons()
         Config.DB_FILE = original_db_file
 
 
@@ -460,8 +451,7 @@ def test_shared_proactive_session_read_endpoints_return_404_without_grants(tmp_p
                 response = endpoint.__wrapped__(*args)
             assert _status(response) == 404, path
     finally:
-        Database._instance = None
-        db_module._db_instance = None
+        reset_db_singletons()
         Config.DB_FILE = original_db_file
 
 
@@ -480,8 +470,7 @@ def test_shared_proactive_session_read_endpoints_fail_closed_for_corrupt_scope(t
                 response = endpoint.__wrapped__(*args)
             assert _status(response) == 404, path
     finally:
-        Database._instance = None
-        db_module._db_instance = None
+        reset_db_singletons()
         Config.DB_FILE = original_db_file
 
 
@@ -507,8 +496,7 @@ def test_rest_cannot_forge_system_owned_proactive_session(tmp_path, monkeypatch)
         assert store.list_events("session-1", user_id=9101) == original_events
         assert database.count("agent_sessions") == 1
     finally:
-        Database._instance = None
-        db_module._db_instance = None
+        reset_db_singletons()
         Config.DB_FILE = original_db_file
 
 
@@ -540,8 +528,7 @@ def test_shared_proactive_feedback_requires_visibility_and_cannot_execute(tmp_pa
             response = agent_module.submit_session_analysis_feedback.__wrapped__(session["id"])
         assert _status(response) == 404
     finally:
-        Database._instance = None
-        db_module._db_instance = None
+        reset_db_singletons()
         Config.DB_FILE = original_db_file
 
 
@@ -567,8 +554,7 @@ def test_shared_proactive_session_write_endpoints_remain_owner_only(tmp_path, mo
             (session["id"],),
         )["count"] == 1
     finally:
-        Database._instance = None
-        db_module._db_instance = None
+        reset_db_singletons()
         Config.DB_FILE = original_db_file
 
 
@@ -577,8 +563,7 @@ def test_evidence_api_returns_plan_required_when_session_has_no_plan(tmp_path, m
     避免将正常中间态误报为 409 污染其他页面。"""
     original_db_file = Config.DB_FILE
     Config.DB_FILE = str(tmp_path / "task9-agent-np.db")
-    Database._instance = None
-    db_module._db_instance = None
+    reset_db_singletons()
     database = Database()
     database.initialize()
     database.execute(
@@ -600,6 +585,5 @@ def test_evidence_api_returns_plan_required_when_session_has_no_plan(tmp_path, m
         assert data["status"] == "plan_required"
         assert data["evidence_items"] == []
     finally:
-        Database._instance = None
-        db_module._db_instance = None
+        reset_db_singletons()
         Config.DB_FILE = original_db_file

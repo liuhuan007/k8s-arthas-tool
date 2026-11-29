@@ -7,12 +7,12 @@ from flask import Flask
 from api import agent as agent_module
 from backend.agent.diagnosis_role_contracts import AgentDelegationTask, DiagnosisRoleResult
 from backend.config import Config
-from models import db as db_module
 from models.db import Database
 from services.agent_harness.action_executor import ActionExecutor
 from services.agent_harness.contracts import AgentEvent, DiagnosisPlan, DiagnosisScope, PlanStep
 from services.agent_harness.safety_gate import SafetyDecision
 from services.agent_harness.session_store import AgentSessionStore
+from tests.db_singletons import reset_db_singletons
 
 
 CPU_ROLE_KEY = "cpu-performance-role"
@@ -30,8 +30,7 @@ CPU_STEPS = (
 def cpu_database(tmp_path):
     original_db_file = Config.DB_FILE
     Config.DB_FILE = str(tmp_path / "cpu-auto-execution.db")
-    Database._instance = None
-    db_module._db_instance = None
+    reset_db_singletons()
     database = Database()
     database.initialize()
     database.execute(
@@ -39,8 +38,7 @@ def cpu_database(tmp_path):
         (9301, "cpu-auto-user", "hash", "user", "active"),
     )
     yield database
-    Database._instance = None
-    db_module._db_instance = None
+    reset_db_singletons()
     Config.DB_FILE = original_db_file
 
 

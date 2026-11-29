@@ -10,9 +10,9 @@ import pytest
 from flask import Flask
 
 from backend.config import Config
-from models import db as db_module
 from models.db import Database, DatabaseState
 from models.schema import CURRENT_SCHEMA_CONTRACT, SCHEMA_VERSION
+from tests.db_singletons import reset_db_singletons
 
 
 @contextlib.contextmanager
@@ -90,13 +90,11 @@ DELETED_TABLES = {
 def authority_database(tmp_path):
     original_db_file = Config.DB_FILE
     Config.DB_FILE = str(tmp_path / "authority.db")
-    Database._instance = None
-    db_module._db_instance = None
+    reset_db_singletons()
     database = Database()
     database.initialize()
     yield database
-    Database._instance = None
-    db_module._db_instance = None
+    reset_db_singletons()
     Config.DB_FILE = original_db_file
 
 

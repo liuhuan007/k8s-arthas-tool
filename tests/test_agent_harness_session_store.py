@@ -1,18 +1,17 @@
 import pytest
 
 from backend.config import Config
-from models import db as db_module
 from models.db import Database
 from services.agent_harness.contracts import AgentEvent, DiagnosisScope
 from services.agent_harness.session_store import AgentSessionStore
+from tests.db_singletons import reset_db_singletons
 
 
 @pytest.fixture
 def database(tmp_path):
     original_db_file = Config.DB_FILE
     Config.DB_FILE = str(tmp_path / "harness-store.db")
-    Database._instance = None
-    db_module._db_instance = None
+    reset_db_singletons()
     database = Database()
     database.initialize()
     database.execute(
@@ -20,8 +19,7 @@ def database(tmp_path):
         (7, "harness-user", "hash", "user", "active"),
     )
     yield database
-    Database._instance = None
-    db_module._db_instance = None
+    reset_db_singletons()
     Config.DB_FILE = original_db_file
 
 

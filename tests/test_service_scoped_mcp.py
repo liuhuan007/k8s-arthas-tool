@@ -6,8 +6,8 @@ import pytest
 from flask import Flask, request
 
 from backend.config import Config
-from models import db as db_module
 from models.db import Database
+from tests.db_singletons import reset_db_singletons
 
 
 @pytest.fixture
@@ -15,13 +15,11 @@ def fresh_db(tmp_path, monkeypatch):
     monkeypatch.setenv("MODEL_CONFIG_ENCRYPTION_KEY", "task-7-test-encryption-key")
     original_db_file = Config.DB_FILE
     Config.DB_FILE = str(tmp_path / "task-7-mcp.db")
-    Database._instance = None
-    db_module._db_instance = None
+    reset_db_singletons()
     database = Database()
     database.initialize()
     yield database
-    Database._instance = None
-    db_module._db_instance = None
+    reset_db_singletons()
     Config.DB_FILE = original_db_file
 
 

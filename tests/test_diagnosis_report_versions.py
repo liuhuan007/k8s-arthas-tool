@@ -6,7 +6,6 @@ from types import SimpleNamespace
 import pytest
 
 from backend.config import Config
-from models import db as db_module
 from models.db import Database
 from services.agent_harness.contracts import AgentEvent, DiagnosisPlan, DiagnosisScope, Evidence, PlanStep
 from services.agent_harness.report_writer import (
@@ -27,6 +26,7 @@ from services.agent_harness.case_promoter import CasePromotionError, CasePromote
 from services.agent_harness.session_store import AgentSessionStore
 from services.agent_harness.evidence_hub import EvidenceHub
 from services.agent_harness import report_writer as report_writer_module
+from tests.db_singletons import reset_db_singletons
 
 
 def _scope(service="orders-api"):
@@ -384,8 +384,7 @@ def test_next_actions_never_recollect_evidence_that_claim_not_observed_covers(re
 def report_env(tmp_path, monkeypatch):
     original_db_file = Config.DB_FILE
     Config.DB_FILE = str(tmp_path / "task10-reports.db")
-    Database._instance = None
-    db_module._db_instance = None
+    reset_db_singletons()
     database = Database()
     database.initialize()
     for user_id in (1001, 1002):
@@ -461,8 +460,7 @@ def report_env(tmp_path, monkeypatch):
         user_id=1001,
     )
     yield database, store, session
-    Database._instance = None
-    db_module._db_instance = None
+    reset_db_singletons()
     Config.DB_FILE = original_db_file
 
 

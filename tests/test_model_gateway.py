@@ -13,7 +13,6 @@ from pathlib import Path
 import pytest
 
 from backend.config import Config
-from models import db as db_module
 from models.db import Database
 from services.agent_interface import AgentConfig
 from services.agent_factory import AgentFactory
@@ -40,6 +39,7 @@ from services.model_gateway.streaming import SSEParser
 from services.model_gateway.structured_output import validate_structured_output
 from services.model_gateway.usage_tracker import UsageTracker
 from services.model_gateway.url_policy import URLPolicy, URLPolicyError
+from tests.db_singletons import reset_db_singletons
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -52,13 +52,11 @@ def fresh_db(tmp_path, monkeypatch):
     monkeypatch.setenv("MODEL_GATEWAY_ALLOW_LOCAL_OLLAMA", "true")
     original_db_file = Config.DB_FILE
     Config.DB_FILE = str(tmp_path / "model-gateway.db")
-    Database._instance = None
-    db_module._db_instance = None
+    reset_db_singletons()
     database = Database()
     database.initialize()
     yield database
-    Database._instance = None
-    db_module._db_instance = None
+    reset_db_singletons()
     Config.DB_FILE = original_db_file
 
 

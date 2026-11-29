@@ -9,7 +9,6 @@ from types import SimpleNamespace
 import pytest
 
 from backend.config import Config
-from models import db as db_module
 from models.db import Database
 from services.agent_harness.case_promoter import CasePromotionError, CasePromoter
 from services.agent_harness.contracts import AgentEvent, DiagnosisPlan, DiagnosisScope, Evidence, PlanStep
@@ -19,6 +18,7 @@ from services.agent_harness.report_writer import ReportGenerationError, ReportWr
 from services.agent_harness.session_store import AgentSessionStore
 from services.agent_harness import memory_candidate_extractor as memory_module
 from services.agent_harness import report_writer as report_writer_module
+from tests.db_singletons import reset_db_singletons
 
 
 def _scope():
@@ -87,8 +87,7 @@ class _Gateway:
 def review_env(tmp_path, monkeypatch):
     original_db_file = Config.DB_FILE
     Config.DB_FILE = str(tmp_path / "task10-review.db")
-    Database._instance = None
-    db_module._db_instance = None
+    reset_db_singletons()
     database = Database()
     database.initialize()
     for user_id in (1001, 1002):
@@ -127,8 +126,7 @@ def review_env(tmp_path, monkeypatch):
     )
     monkeypatch.setattr(report_writer_module, "load_default_model_config", lambda user_id, database=None: None)
     yield database, store, session
-    Database._instance = None
-    db_module._db_instance = None
+    reset_db_singletons()
     Config.DB_FILE = original_db_file
 
 

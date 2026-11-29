@@ -12,7 +12,6 @@ from flask import Flask
 from api import agent as agent_module
 from backend.agent.diagnosis_role_contracts import AgentDelegationTask, DiagnosisRoleResult
 from backend.config import Config
-from models import db as db_module
 from models.db import Database
 from services.agent_harness.action_executor import ActionExecutor
 from services.agent_harness.contracts import AgentEvent, DiagnosisPlan, DiagnosisScope, PlanStep
@@ -20,14 +19,14 @@ from services.agent_harness.diagnosis_planning_service import DiagnosisPlanningS
 from services.agent_harness.report_context import _events_before_plan, load_current_plan
 from services.agent_harness.safety_gate import AgentEventConfirmationStore
 from services.agent_harness.session_store import AgentSessionStore
+from tests.db_singletons import reset_db_singletons
 
 
 @pytest.fixture
 def agent_database(tmp_path, monkeypatch):
     original_db_file = Config.DB_FILE
     Config.DB_FILE = str(tmp_path / "task8-agent.db")
-    Database._instance = None
-    db_module._db_instance = None
+    reset_db_singletons()
     database = Database()
     database.initialize()
     for user_id in (9001, 9002):
@@ -36,8 +35,7 @@ def agent_database(tmp_path, monkeypatch):
             (user_id, f"task8-user-{user_id}", "hash", "user", "active"),
         )
     yield database
-    Database._instance = None
-    db_module._db_instance = None
+    reset_db_singletons()
     Config.DB_FILE = original_db_file
 
 
@@ -641,8 +639,7 @@ def _execute_action_in_process(db_path, session_id, output_queue, barrier, relea
     from models.db import Database as ChildDatabase
 
     ChildConfig.DB_FILE = db_path
-    ChildDatabase._instance = None
-    child_db_module._db_instance = None
+    reset_db_singletons()
     database = ChildDatabase()
     store = AgentSessionStore(database=database)
     bridge = _BlockingBridge(release_event)
@@ -668,8 +665,7 @@ def _consume_confirmation_in_process(db_path, binding, token, output_queue, barr
     from models.db import Database as ChildDatabase
 
     ChildConfig.DB_FILE = db_path
-    ChildDatabase._instance = None
-    child_db_module._db_instance = None
+    reset_db_singletons()
     database = ChildDatabase()
     store = AgentEventConfirmationStore(database=database)
     barrier.wait(20)

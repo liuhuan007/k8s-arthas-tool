@@ -7,6 +7,8 @@
 """
 from __future__ import annotations
 
+import tempfile
+
 import pytest
 
 import server as server_module
@@ -145,3 +147,40 @@ def test_gc_access_is_audited(client, stub_runner):
             "select action from audit_logs order by id")]
 
     assert actions.count("gc_download") == 2, actions
+
+
+def test_gc_temp_files_never_land_in_the_working_directory(client, stub_runner, tmp_path, monkeypatch):
+    """Without TEMP/TMP/TMPDIR, tempfile.gettempdir() falls back to the CWD.
+
+    A deployment that launches the server with a scrubbed environment then
+    leaves ``gc_dl_*`` directories in the repository root whenever a response
+    is cut short before ``call_on_close`` runs. The scratch location must come
+    from the configured output tree, not from the ambient temp resolution.
+    """
+    from backend.config import Config
+
+    scratch_root = tmp_path / "profiler"
+    monkeypatch.setattr(Config, "OUTPUT_DIR", str(scratch_root), raising=False)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(tempfile, "gettempdir", lambda: str(tmp_path))
+
+    assert client.post("/api/gc/analyze", json=_payload(), buffered=True).status_code == 200
+    assert client.post("/api/gc/download", json=_payload(), buffered=True).status_code == 200
+
+    leftovers = [p.name for p in tmp_path.iterdir() if p.is_dir()]
+    assert leftovers == ["profiler"], leftovers
+    assert not list(scratch_root.rglob("gc-*")), "both endpoints must delete their copy once the response is done"
+
+
+def test_download_cleans_up_even_when_the_body_is_never_consumed(client, stub_runner, tmp_path, monkeypatch):
+    """A client that disconnects mid-download must not leave the scratch directory behind."""
+    from backend.config import Config
+
+    scratch_root = tmp_path / "profiler"
+    monkeypatch.setattr(Config, "OUTPUT_DIR", str(scratch_root), raising=False)
+
+    response = client.post("/api/gc/download", json=_payload(), buffered=False)
+    assert response.status_code == 200
+    response.close()
+
+    assert not list(scratch_root.rglob("gc-*"))

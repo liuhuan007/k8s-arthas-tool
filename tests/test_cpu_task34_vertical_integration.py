@@ -1,5 +1,4 @@
 import json
-import importlib
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
@@ -12,10 +11,12 @@ from backend import app_context
 from backend.agent.diagnosis_role_registry import create_default_diagnosis_role_registry
 from backend.config import Config
 from models.db import Database
+from tests.db_singletons import reset_db_singletons
 from services.agent_harness.capability_registry import CapabilityRegistry
 from services.agent_harness.contracts import ContextBundle, DiagnosisScope
 from services.agent_harness.diagnosis_planner import DiagnosisPlanner
 from services.agent_harness.diagnostic_reporter import DeterministicDiagnosisReporter
+from services.agent_harness.session_store import AgentSessionStore
 from services.agent_harness.task_center_bridge import AgentTaskCenterBridge
 
 
@@ -23,15 +24,13 @@ USER_ID = 9601
 TOKEN_ID = 971
 CPU_TOOLS = ("jvm_dashboard", "thread_top", "thread_stack", "jvm_info", "profiler_cpu")
 SECRET_OUTPUT = "JAVA_TOOL_OPTIONS=-Dapi.token=credential-secret"
-db_module = importlib.import_module("models.db")
 
 
 @pytest.fixture
 def authoritative_cpu_database(tmp_path, monkeypatch):
     original_db_file = Config.DB_FILE
     Config.DB_FILE = str(tmp_path / "cpu-task34-authority.db")
-    Database._instance = None
-    db_module._db_instance = None
+    reset_db_singletons()
     database = Database()
     database.initialize()
     database.execute(
@@ -77,8 +76,7 @@ def authoritative_cpu_database(tmp_path, monkeypatch):
     yield database, tmp_path / "task-logs"
     with app_context.connections_lock:
         app_context.connections.clear()
-    Database._instance = None
-    db_module._db_instance = None
+    reset_db_singletons()
     Config.DB_FILE = original_db_file
 
 
@@ -163,6 +161,12 @@ def test_authoritative_cpu_mcp_vertical_chain_is_container_bound_revision_safe_a
     assert set(option.reference_id for option in mcp_options.values()) == set(CPU_TOOLS)
     assert all(option.source_revision_digest for option in mcp_options.values())
     assert all("connection_id" not in json.dumps(option.to_dict()) for option in mcp_options.values())
+
+    # task_logs.session_id is a foreign key into agent_sessions (D11); the
+    # bridge writes it for every governed step, so the session must exist first.
+    AgentSessionStore(database=database).create_session(
+        USER_ID, "diagnosis", scope, "CPU is high", session_id="cpu-task34-session",
+    )
 
     context = ContextBundle(
         session_id="cpu-task34-session",

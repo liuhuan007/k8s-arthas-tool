@@ -6,13 +6,13 @@ from flask_login import LoginManager, UserMixin
 
 from api.model_gateway import init_model_gateway, model_gateway_bp
 from backend.config import Config
-from models import db as db_module
 from models.db import Database
 from services.model_gateway.config_repository import ConfigRepository
 from services.model_gateway.contracts import ModelResponse, ModelStreamEvent
 from services.model_gateway.gateway import ModelGateway
 from services.model_gateway.provider_registry import ProviderRegistry
 from services.model_gateway.usage_tracker import UsageTracker
+from tests.db_singletons import reset_db_singletons
 
 
 @pytest.fixture
@@ -21,13 +21,11 @@ def fresh_db(tmp_path, monkeypatch):
     monkeypatch.setenv("MODEL_GATEWAY_ALLOWED_HOSTS", "models.example")
     original_db_file = Config.DB_FILE
     Config.DB_FILE = str(tmp_path / "model-gateway-api.db")
-    Database._instance = None
-    db_module._db_instance = None
+    reset_db_singletons()
     database = Database()
     database.initialize()
     yield database
-    Database._instance = None
-    db_module._db_instance = None
+    reset_db_singletons()
     Config.DB_FILE = original_db_file
 
 

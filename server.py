@@ -2063,11 +2063,11 @@ def download_container_logs():
         # 创建临时文件
         ts = datetime.now().strftime("%Y%m%d_%H%M%S")
         fname = f"logs_{pod_name}_{container or 'default'}_{ts}.log"
-        tmp = Path(tempfile.mkdtemp()) / fname
+        tmp_dir = _scratch_dir("logs_dl_")
+        tmp = tmp_dir / fname
         tmp.write_text(logs_text or '', encoding='utf-8')
         
-        return send_file(str(tmp), as_attachment=True, download_name=fname,
-                        mimetype="text/plain; charset=utf-8")
+        return _send_scratch_file(tmp, tmp_dir, fname, "text/plain; charset=utf-8")
     except Exception as e:
         return jsonify({"error": str(e)}), 500
 
@@ -2226,6 +2226,47 @@ def gc_info():
     })
 
 
+def _scratch_dir(prefix: str) -> Path:
+    """Create a scratch directory under the configured output tree.
+
+    ``tempfile.mkdtemp()`` without ``dir`` resolves through
+    ``tempfile.gettempdir()``, which falls back to the CWD when
+    TEMP/TMP/TMPDIR are all unset and then leaks ``gc_dl_*`` / ``tmp*``
+    directories into the repository root.
+    """
+    scratch_root = Path(Config.OUTPUT_DIR) / "scratch"
+    scratch_root.mkdir(parents=True, exist_ok=True)
+    return Path(tempfile.mkdtemp(prefix=prefix, dir=scratch_root))
+
+
+def _send_scratch_file(local_path, tmp_dir: Path, download_name: str, mimetype: str):
+    """Stream a scratch file and delete its directory once the stream is done.
+
+    ``Response.call_on_close`` only fires when the WSGI layer reaches the end
+    of the stream; a client that disconnects or a test client that never
+    consumes the body leaves the scratch directory behind. The generator
+    removes it in ``finally`` so both paths clean up.
+    """
+    path = Path(local_path)
+
+    def _stream():
+        try:
+            with path.open("rb") as handle:
+                while True:
+                    chunk = handle.read(64 * 1024)
+                    if not chunk:
+                        break
+                    yield chunk
+        finally:
+            shutil.rmtree(str(tmp_dir), ignore_errors=True)
+
+    headers = {
+        "Content-Disposition": f"attachment; filename={download_name}",
+        "Content-Length": str(path.stat().st_size),
+    }
+    return Response(_stream(), mimetype=mimetype, headers=headers, direct_passthrough=True)
+
+
 def _fetch_gc_log_to_temp(d: dict):
     """Copy a GC log out of a Pod into a temp dir.
 
@@ -2257,7 +2298,7 @@ def _fetch_gc_log_to_temp(d: dict):
     ts = datetime.now().strftime("%Y%m%d%H%M%S")
     pod_name_safe = pod_name[:40] if pod_name else "pod"
     local_name = f"gc-{pod_name_safe}-{ts}{Path(filename).suffix or '.log'}"
-    tmp_dir = Path(tempfile.mkdtemp(prefix="gc_dl_"))
+    tmp_dir = _scratch_dir("gc_dl_")
     local_path = str(tmp_dir / local_name)
 
     rc, out, err2 = runner.cp_from_pod(namespace, pod_name, container, log_path.strip(), local_path)
@@ -2283,9 +2324,7 @@ def gc_download():
         str(d.get('namespace') or 'default'), str(d.get('pod_name') or ''),
         local_name,
     )
-    resp = send_file(local_path, as_attachment=True, download_name=local_name,
-                    mimetype="text/plain; charset=utf-8")
-    resp.call_on_close(lambda: shutil.rmtree(str(tmp_dir), ignore_errors=True))
+    resp = _send_scratch_file(local_path, tmp_dir, local_name, "text/plain; charset=utf-8")
     return resp
 
 

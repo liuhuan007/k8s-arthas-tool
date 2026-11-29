@@ -84,12 +84,7 @@ def conformant_database(tmp_path, monkeypatch):
     """
     from backend.config import Config
     from models.schema import install_schema
-
-    import models.db  # noqa: F401  (ensure the submodule is in sys.modules)
-
-    # models/__init__.py rebinds ``db`` to a _DbProxy instance, shadowing the
-    # submodule on attribute access; sys.modules is the only reliable handle.
-    db_module = sys.modules["models.db"]
+    from tests.db_singletons import reset_db_singletons
 
     db_file = tmp_path / "conformant.db"
     connection = sqlite3.connect(db_file)
@@ -100,11 +95,9 @@ def conformant_database(tmp_path, monkeypatch):
         connection.close()
 
     monkeypatch.setattr(Config, "DB_FILE", str(db_file), raising=False)
-    db_module.Database._instance = None
-    db_module._db_instance = None
+    reset_db_singletons()
     yield db_file
-    db_module.Database._instance = None
-    db_module._db_instance = None
+    reset_db_singletons()
 
 
 @pytest.fixture(scope="session")

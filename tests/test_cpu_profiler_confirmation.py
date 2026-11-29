@@ -1,6 +1,5 @@
 import asyncio
 import json
-import importlib
 import re
 import threading
 from datetime import datetime, timedelta, timezone
@@ -14,6 +13,7 @@ from api import agent as agent_api
 from api import mcp_proxy, task_center
 from backend.config import Config
 from models.db import Database
+from tests.db_singletons import reset_db_singletons
 from services import profiler_service as profiler_service_module
 from services import mcp_server
 from services.agent_harness.action_executor import ActionExecutor
@@ -42,7 +42,6 @@ USER_ID = 9751
 REGISTRATION_ID = 9752
 RAW_SECRET = "raw-profiler-output token=secret-token connection_id=conn-orders-new"
 CPU_CONFIRMATION_REASON = "CPU sampling consumes target resources and creates an artifact"
-db_module = importlib.import_module("models.db")
 
 
 def _future_expiry():
@@ -161,8 +160,7 @@ class _ControlledWorkflow:
 def profiler_confirmation_env(tmp_path, monkeypatch):
     original_db_file = Config.DB_FILE
     Config.DB_FILE = str(tmp_path / "cpu-profiler-confirmation.db")
-    Database._instance = None
-    db_module._db_instance = None
+    reset_db_singletons()
     database = Database()
     database.initialize()
     database.execute(
@@ -355,8 +353,7 @@ def profiler_confirmation_env(tmp_path, monkeypatch):
 
     release.set()
     profiler_service_module._profiler_service = None
-    Database._instance = None
-    db_module._db_instance = None
+    reset_db_singletons()
     Config.DB_FILE = original_db_file
 
 
