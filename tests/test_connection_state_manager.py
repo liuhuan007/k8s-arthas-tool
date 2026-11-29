@@ -2,7 +2,6 @@
 """ConnectionStateManager tests — validates state transitions, TTL cleanup, and persistence."""
 import os
 import sqlite3
-import tempfile
 import time
 import threading
 from datetime import datetime, timedelta, timezone
@@ -17,16 +16,16 @@ from backend.core.connection_state import (
 )
 from models.db import Database
 from services.audit_service import AuditService
+from tests.db_singletons import reset_db_singletons
 
 
 @pytest.fixture
-def fresh_db():
+def fresh_db(tmp_path):
     """Provide a Database instance backed by a temporary file."""
-    tmpdir = tempfile.mkdtemp()
-    db_file = os.path.join(tmpdir, "test.db")
+    db_file = str(tmp_path / "test.db")
     original_db_file = Config.DB_FILE
     Config.DB_FILE = db_file
-    Database._instance = None
+    reset_db_singletons()
     db = Database()
     db.initialize()
     # Patch singleton references so AuditService writes to the temp DB
@@ -37,7 +36,7 @@ def fresh_db():
     models.db = db
     _audit_svc.db = db
     yield db
-    Database._instance = None
+    reset_db_singletons()
     Config.DB_FILE = original_db_file
     models.db = original_models_db
     _audit_svc.db = original_audit_db

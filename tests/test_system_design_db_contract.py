@@ -2,25 +2,24 @@
 """数据库合同测试 — 验证 P0-1 增量字段、索引、WAL 配置。"""
 import os
 import sqlite3
-import tempfile
 import pytest
 
 from models.db import Database
+from tests.db_singletons import reset_db_singletons
 
 
 @pytest.fixture
-def fresh_db():
+def fresh_db(tmp_path):
     """提供一个使用临时数据库文件的 Database 实例，测试后自动清理。"""
     from backend.config import Config  # 延迟导入避免循环依赖
-    tmpdir = tempfile.mkdtemp()
-    db_file = os.path.join(tmpdir, "test.db")
+    db_file = str(tmp_path / "test.db")
     original_db_file = Config.DB_FILE
     Config.DB_FILE = db_file
-    Database._instance = None
+    reset_db_singletons()
     db = Database()
     db.initialize()
     yield db
-    Database._instance = None
+    reset_db_singletons()
     Config.DB_FILE = original_db_file
 
 
