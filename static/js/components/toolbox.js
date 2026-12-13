@@ -9,16 +9,40 @@
   // ═══════════════════════════════════════════════════════════════
 
   let _allTools = { binary: [], script: [] };
+  let _scriptCatalogMeta = null;
+  let _scriptCatalogPage = 1;
+  let _scriptCatalogPageSize = 20;
+  let _scriptSearchTimer = null;
+  let _scriptCatalogRequest = 0;
+  let _toolboxLifecycleController = null;
+  let _distProbeRequest = 0;
   let _toolboxSearch = { binary: '', script: '', dist: '' };
 
   const RECENT_TARGETS_KEY = 'toolbox-recent-targets';
   const MAX_RECENT_TARGETS = 5;
 
   window.renderToolbox = async function() {
-    await Promise.all([
-      loadBinaryTools(),
-      loadScriptTemplates()
-    ]);
+    const mount = document.getElementById('toolboxLifecycleMount');
+    const legacy = document.getElementById('toolboxLegacyWorkspace');
+    if (!mount || typeof window.renderToolboxLifecycle !== 'function') {
+      return window.openToolboxLegacyWorkspace();
+    }
+    if (legacy) legacy.hidden = true;
+    mount.hidden = false;
+    _toolboxLifecycleController = await window.renderToolboxLifecycle('toolboxLifecycleMount', {
+      refresh: async function () {
+        if (_toolboxLifecycleController) await _toolboxLifecycleController.refresh();
+      }
+    });
+    return _toolboxLifecycleController;
+  };
+
+  window.openToolboxLegacyWorkspace = async function() {
+    const legacy = document.getElementById('toolboxLegacyWorkspace');
+    const mount = document.getElementById('toolboxLifecycleMount');
+    if (legacy) legacy.hidden = false;
+    if (mount) mount.hidden = true;
+    await Promise.all([loadBinaryTools(), loadScriptTemplates()]);
     hardenToolboxSearchInputs();
     initToolboxRealtimeRefresh();
   };
@@ -106,7 +130,21 @@
     const pending = binary.filter(tool => toolRequiresUpload(tool) || toolHasMissingArtifacts(tool)).length;
     setText('tbMetricActive', active);
     setText('tbMetricPending', pending);
-    setText('tbMetricScript', (_allTools.script || []).length);
+    setText('tbMetricScript', _scriptCatalogMeta ? _scriptCatalogMeta.total : '—');
+  }
+
+  function updateScriptCatalogMeta() {
+    if (!_scriptCatalogMeta) return;
+    const meta = _scriptCatalogMeta;
+    setText('countScript', meta.total);
+    setText('tbMetricScript', meta.total);
+    setText('toolboxScriptCatalogHint',
+      `历史 ${meta.total_records} 条记录，canonical 去重后 ${meta.total} 个模板，历史重复 ${meta.legacy_duplicate_count} 条；历史记录保留不删除。`);
+    setText('toolboxScriptPageHint', `第 ${meta.page} / ${Math.max(1, Math.ceil(meta.total / meta.page_size))} 页`);
+    const previous = document.getElementById('toolboxScriptPrevPage');
+    const next = document.getElementById('toolboxScriptNextPage');
+    if (previous) previous.disabled = meta.page <= 1;
+    if (next) next.disabled = meta.page * meta.page_size >= meta.total;
   }
 
   function updateSearchFeedback(type, visibleCount, totalCount) {
@@ -127,7 +165,8 @@
     if (type === 'binary') {
       renderBinaryToolCards(_allTools.binary || []);
     } else {
-      renderScriptTemplateCards(_allTools.script || []);
+      _scriptCatalogPage = 1;
+      loadScriptTemplates();
     }
   };
 
@@ -316,13 +355,24 @@
       return;
     }
     _toolboxSearch.script = (query || '').trim();
-    query = String(query || '').toLowerCase();
-    const filtered = _allTools.script.filter(t =>
-      !query || t.name?.toLowerCase().includes(query) ||
-      t.runtime?.toLowerCase().includes(query)
-    );
-    renderScriptTemplateCards(filtered);
-    document.getElementById('countScript').textContent = _allTools.script.length;
+    _scriptCatalogPage = 1;
+    const clear = document.getElementById('clearSearchScript');
+    if (clear) clear.classList.toggle('show', !!_toolboxSearch.script);
+    clearTimeout(_scriptSearchTimer);
+    _scriptSearchTimer = setTimeout(loadScriptTemplates, 250);
+  };
+
+  window.toolboxScriptPage = function(delta) {
+    const totalPages = _scriptCatalogMeta
+      ? Math.max(1, Math.ceil(_scriptCatalogMeta.total / _scriptCatalogPageSize))
+      : 1;
+    _scriptCatalogPage = Math.min(totalPages, Math.max(1, _scriptCatalogPage + delta));
+    loadScriptTemplates();
+  };
+
+  window.refreshToolboxLegacy = async function() {
+    await Promise.all([loadBinaryTools(), loadScriptTemplates()]);
+    hardenToolboxSearchInputs();
   };
 
   // ═══════════════════════════════════════════════════════════════
@@ -1092,13 +1142,40 @@
   }
 
   async function loadScriptTemplates() {
+    const requestId = ++_scriptCatalogRequest;
+    const container = document.getElementById('toolboxScriptTemplates');
+    if (container) container.setAttribute('aria-busy', 'true');
     try {
-      const data = await safeGet('/tasks/script-templates');
-      _allTools.script = data.templates || [];
+      const data = await safeGet('/tasks/script-templates', {
+        view: 'canonical',
+        page: _scriptCatalogPage,
+        page_size: _scriptCatalogPageSize,
+        q: _toolboxSearch.script,
+      });
+      if (requestId !== _scriptCatalogRequest) return;
+      if (!data || data.ok === false || !Array.isArray(data.templates)) {
+        throw new Error('脚本目录响应格式无效');
+      }
+      _scriptCatalogMeta = data;
+      _scriptCatalogPage = Number(data.page) || _scriptCatalogPage;
+      _allTools.script = data.templates;
       renderScriptTemplateCards(_allTools.script);
-      document.getElementById('countScript').textContent = _allTools.script.length;
     } catch (e) {
+      if (requestId !== _scriptCatalogRequest) return;
       console.error('加载脚本模板失败:', e);
+      _scriptCatalogMeta = null;
+      setText('tbMetricScript', '—');
+      setText('countScript', '—');
+      setText('toolboxScriptCatalogHint', '脚本目录加载失败，请重试；不会用当前页条数代替总数。');
+      setText('toolboxScriptPageHint', '分页不可用');
+      if (container) {
+        container.removeAttribute('aria-busy');
+        container.innerHTML = '<div class="toolbox-empty-state"><div class="toolbox-empty-title">脚本目录加载失败</div><div class="toolbox-empty-desc"></div><div class="toolbox-empty-actions"><button class="btn btn-g btn-sm" onclick="refreshToolboxLegacy()">重试</button></div></div>';
+        const description = container.querySelector('.toolbox-empty-desc');
+        if (description) description.textContent = e.message || '请检查服务后重试';
+      }
+    } finally {
+      if (requestId === _scriptCatalogRequest && container) container.removeAttribute('aria-busy');
     }
   }
 
@@ -1212,9 +1289,10 @@
   function renderScriptTemplateCards(templates) {
     const container = document.getElementById('toolboxScriptTemplates');
     if (!container) return;
-    const totalCount = (_allTools.script || []).length;
+    const totalCount = _scriptCatalogMeta ? _scriptCatalogMeta.total : '—';
     updateSearchFeedback('script', templates.length, totalCount);
     updateToolboxMetrics();
+    updateScriptCatalogMeta();
     if (templates.length === 0) {
       const hasQuery = !!(_toolboxSearch.script || '').trim();
       container.innerHTML = `
@@ -1462,7 +1540,7 @@
             </div>
             <div class="dist-form-row" style="display:flex;align-items:center;gap:10px">
               <label style="font-size:12px;color:var(--tx2);min-width:70px;font-weight:600">容器</label>
-              <select id="dist-ctr-${toolId}" class="inp">
+              <select id="dist-ctr-${toolId}" class="inp" onchange="distOnPodChange(${toolId})">
                 <option value="">默认容器</option>
               </select>
             </div>
@@ -1563,23 +1641,57 @@
     }
   };
 
+  function _distributeTarget(toolId) {
+    return {
+      cluster: document.getElementById(`dist-cluster-${toolId}`)?.value || '',
+      namespace: document.getElementById(`dist-ns-${toolId}`)?.value || '',
+      pod: document.getElementById(`dist-pod-${toolId}`)?.value || '',
+      container: document.getElementById(`dist-ctr-${toolId}`)?.value || '',
+    };
+  }
+
+  function _probeLibc(env) {
+    const libc = String(env && env.libc || '').trim().toLowerCase();
+    return libc === 'musl' || libc === 'glibc' ? libc : '未知';
+  }
+
+  function _probeDetectedSystem(env) {
+    const libc = _probeLibc(env);
+    if (libc === '未知') return '';
+    const system = String(env && env.detected_system || '').trim().toLowerCase();
+    if (!system) return '';
+    if ((libc === 'musl' && !system.includes('musl')) || (libc === 'glibc' && system.includes('musl'))) return '';
+    return system;
+  }
+
   window.distOnPodChange = async function(toolId) {
-    const cluster = document.getElementById(`dist-cluster-${toolId}`)?.value;
-    const ns = document.getElementById(`dist-ns-${toolId}`)?.value;
-    const pod = document.getElementById(`dist-pod-${toolId}`)?.value;
-    const ctr = document.getElementById(`dist-ctr-${toolId}`)?.value;
+    const target = _distributeTarget(toolId);
+    const targetKey = JSON.stringify(target);
+    const requestId = ++_distProbeRequest;
+    const modal = document.getElementById(`distModal-${toolId}`);
     const capEl = document.getElementById(`dist-cap-${toolId}`);
 
     if (!capEl) return;
     capEl.innerHTML = '';
 
-    if (!cluster || !ns || !pod) return;
+    if (!target.cluster || !target.namespace || !target.pod) return;
+    const isCurrent = function () {
+      return requestId === _distProbeRequest &&
+        document.getElementById(`distModal-${toolId}`) === modal &&
+        JSON.stringify(_distributeTarget(toolId)) === targetKey;
+    };
 
     try {
       const [capRes, probeRes] = await Promise.allSettled([
-        safePost('/tasks/detect-capability', { cluster, namespace: ns, pod, container: ctr }),
-        safePost('/toolbox/probe-pod', { cluster_name: cluster, namespace: ns, pod_name: pod, container_name: ctr })
+        safePost('/tasks/detect-capability', {
+          cluster: target.cluster, namespace: target.namespace, pod: target.pod, container: target.container,
+        }),
+        safePost('/toolbox/probe-pod', {
+          cluster_name: target.cluster, namespace: target.namespace,
+          pod_name: target.pod, container_name: target.container,
+        })
       ]);
+      if (!isCurrent()) return;
       const badges = [];
       if (capRes.status === 'fulfilled') {
         const result = capRes.value;
@@ -1593,14 +1705,17 @@
       }
       if (probeRes.status === 'fulfilled' && probeRes.value && probeRes.value.env) {
         const env = probeRes.value.env;
-        const sys = env.detected_system || env.arch || '';
-        const tmpMb = env.tmp_avail_kb ? `${Math.round(env.tmp_avail_kb / 1024)}MB` : '';
-        if (sys || tmpMb) {
-          badges.push(`<span class="dist-cap-badge">${esc([sys, env.libc, tmpMb ? `/tmp ${tmpMb}` : ''].filter(Boolean).join(' · '))}</span>`);
+        const detectedSystem = _probeDetectedSystem(env);
+        const sys = detectedSystem || env.arch || '';
+        const libc = _probeLibc(env);
+        const hasTmp = typeof env.tmp_avail_kb === 'number' && Number.isFinite(env.tmp_avail_kb) && env.tmp_avail_kb >= 0;
+        const tmpMb = hasTmp ? `${Math.round(env.tmp_avail_kb / 1024)}MB` : '';
+        if (sys || hasTmp || libc === '未知') {
+          badges.push(`<span class="dist-cap-badge">${esc([sys, libc, tmpMb ? `/tmp ${tmpMb}` : ''].filter(Boolean).join(' · '))}</span>`);
         }
         const artifactEl = document.getElementById(`dist-artifact-${toolId}`);
-        if (artifactEl && env.detected_system) {
-          const opt = Array.from(artifactEl.options).find(o => !o.disabled && o.value.toLowerCase() === env.detected_system.toLowerCase());
+        if (artifactEl && detectedSystem) {
+          const opt = Array.from(artifactEl.options).find(o => !o.disabled && o.value.toLowerCase() === detectedSystem);
           if (opt) {
             artifactEl.value = opt.value;
             if (typeof distOnArtifactChange === 'function') distOnArtifactChange(toolId);
@@ -2117,50 +2232,89 @@
     return kb >= 1024 ? `${(kb / 1024).toFixed(1)}MB` : `${kb}KB`;
   }
 
+  let _batchPreviewRequest = 0;
+
   window.batchPreviewPodEnv = async function (btn) {
     const container = document.getElementById('batchEnvPreview');
     if (!container) return;
+    const requestId = ++_batchPreviewRequest;
+    const modal = document.getElementById('batchDistModal');
     const targets = _batchPreviewTargets();
+    const targetKey = JSON.stringify(targets);
     container.style.display = 'block';
     if (!targets.length) {
       container.innerHTML = '<span style="color:var(--tx3)">按 Namespace/标签分发时，请先切换到「按 Pod」勾选目标，再预览架构、libc 与 /tmp 余量。</span>';
       return;
     }
+    const isCurrent = function () {
+      return requestId === _batchPreviewRequest &&
+        document.getElementById('batchEnvPreview') === container &&
+        document.getElementById('batchDistModal') === modal;
+    };
+    const targetsChanged = function () {
+      return JSON.stringify(_batchPreviewTargets()) !== targetKey;
+    };
     if (btn) { btn.disabled = true; btn.textContent = '探测中...'; }
     container.innerHTML = `<div style="color:var(--tx3)">正在探测 ${targets.length} 个目标 Pod...</div>`;
     const rows = [];
     let lowTmp = 0;
     let muslCount = 0;
-    for (const target of targets) {
-      const who = `${esc(target.cluster_name)}/${esc(target.namespace)}/${esc(target.pod_name)}`;
-      try {
-        const data = await _probePodEnv(target);
-        const env = data.env || {};
-        const arch = env.arch || '未知';
-        const libc = env.libc || '未知';
-        const low = typeof env.tmp_avail_kb === 'number' && env.tmp_avail_kb < 1024;
-        if (low) lowTmp += 1;
-        if (libc === 'musl') muslCount += 1;
-        rows.push(`
-          <div style="display:flex;gap:8px;padding:4px 8px;border:1px solid var(--ln);border-radius:6px;margin-bottom:4px">
-            <span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${who}</span>
-            <span title="架构">${esc(arch)}</span>
-            <span title="libc" style="color:${libc === 'musl' ? 'var(--warn)' : 'var(--tx2)'}">${esc(libc)}</span>
-            <span title="/tmp 可用空间" style="color:${low ? 'var(--err)' : 'var(--ok)'}">/tmp ${esc(_formatTmpKb(env.tmp_avail_kb))}</span>
-          </div>`);
-      } catch (e) {
-        rows.push(`<div style="padding:4px 8px;color:var(--err)">${who} · 探测失败：${esc(e.message)}</div>`);
+    let unknownLibcCount = 0;
+    try {
+      for (const target of targets) {
+        if (!isCurrent()) return;
+        if (targetsChanged()) {
+          container.innerHTML = '<span style="color:var(--warn)">目标选择已变化，请重新预览；旧结果未写入当前目标。</span>';
+          return;
+        }
+        const who = `${esc(target.cluster_name)}/${esc(target.namespace)}/${esc(target.pod_name)}`;
+        try {
+          const data = await _probePodEnv(target);
+          if (!isCurrent()) return;
+          if (targetsChanged()) {
+            container.innerHTML = '<span style="color:var(--warn)">目标选择已变化，请重新预览；旧结果未写入当前目标。</span>';
+            return;
+          }
+          const env = data.env || {};
+          const arch = env.arch || '未知';
+          const libc = _probeLibc(env);
+          const low = typeof env.tmp_avail_kb === 'number' && env.tmp_avail_kb < 1024;
+          if (low) lowTmp += 1;
+          if (libc === 'musl') muslCount += 1;
+          if (libc === '未知') unknownLibcCount += 1;
+          rows.push(`
+            <div style="display:flex;gap:8px;padding:4px 8px;border:1px solid var(--ln);border-radius:6px;margin-bottom:4px">
+              <span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${who}</span>
+              <span title="架构">${esc(arch)}</span>
+              <span title="libc" style="color:${libc === 'musl' ? 'var(--warn)' : 'var(--tx2)'}">${esc(libc)}</span>
+              <span title="/tmp 可用空间" style="color:${low ? 'var(--err)' : 'var(--ok)'}">/tmp ${esc(_formatTmpKb(env.tmp_avail_kb))}</span>
+            </div>`);
+        } catch (e) {
+          if (!isCurrent()) return;
+          if (targetsChanged()) {
+            container.innerHTML = '<span style="color:var(--warn)">目标选择已变化，请重新预览；旧结果未写入当前目标。</span>';
+            return;
+          }
+          rows.push(`<div style="padding:4px 8px;color:var(--err)">${who} · 探测失败：${esc(e.message)}</div>`);
+        }
       }
+      if (!isCurrent()) return;
+      if (targetsChanged()) {
+        container.innerHTML = '<span style="color:var(--warn)">目标选择已变化，请重新预览；旧结果未写入当前目标。</span>';
+        return;
+      }
+      const warnings = [];
+      if (lowTmp) warnings.push(`${lowTmp} 个 Pod /tmp 余量不足 1MB`);
+      if (muslCount) warnings.push(`${muslCount} 个 Pod 为 musl(Alpine)，请选择 musl 制品`);
+      if (unknownLibcCount) warnings.push(`${unknownLibcCount} 个 Pod libc 未知，未按 glibc/musl 推断`);
+      container.innerHTML = `
+        <div style="font-weight:600;color:var(--tx);margin-bottom:6px">目标环境预览</div>
+        ${rows.join('')}
+        ${warnings.length ? `<div style="margin-top:6px;color:var(--warn)">⚠ ${esc(warnings.join('；'))}</div>` : ''}
+      `;
+    } finally {
+      if (btn && isCurrent()) { btn.disabled = false; btn.textContent = '分发前环境预览'; }
     }
-    if (btn) { btn.disabled = false; btn.textContent = '分发前环境预览'; }
-    const warnings = [];
-    if (lowTmp) warnings.push(`${lowTmp} 个 Pod /tmp 余量不足 1MB`);
-    if (muslCount) warnings.push(`${muslCount} 个 Pod 为 musl(Alpine)，请选择 musl 制品`);
-    container.innerHTML = `
-      <div style="font-weight:600;color:var(--tx);margin-bottom:6px">目标环境预览</div>
-      ${rows.join('')}
-      ${warnings.length ? `<div style="margin-top:6px;color:var(--warn)">⚠ ${esc(warnings.join('；'))}</div>` : ''}
-    `;
   };
 
   window.executeBatchDistribute = async function() {
@@ -2256,6 +2410,7 @@
     const t = r.target || {};
     return {
       package_id: r.package_id,
+      artifact_id: r.artifact_id,
       cluster_name: r.cluster_name || t.cluster_name || '',
       namespace: r.namespace || t.namespace || '',
       pod: r.pod || r.pod_name || t.pod_name || '',
@@ -2268,39 +2423,73 @@
     };
   }
 
+  function _hasArtifactId(value) {
+    return value !== null && value !== undefined && String(value).trim() !== '';
+  }
+
   window.batchRetryFailed = async function (btn) {
     const failed = _batchRunState.results.filter(r => r.status === 'failed');
     if (!failed.length) return;
-    const toolIds = Array.from(new Set(failed.map(r => r.package_id).filter(id => id !== null && id !== undefined)));
-    const targets = failed
-      .filter(r => r.cluster_name && r.pod)
-      .map(r => ({
-        cluster_name: r.cluster_name,
-        namespace: r.namespace || 'default',
-        pod_name: r.pod,
-        container_name: r.container_name || '',
-      }));
-    if (!toolIds.length || !targets.length) {
-      toast('无法重试：缺少工具或目标信息', 'warn');
+    const retryable = failed.filter(r =>
+      _hasArtifactId(r.artifact_id) && r.package_id !== null && r.package_id !== undefined &&
+      r.cluster_name && r.namespace && r.pod
+    );
+    const skipped = failed.length - retryable.length;
+    if (!retryable.length) {
+      toast('无法自动重试：失败记录缺少原 artifact_id、工具或完整目标信息', 'warn');
       return;
     }
+
+    // batch-distribute 每次只接受一个 artifact_id；按原 artifact 与安装路径分组，
+    // 避免把不同架构制品混在同一次请求中重新推断。
+    const groups = new Map();
+    retryable.forEach(r => {
+      const key = JSON.stringify([r.artifact_id, r.install_path || '']);
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key).push(r);
+    });
+
     if (btn) { btn.disabled = true; btn.textContent = '重试中...'; }
-    let retried = [];
-    try {
-      const data = await safePost('/tasks/batch-distribute', { tool_ids: toolIds, targets });
-      retried = (data.results || []).map(_normalizeDistResult);
-    } catch (e) {
-      if (btn) { btn.disabled = false; btn.textContent = `重试失败目标 (${failed.length})`; }
-      toast(`重试失败：${e.message}`, 'err');
-      return;
+    const retried = [];
+    const requestFailures = [];
+    for (const records of groups.values()) {
+      const first = records[0];
+      const payload = {
+        tool_ids: Array.from(new Set(records.map(r => r.package_id))),
+        target_type: 'pods',
+        targets: records.map(r => ({
+          cluster_name: r.cluster_name,
+          namespace: r.namespace || 'default',
+          pod_name: r.pod,
+          container_name: r.container_name || '',
+        })),
+        artifact_id: first.artifact_id,
+      };
+      if (first.install_path) payload.install_path = first.install_path;
+      try {
+        const data = await safePost('/tasks/batch-distribute', payload);
+        if (!Array.isArray(data.results)) throw new Error('批量分发响应缺少 results 数组');
+        retried.push(...data.results.map(_normalizeDistResult));
+      } catch (e) {
+        requestFailures.push(...records);
+      }
     }
-    const merged = _batchRunState.results.filter(r => r.status !== 'failed').concat(retried);
+
+    // 只移除本次实际尝试过的失败记录；缺少原 artifact_id 等无法自动重试的记录
+    // 必须继续保留，避免一次部分重试后从结果和失败计数中消失。
+    const retryableRecords = new Set(retryable);
+    const merged = _batchRunState.results.filter(r =>
+      r.status !== 'failed' || !retryableRecords.has(r)
+    ).concat(retried, requestFailures);
     const summary = {
       success: merged.filter(r => r.status === 'success').length,
       failed: merged.filter(r => r.status === 'failed').length,
       skipped: merged.filter(r => r.status === 'skipped').length,
     };
-    toast(`重试完成：成功 ${summary.success}，失败 ${summary.failed}`, summary.failed ? 'warn' : 'ok');
+    let message = `重试完成：成功 ${summary.success}，失败 ${summary.failed}`;
+    if (skipped) message += `；${skipped} 条缺少原 artifact_id 或完整目标，未自动重试`;
+    if (requestFailures.length) message += `；${requestFailures.length} 条重试请求失败`;
+    toast(message, summary.failed ? 'warn' : 'ok');
     _renderBatchResult(merged, summary);
   };
 

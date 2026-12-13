@@ -134,7 +134,7 @@ class DiagnosisPlanner:
                             source_id=option.source_id,
                             params=normalized_params,
                             risk_level=option.risk_level,
-                            requires_confirmation=option.risk_level in {"medium", "high"},
+                            requires_confirmation=option.risk_level in {"medium", "high"} or str(option.category).strip().lower() == "remediation",
                             evidence_expectation=self._expectation(option.evidence_expectation),
                             timeout_seconds=timeout,
                             display={
@@ -142,6 +142,12 @@ class DiagnosisPlanner:
                                 "description": option.description,
                                 "category": option.category,
                                 "version": option.version,
+                                **(
+                                    {"intent": str(option.category).strip().lower()}
+                                    if str(option.category).strip().lower() in {
+                                        "remediation", "recovery_verification",
+                                    } else {}
+                                ),
                             },
                         ),
                     }
@@ -383,7 +389,7 @@ class DiagnosisPlanner:
                 source_id=option.source_id,
                 params=normalized_params,
                 risk_level=option.risk_level,
-                requires_confirmation=option.risk_level in {"medium", "high"},
+                requires_confirmation=option.risk_level in {"medium", "high"} or str(option.category).strip().lower() == "remediation",
                 evidence_expectation=self._expectation(
                     (hint or {}).get("evidence_expectation") or option.evidence_expectation
                 ),

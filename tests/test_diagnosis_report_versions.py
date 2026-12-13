@@ -19,8 +19,10 @@ from services.agent_harness.report_writer import (
 )
 from services.agent_harness.report_context import (
     ReportContextError,
+    ReportContextLoader,
     _safe_correlation_text,
     load_hypotheses,
+    load_evidence,
 )
 from services.agent_harness.case_promoter import CasePromotionError, CasePromoter
 from services.agent_harness.session_store import AgentSessionStore
@@ -35,7 +37,7 @@ def _scope(service="orders-api"):
         cluster_name="prod",
         namespace="orders",
         service_name=service,
-        runtime_target={"status": "resolved", "pod_name": "orders-1"},
+        runtime_target={"status": "resolved", "pod_name": "orders-1", "cluster_name": "prod", "namespace": "orders", "service_name": service},
     )
 
 
@@ -68,7 +70,7 @@ def _evidence(session_id, plan_id, evidence_id="ev-1", run_id="run-1", **overrid
         source_ref=f"metric:{evidence_id}",
         summary="authoritative CPU snapshot",
         scope_snapshot={**_scope().to_dict(), "scope_key": _scope().stable_key()},
-        target_snapshot={"pod_name": "orders-1"},
+        target_snapshot={"pod_name": "orders-1", "cluster_name": "prod", "namespace": "orders", "service_name": "orders-api"},
         time_range={"start": "2026-07-19T02:00:00+00:00", "end": "2026-07-19T02:00:00+00:00"},
         collected_at="2026-07-19T02:00:00+00:00",
         run_id=run_id,
@@ -464,6 +466,67 @@ def report_env(tmp_path, monkeypatch):
     Config.DB_FILE = original_db_file
 
 
+def _appended_evidence_event(session, context, target_snapshot, sequence_no=999):
+    foreign = _evidence(
+        session["id"],
+        context.plan.plan_id,
+        evidence_id="ev-unbound-target",
+        run_id="",
+        target_snapshot=target_snapshot,
+    )
+    return {
+        "type": "evidence",
+        "sequence_no": sequence_no,
+        "session_id": session["id"],
+        "status": "completed",
+        "action_id": foreign.action_id,
+        "plan_step_id": foreign.plan_step_id,
+        "payload": {"plan_id": context.plan.plan_id, "status": "success", "evidence_items": [foreign.to_dict()]},
+    }
+
+
+@pytest.mark.parametrize(
+    "target_snapshot",
+    [
+        {"pod_name": "unbound-pod", "cluster_name": "other-cluster", "namespace": "orders", "service_name": "orders-api"},
+        {"pod_name": "unbound-pod", "cluster_name": "prod", "namespace": "other-ns", "service_name": "orders-api"},
+        {"pod_name": "unbound-pod", "cluster_name": "prod", "namespace": "orders", "service_name": "other-service"},
+        {"scope_type": "pod", "pod_name": "unbound-pod", "cluster_name": "prod", "namespace": "orders"},
+    ],
+)
+def test_report_context_rejects_evidence_target_outside_persisted_scope(report_env, target_snapshot):
+    _, store, session = report_env
+    loader = ReportContextLoader(session_store=store)
+    context = loader.load(session["id"], 1001)
+    assert context.evidence
+
+    events = store.list_events(session["id"], user_id=1001)
+    plan_event = next(event for event in reversed(events) if event["type"] == "plan")
+    events.append(_appended_evidence_event(session, context, target_snapshot))
+
+    with pytest.raises(ReportContextError, match="corrupt_evidence_scope"):
+        load_evidence(events, plan_event, context.plan, session["id"], scope=DiagnosisScope.from_dict(session["scope"]))
+
+
+def test_report_context_accepts_evidence_for_another_pod_of_the_same_service(report_env):
+    _, store, session = report_env
+    loader = ReportContextLoader(session_store=store)
+    context = loader.load(session["id"], 1001)
+
+    events = store.list_events(session["id"], user_id=1001)
+    plan_event = next(event for event in reversed(events) if event["type"] == "plan")
+    events.append(
+        _appended_evidence_event(
+            session,
+            context,
+            {"pod_name": "orders-2", "cluster_name": "prod", "namespace": "orders", "service_name": "orders-api"},
+        )
+    )
+
+    loaded = load_evidence(events, plan_event, context.plan, session["id"], scope=DiagnosisScope.from_dict(session["scope"]))
+    assert "ev-unbound-target" in [item.evidence_id for item in loaded]
+
+
 def _writer(database, store, gateway=None):
     return ReportWriter(database=database, session_store=store, model_gateway=gateway)
 
@@ -507,6 +570,179 @@ def test_first_generate_and_regenerate_allocate_preserving_versions(report_env, 
     assert first["report_id"] != second["report_id"]
     assert writer.get_report(first["report_id"], 1001)["status"] == "generated"
     assert writer.get_status(session["id"], 1001)["report_id"] == second["report_id"]
+
+
+@pytest.mark.parametrize("status", ["timeout", "unavailable", "partial"])
+def test_report_context_retains_failed_evidence_as_explicit_non_success(report_env, status):
+    database, store, session = report_env
+    item = _evidence(session["id"], "plan-1", f"ev-{status}", f"run-{status}", status=status)
+    store.append_event(
+        session["id"],
+        AgentEvent("evidence", {"plan_id": "plan-1", "run_id": item.run_id, "status": status, "evidence_items": [item.to_dict()]}, status=status, run_id=item.run_id, action_id=item.action_id, plan_step_id=item.plan_step_id),
+        user_id=1001,
+    )
+
+    context = ReportContextLoader(session_store=store).load(session["id"], 1001)
+    loaded = {entry.evidence_id: entry for entry in context.evidence}
+
+    assert loaded[item.evidence_id].status == status
+    assert loaded[item.evidence_id].status != "success"
+    assert loaded[item.evidence_id].summary == item.summary
+
+
+@pytest.mark.parametrize("change", ["external_analysis", "role_result", "correlation", "problem"])
+def test_report_freshness_includes_every_authoritative_context_section(report_env, monkeypatch, change):
+    database, store, session = report_env
+    monkeypatch.setattr(report_writer_module, "load_default_model_config", lambda user_id, database=None: None)
+    gateway = _Gateway(content={
+        "summary": "Current measurements require review",
+        "root_cause": "The cause remains uncertain",
+        "confidence": 45,
+        "inferences": [],
+        "recommendations": ["Collect another bounded measurement"],
+        "next_actions": ["Review the updated context"],
+    })
+    writer = _writer(database, store, gateway)
+    first = writer.generate(session["id"], 1001)
+    assert writer.is_current(session["id"], 1001, first) is True
+
+    if change == "external_analysis":
+        store.append_event(
+            session["id"],
+            AgentEvent("external_analysis", {
+                "agent_source": "external_mcp",
+                "agent_name": "external-analyzer",
+                "summary": "External analyzer now implicates allocation pressure",
+                "root_cause": "Allocation pressure",
+                "hypotheses": [],
+                "inferences": [],
+                "recommendations": [],
+                "supporting_evidence_ids": ["ev-1"],
+                "unverified_evidence_ids": [],
+                "requires_human_decision": True,
+                "suggested_actions": [],
+                "received_at": "2026-11-30T00:00:00+00:00",
+            }, status="completed"),
+            user_id=1001,
+        )
+    elif change == "role_result":
+        store.append_event(
+            session["id"],
+            AgentEvent("role_result", {
+                "hypotheses": [{"hypothesis_id": "h1", "title": "Changed role conclusion", "confidence": 35}],
+            }, status="completed", role_key="jvm-role"),
+            user_id=1001,
+        )
+        plan = _plan(session["id"])
+        store.append_event(
+            session["id"],
+            AgentEvent("plan", {
+                "plan": plan.to_dict(),
+                "hypotheses": [{"hypothesis_id": "h1", "title": "CPU saturation", "required_evidence": ["metric_snapshot"]}],
+            }, status="completed"),
+            user_id=1001,
+        )
+        item = _evidence(session["id"], plan.plan_id)
+        store.append_event(
+            session["id"],
+            AgentEvent("evidence", {
+                "plan_id": plan.plan_id, "run_id": item.run_id,
+                "status": "success", "evidence_items": [item.to_dict()],
+            }, status="completed", run_id=item.run_id, action_id=item.action_id, plan_step_id=item.plan_step_id),
+            user_id=1001,
+        )
+    elif change == "correlation":
+        row = database.fetch_one("SELECT payload_json FROM agent_events WHERE session_id = ? AND event_type = 'correlation' ORDER BY sequence_no DESC LIMIT 1", (session["id"],))
+        payload = json.loads(row["payload_json"])
+        assert payload["inferences"]
+        payload["inferences"][0]["text"] = "CPU pressure remains the leading explanation"
+        payload["inferences"][0]["confidence"] = 71
+        store.append_event(session["id"], AgentEvent("correlation", payload, status=payload["status"]), user_id=1001)
+    else:
+        store.update_session(session["id"], 1001, problem="CPU is high after the traffic change")
+
+    assert writer.is_current(session["id"], 1001, first) is False
+    second = writer.regenerate(session["id"], 1001)
+    assert second["version"] == 2
+    assert writer.is_current(session["id"], 1001, second) is True
+
+
+def test_unchanged_authoritative_context_does_not_allocate_duplicate_report(report_env, monkeypatch):
+    database, store, session = report_env
+    monkeypatch.setattr(report_writer_module, "load_default_model_config", lambda user_id, database=None: None)
+    writer = _writer(database, store)
+    first = writer.generate(session["id"], 1001)
+    store.append_event(session["id"], AgentEvent("report_generation_start", {"attempt": 99}, status="running"), user_id=1001)
+
+    assert writer.is_current(session["id"], 1001, first) is True
+    assert writer.is_current(session["id"], 1001, first) is True
+    assert [item["version"] for item in writer.list_reports(session["id"], 1001)] == [1]
+
+
+def test_report_freshness_tracks_current_plan_evidence_without_extra_versions(report_env, monkeypatch):
+    database, store, session = report_env
+    monkeypatch.setattr(report_writer_module, "load_default_model_config", lambda user_id, database=None: None)
+    writer = _writer(database, store)
+
+    first = writer.generate(session["id"], 1001)
+    assert writer.is_current(session["id"], 1001, first) is True
+
+    store.append_event(
+        session["id"],
+        AgentEvent(
+            "evidence",
+            {
+                "plan_id": "plan-1",
+                "run_id": "run-2",
+                "status": "success",
+                "evidence_items": [_evidence(session["id"], "plan-1", "ev-2", "run-2").to_dict()],
+            },
+            status="completed",
+            run_id="run-2",
+            action_id="action-1",
+            plan_step_id="step-1",
+        ),
+        user_id=1001,
+    )
+
+    assert writer.is_current(session["id"], 1001, first) is False
+    second = writer.regenerate(session["id"], 1001)
+    assert second["version"] == 2
+    assert second["report_json"]["evidence_ids"] == ["ev-1", "ev-2"]
+    assert writer.is_current(session["id"], 1001, second) is True
+    assert writer.is_current(session["id"], 1001, second) is True
+    assert [item["version"] for item in writer.list_reports(session["id"], 1001)] == [1, 2]
+
+    store.append_event(
+        session["id"],
+        AgentEvent(
+            "plan",
+            {"plan": _plan(session["id"], plan_id="plan-2").to_dict()},
+            status="completed",
+        ),
+        user_id=1001,
+    )
+    assert writer.is_current(session["id"], 1001, second) is False
+
+
+def test_report_freshness_rejects_tampered_correlation_evidence_anchor(report_env, monkeypatch):
+    database, store, session = report_env
+    monkeypatch.setattr(report_writer_module, "load_default_model_config", lambda user_id, database=None: None)
+    writer = _writer(database, store)
+    report = writer.generate(session["id"], 1001)
+    row = database.fetch_one(
+        "SELECT id, payload_json FROM agent_events WHERE session_id = ? AND event_type = 'correlation'",
+        (session["id"],),
+    )
+    payload = json.loads(row["payload_json"])
+    payload["evidence_ids"] = ["ev-tampered"]
+    database.execute(
+        "UPDATE agent_events SET payload_json = ? WHERE id = ?",
+        (json.dumps(payload), row["id"]),
+    )
+
+    with pytest.raises(ReportGenerationError, match="freshness check failed"):
+        writer.is_current(session["id"], 1001, report)
 
 
 def test_generating_is_observable_before_success_and_failed_versions_remain_traceable(report_env, monkeypatch):

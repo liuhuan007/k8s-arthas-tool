@@ -118,8 +118,12 @@ def test_authoritative_cpu_mcp_vertical_chain_is_container_bound_revision_safe_a
             "status": "resolved",
             "cluster_name": "prod",
             "namespace": "orders",
+            "service_name": scope.service_name,
             "pod_name": runtime_state["pod_name"],
             "container_name": "app",
+            "label_selector": "app=orders-api",
+            "resolved_from_service": True,
+            "resolved_service_name": scope.service_name,
         }
 
     monkeypatch.setattr(mcp_proxy, "resolve_runtime_scope_target", resolve_runtime_scope)

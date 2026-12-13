@@ -1712,13 +1712,14 @@ def test_task_execution_gateway_contract_is_used_by_task_center_runs():
     assert 'task_execution_metadata' in TASK_EXECUTION_GATEWAY
     assert 'ensure_tool_package_ready' in TASK_EXECUTION_GATEWAY
     assert 'TaskExecutionGateway' in TASK_CENTER
-    assert 'def _execution_user(user_id: int) -> Any:' in TASK_CENTER
+    assert 'def _execution_user(user_id: int,' in TASK_CENTER
+    assert 'task: Optional[Dict[str, Any]] = None,' in TASK_CENTER
     assert 'def _preflight_task_definition(task: Dict[str, Any], user_id: int)' in TASK_CENTER
     assert "@task_bp.route('/definitions/preflight'" in TASK_CENTER
     assert 'def preflight_definition_draft():' in TASK_CENTER
     assert "@task_bp.route('/definitions/<int:task_id>/preflight'" in TASK_CENTER
     assert 'def _execute_task(run_id: str, task: Dict[str, Any], user_id: int)' in TASK_CENTER
-    assert 'AuthorizationService.require_namespace_access(\n        execution_user' in TASK_CENTER
+    assert 'AuthorizationService.require_namespace_access(\n            execution_user' in TASK_CENTER
     assert '_ensure_tool_package_distribution_ready' in TASK_CENTER
     assert 'preflight = _preflight_task_definition(task, user_id)' in TASK_CENTER
     assert 'preflight = _preflight_task_definition(task, current_user.id)' in TASK_CENTER
@@ -1805,7 +1806,8 @@ def test_service_target_resolves_ready_pod_from_service_selector():
 
 
 def test_prepare_task_for_execution_records_resolved_service_target(monkeypatch):
-    def fake_resolve(target_payload, user_id):
+    def fake_resolve(target_payload, user_id, task=None):
+        assert task is not None
         assert user_id == 42
         target = dict(target_payload)
         target.update({
@@ -1840,8 +1842,8 @@ def test_prepare_task_for_execution_records_resolved_service_target(monkeypatch)
 
 
 def test_service_scope_re_resolves_current_ready_pod_even_when_old_pod_is_present(monkeypatch):
-    monkeypatch.setattr(task_center, '_execution_user', lambda user_id: SimpleNamespace(id=user_id, is_admin=False))
-    monkeypatch.setattr(task_center, '_get_cluster_config', lambda cluster_name, actor: {
+    monkeypatch.setattr(task_center, '_execution_user', lambda user_id, task=None: SimpleNamespace(id=user_id, is_admin=False))
+    monkeypatch.setattr(task_center, '_get_cluster_config', lambda cluster_name, actor, *, target=None, task=None: {
         'kubeconfig': '',
         'context': '',
     })

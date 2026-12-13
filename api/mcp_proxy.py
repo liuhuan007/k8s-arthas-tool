@@ -1102,6 +1102,23 @@ def resolve_runtime_scope_target(scope, user_id):
             'pod_name': scope.pod_name,
             'container_name': scope.container_name,
         }
+    from services.agent_harness.proactive_access import (
+        authorize_proactive_scope,
+        current_proactive_authority,
+    )
+
+    authority = current_proactive_authority()
+    if authority is not None:
+        if not authorize_proactive_scope(authority.session_id, scope, user_id):
+            raise PermissionError('proactive runtime scope is not bound to the session')
+        if scope.scope_type == 'service':
+            from api import task_center
+
+            return task_center._resolve_proactive_service_scope_target(scope, user_id)
+        if scope.scope_type == 'workload':
+            from api import task_center
+
+            return task_center._resolve_proactive_workload_scope_target(scope, user_id)
     if scope.scope_type == 'service':
         from api import task_center
 
@@ -1139,38 +1156,24 @@ def _resolve_workload_runtime_target(scope, user_id):
         context=cluster.get('context', ''),
     )
     resource = scope.workload_kind.lower()
-    rc, output, _ = runner._run(
-        ['-n', scope.namespace, 'get', resource, scope.workload_name, '-o', 'json'],
-        timeout=10,
-    )
-    selectors = []
-    if rc == 0:
-        try:
-            selector = ((json.loads(output or '{}').get('spec') or {}).get('selector') or {}).get('matchLabels') or {}
-        except Exception:
-            selector = {}
-        label_selector = task_center._label_selector_from_dict(selector)
-        if label_selector:
-            selectors.append(label_selector)
-    selectors.extend([
-        f'app.kubernetes.io/name={scope.workload_name}',
-        f'app={scope.workload_name}',
-        f'k8s-app={scope.workload_name}',
-    ])
-    for selector in selectors:
-        pod_name = task_center._select_service_pod_name(
-            task_center._pods_by_selector(runner, scope.namespace, selector)
-        )
-        if pod_name:
-            return {
-                'status': 'resolved',
-                'cluster_name': scope.cluster_name,
-                'namespace': scope.namespace,
-                'pod_name': pod_name,
-                'container_name': scope.container_name,
-                'label_selector': selector,
-            }
-    return {'status': 'unresolved', 'reason': f'workload {scope.workload_name} has no runnable Pod'}
+    try:
+        resolved = task_center._resolve_workload_pod_target({
+            'cluster_name': scope.cluster_name,
+            'namespace': scope.namespace,
+            'workload_kind': scope.workload_kind,
+            'workload_name': scope.workload_name,
+            'container_name': scope.container_name,
+        }, runner)
+    except ValueError as exc:
+        return {'status': 'unresolved', 'reason': str(exc)}
+    return {
+        'status': 'resolved',
+        **{key: resolved[key] for key in (
+            'cluster_name', 'namespace', 'pod_name', 'container_name',
+            'label_selector', 'resolved_from_workload', 'resolved_workload_name',
+            'workload_kind', 'workload_name',
+        )},
+    }
 
 
 def _default_connection_provider():

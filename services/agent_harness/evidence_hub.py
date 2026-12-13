@@ -31,7 +31,9 @@ from .report_context import (
     ReportContextError,
     ReportContextLoader,
     stable_scope_snapshot,
+    load_current_plan,
 )
+from .scope_resolver import runtime_target_matches_scope
 from .session_store import AgentSessionStore, get_agent_session_store
 
 log = logging.getLogger(__name__)
@@ -41,6 +43,23 @@ _FORBIDDEN_ACTION_KEYS = frozenset(
     {"command", "commands", "cmd", "shell", "script", "inline_script", "sql", "draft"}
 )
 _EVIDENCE_EVENT_TYPES = frozenset({"evidence", "failed", "error"})
+_SUCCESS_STATUSES = frozenset({"success", "succeeded", "completed"})
+_TERMINAL_STATUSES = _SUCCESS_STATUSES | frozenset({
+    "failed", "error", "cancelled", "timeout", "partial", "unavailable",
+})
+
+
+def _aggregate_evidence_status(statuses: list[str]) -> str:
+    """Keep degraded collection results explicit instead of wrapping them as success."""
+    if statuses and all(status in _SUCCESS_STATUSES for status in statuses):
+        return "success"
+    successful = any(status in _SUCCESS_STATUSES for status in statuses)
+    degraded = {status for status in statuses if status not in _SUCCESS_STATUSES}
+    if successful:
+        return "partial"
+    if len(degraded) == 1:
+        return next(iter(degraded))
+    return "unavailable"
 
 
 def _collected_evidence_items(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -134,27 +153,49 @@ class EvidenceHub:
         if not run_id:
             raise ValueError("authoritative task_logs.id run_id is required")
         status = str(run_record.get("status") or "").strip().lower()
-        if status not in {"success", "succeeded", "completed", "failed", "error", "cancelled", "timeout"}:
+        if status not in _TERMINAL_STATUSES:
             raise ValueError("task run must have a terminal status")
         owner_id = int(run_record.get("user_id"))
+        governed = str(run_record.get("execution_mode") or "") == "agent"
+        if governed:
+            session_id = str(session_id or run_record.get("session_id") or "").strip()
+            if not session_id:
+                raise ValueError("agent run requires a persisted session binding")
         database = self._database or self._session_store._db
         existing = database.fetch_one(
-            "SELECT e.session_id, e.payload_json FROM agent_events e "
+            "SELECT e.session_id, e.event_type, e.status FROM agent_events e "
             "JOIN agent_sessions s ON s.id = e.session_id "
-            "WHERE e.run_id = ? AND s.user_id = ? ORDER BY e.sequence_no ASC LIMIT 1",
+            "WHERE e.run_id = ? AND s.user_id = ? "
+            "AND e.event_type IN ('evidence', 'failed', 'error') "
+            "AND e.status IN ('success', 'succeeded', 'completed', 'failed', 'error', "
+            "'cancelled', 'timeout', 'partial', 'unavailable') "
+            "ORDER BY e.sequence_no ASC LIMIT 1",
             (run_id, owner_id),
         )
         if existing:
-            session = self._session_store.get_session(existing["session_id"], user_id=owner_id)
-            events = self._session_store.list_events(existing["session_id"], user_id=owner_id)
-            items = [item for item in _collected_evidence_items(events) if item.get("run_id") == run_id]
-            evidence_ids = [str(item["evidence_id"]) for item in items]
-            return {
-                "session_id": existing["session_id"],
-                "primary_evidence_id": evidence_ids[0] if evidence_ids else "",
-                "evidence_ids": evidence_ids,
-                "delivery_status": "delivered",
-            }
+            existing_session_id = str(existing["session_id"])
+            if session_id and str(session_id) != existing_session_id:
+                raise ValueError("task run is already bound to another session")
+            session_id = existing_session_id
+            events = self._session_store.list_events(existing_session_id, user_id=owner_id)
+            completion_events = [
+                event for event in events
+                if event.get("run_id") == run_id
+                and event.get("type") in _EVIDENCE_EVENT_TYPES
+                and str(event.get("status") or "").lower() in _TERMINAL_STATUSES
+            ]
+            items = _collected_evidence_items(completion_events)
+            if items or completion_events:
+                evidence_ids = [str(item["evidence_id"]) for item in items]
+                response = {
+                    "session_id": existing_session_id,
+                    "primary_evidence_id": evidence_ids[0] if evidence_ids else "",
+                    "evidence_ids": evidence_ids,
+                    "delivery_status": "delivered",
+                }
+                if status in _SUCCESS_STATUSES:
+                    self._continue_governed_run(existing_session_id, owner_id)
+                return response
 
         raw_target = run_record.get("target_json") or {}
         if isinstance(raw_target, str):
@@ -165,17 +206,23 @@ class EvidenceHub:
         if not isinstance(raw_target, Mapping):
             raise ValueError("task run target_json must be an object")
         target = dict(raw_target)
-        if target.get("pod_name"):
-            target["scope_type"] = "pod"
-        elif target.get("workload_name"):
-            target["scope_type"] = "workload"
-        elif target.get("node_name"):
-            target["scope_type"] = "node"
-        elif target.get("cluster_name"):
-            target["scope_type"] = "cluster"
-        else:
-            fallback_key = hashlib.sha256(run_id.encode("utf-8")).hexdigest()[:32]
-            target = {"scope_type": "incident", "incident_id": f"collection-{fallback_key}"}
+        inferred_type = target.get("scope_type")
+        if not inferred_type:
+            if target.get("pod_name"):
+                inferred_type = "pod"
+            elif target.get("service_name"):
+                inferred_type = "service"
+            elif target.get("workload_name"):
+                inferred_type = "workload"
+            elif target.get("node_name"):
+                inferred_type = "node"
+            elif target.get("cluster_name"):
+                inferred_type = "cluster"
+            else:
+                fallback_key = hashlib.sha256(run_id.encode("utf-8")).hexdigest()[:32]
+                target = {"scope_type": "incident", "incident_id": f"collection-{fallback_key}"}
+                inferred_type = "incident"
+        target["scope_type"] = inferred_type
         scope = DiagnosisScope.from_dict(target)
         collection_key = hashlib.sha256(scope.stable_key().encode("utf-8")).hexdigest()[:32]
         scope.incident_id = f"collection-{collection_key}"
@@ -198,35 +245,160 @@ class EvidenceHub:
                     f"Task Center execution {run_id}",
                 )["id"]
 
+        agent_context: dict[str, Any] = {}
+        if governed:
+            raw_params = run_record.get("params_json")
+            if isinstance(raw_params, str):
+                try:
+                    raw_params = json.loads(raw_params)
+                except json.JSONDecodeError as exc:
+                    raise ValueError("agent run params_json is corrupt") from exc
+            if not isinstance(raw_params, Mapping):
+                raise ValueError("agent run params_json must be an object")
+            context = raw_params.get("agent_context")
+            if not isinstance(context, Mapping):
+                raise ValueError("agent run requires persisted agent_context")
+            agent_context = dict(context)
+            persisted_session, current_events, plan_event, plan = load_current_plan(
+                self._session_store, session_id, owner_id,
+            )
+            scope = DiagnosisScope.from_dict(persisted_session["scope"])
+            step = next((item for item in plan.steps if item.action_id == str(agent_context.get("action_id") or "")), None)
+            if step is None:
+                raise ValueError("agent run action is not in the current plan")
+            expected_context = {
+                "session_id": session_id,
+                "plan_id": plan.plan_id,
+                "action_id": step.action_id,
+                "plan_step_id": step.plan_step_id,
+                "hypothesis_id": step.hypothesis_id,
+                "role_key": step.role_key,
+            }
+            if any(str(agent_context.get(key) or "") != value for key, value in expected_context.items()):
+                raise ValueError("agent run current plan context binding conflict")
+            source_id_field = {
+                "diagnosis_capability": "capability_id",
+                "tool_package": "tool_package_id",
+                "script_template": "template_id",
+                "mcp_tool": "source_id",
+            }.get(step.execution_source)
+            if (
+                str(run_record.get("session_id") or "") != session_id
+                or str(run_record.get("action_id") or "") != step.action_id
+                or str(run_record.get("plan_step_id") or "") != step.plan_step_id
+                or str(raw_params.get("execution_source") or "") != step.execution_source
+                or (source_id_field and str(raw_params.get(source_id_field) or "") != step.source_id)
+                or raw_params.get("tool_params") != dict(step.params)
+            ):
+                raise ValueError("agent run session and plan binding conflict")
+            if not runtime_target_matches_scope(scope, target):
+                raise ValueError("agent run target does not match the persisted stable scope")
+            plan_sequence = int(plan_event.get("sequence_no") or 0)
+            starts = [
+                event for event in current_events
+                if event.get("type") == "tool_start"
+                and event.get("run_id") == run_id
+                and event.get("action_id") == step.action_id
+                and int(event.get("sequence_no") or 0) > plan_sequence
+            ]
+            if not starts:
+                raise ValueError("agent run has no governed tool_start event chain")
+            start = starts[-1]
+            start_payload = start.get("payload") if isinstance(start.get("payload"), Mapping) else {}
+            start_action = start_payload.get("action")
+            if isinstance(start_action, Mapping):
+                if any(
+                    str(start_action.get(key) or "") != str(agent_context.get(key) or "")
+                    for key in ("session_id", "plan_id", "action_id", "plan_step_id", "hypothesis_id", "role_key")
+                ):
+                    raise ValueError("agent run tool_start context binding conflict")
+                if (
+                    str(start_action.get("execution_source") or "") != step.execution_source
+                    or str(start_action.get("source_id") or "") != step.source_id
+                    or start_action.get("params") != dict(step.params)
+                ):
+                    raise ValueError("agent run tool_start action binding conflict")
         action = {
             "session_id": session_id,
             "user_id": owner_id,
+            "target": target,
+            "scope": target,
             "execution_source": run_record.get("execution_source") or "task_center",
+            **agent_context,
         }
         items = EvidenceCollector().from_task_run(
             run_record,
             action,
             scope,
             owner_id=owner_id,
-            require_plan_anchors=False,
+            require_plan_anchors=governed,
         )
         payloads = [item.to_dict() for item in items]
-        self._session_store.append_event(
-            session_id,
-            AgentEvent(
-                "evidence",
-                {"evidence_items": payloads, "run_id": run_id, "status": status},
-                status="completed" if status in {"success", "succeeded", "completed"} else status,
-                run_id=run_id,
-            ),
-            user_id=owner_id,
+        event_status = "completed" if status in _SUCCESS_STATUSES else status
+        append_once = getattr(self._session_store, "append_completion_event_once", None)
+        event = AgentEvent(
+            "evidence",
+            {
+                "evidence_items": payloads,
+                "run_id": run_id,
+                "status": "success" if status in _SUCCESS_STATUSES else status,
+                **agent_context,
+            },
+            status=event_status,
+            run_id=run_id,
+            role_key=str(agent_context.get("role_key") or ""),
+            hypothesis_id=str(agent_context.get("hypothesis_id") or ""),
+            plan_step_id=str(agent_context.get("plan_step_id") or ""),
+            action_id=str(agent_context.get("action_id") or ""),
         )
+        if callable(append_once) and governed:
+            stored = append_once(session_id, event, owner_id)
+        else:
+            stored = self._session_store.append_event(session_id, event, user_id=owner_id)
+        evidence_ids = [
+            str(item["evidence_id"])
+            for item in _collected_evidence_items([stored])
+        ] or [item.evidence_id for item in items]
+        if status in _SUCCESS_STATUSES:
+            self._continue_governed_run(session_id, owner_id)
         return {
             "session_id": session_id,
             "primary_evidence_id": items[0].evidence_id,
             "evidence_ids": [item.evidence_id for item in items],
             "delivery_status": "delivered",
         }
+
+    def _continue_governed_run(self, session_id: str, user_id: int) -> None:
+        """Resume an already-governed plan after asynchronous Task Center delivery."""
+        from .runtime_config import evidence_automation_enabled
+
+        if not evidence_automation_enabled():
+            return
+        events = self._session_store.list_events(session_id, user_id=user_id, limit=1000)
+        if not any(event.get("type") == "plan" for event in events):
+            return
+        from .agent_runtime import build_agent_action_executor, build_agent_planning_service
+        from .diagnosis_run_orchestrator import DiagnosisRunOrchestrator
+        from .memory_candidate_extractor import MemoryCandidateExtractor
+        from .report_writer import ReportWriter
+
+        writer = ReportWriter(session_store=self._session_store, database=self._database)
+        try:
+            DiagnosisRunOrchestrator(
+                session_store=self._session_store,
+                planning_service=build_agent_planning_service(
+                    self._session_store, database=self._database,
+                ),
+                action_executor=build_agent_action_executor(
+                    self._session_store, database=self._database,
+                ),
+                report_writer=writer,
+                memory_extractor=MemoryCandidateExtractor(report_writer=writer),
+            ).advance(session_id, user_id, trigger="task_run_updated")
+        except Exception:
+            # Delivery is durable; a continuation failure must not lose the run
+            # or invite a redrive to duplicate the already-persisted evidence.
+            log.exception("Governed run continuation failed for session=%s", session_id)
 
     def _get_visible_session(self, session_id: str, user_id: int) -> dict[str, Any]:
         from models.user import User
@@ -519,11 +691,10 @@ class EvidenceHub:
         """异常触发后自动创建 DiagnosisSession 并推进低风险预检，随后推送简报与 Webhook。"""
         import time
         from .runtime_config import evidence_automation_enabled
-        from .action_executor import ActionExecutor
-        from .diagnosis_planning_service import DiagnosisPlanningService
+        from .agent_runtime import build_agent_action_executor, build_agent_planning_service
         from .diagnosis_run_orchestrator import DiagnosisRunOrchestrator
         from .memory_candidate_extractor import MemoryCandidateExtractor
-        from .proactive_access import ensure_proactive_system_user
+        from .proactive_access import ensure_proactive_system_user, proactive_execution_authority
         from .report_writer import ReportWriter
 
         if not evidence_automation_enabled():
@@ -621,17 +792,24 @@ class EvidenceHub:
             session_id=session_id,
         )
         reused = not created
+        writer = ReportWriter(session_store=self._session_store, database=self._database)
         orchestrator = DiagnosisRunOrchestrator(
             session_store=self._session_store,
-            planning_service=DiagnosisPlanningService(session_store=self._session_store),
-            action_executor=ActionExecutor(session_store=self._session_store),
-            report_writer=ReportWriter(session_store=self._session_store, database=self._database),
-            memory_extractor=MemoryCandidateExtractor(),
+            planning_service=build_agent_planning_service(
+                self._session_store,
+                database=self._database,
+            ),
+            action_executor=build_agent_action_executor(
+                self._session_store,
+                database=self._database,
+            ),
+            report_writer=writer,
+            memory_extractor=MemoryCandidateExtractor(report_writer=writer),
         )
         if int(session.get("user_id") or 0) != system_user_id:
             raise LookupError("proactive session identity conflict")
         scope_key = DiagnosisScope.from_dict(session["scope"]).stable_key()
-        self._record_signal_context_evidence(
+        signal_evidence_ids = self._record_signal_context_evidence(
             session_id, system_user_id, retained_signal_facts, scope_key
         )
         existing_events = (
@@ -642,15 +820,27 @@ class EvidenceHub:
             (session.get("status") or "active") == "active"
             and not any(event.get("type") == "plan" for event in existing_events)
         )
-        run_state = (
-            orchestrator.advance(session_id, system_user_id, trigger="start")
-            if should_advance
-            else SimpleNamespace(
+        if should_advance or (reused and signal_evidence_ids):
+            with proactive_execution_authority(
+                session_id,
+                system_user_id,
+                database=self._database,
+            ):
+                advance_kwargs = {}
+                if not should_advance and signal_evidence_ids:
+                    advance_kwargs["replan_evidence_ids"] = tuple(signal_evidence_ids)
+                run_state = orchestrator.advance(
+                    session_id,
+                    system_user_id,
+                    trigger="supplemental_evidence" if not should_advance else "start",
+                    **advance_kwargs,
+                )
+        else:
+            run_state = SimpleNamespace(
                 state=session.get("status") or "active",
                 required_action=None,
                 report_id=session.get("latest_report_id"),
             )
-        )
         brief = {
             "type": "proactive_diagnosis_brief",
             "reused": reused,
@@ -691,8 +881,11 @@ class EvidenceHub:
         signal_facts: list[Mapping[str, Any]],
         workload: Mapping[str, Any] | None,
     ) -> dict[str, Any]:
+        from .runtime_config import evidence_automation_enabled
         from .proactive_access import ensure_proactive_system_user
 
+        if not evidence_automation_enabled():
+            raise RuntimeError("proactive evidence automation is disabled")
         owner_id = ensure_proactive_system_user(self._database)
         session = self._session_store.get_session(str(session_id), user_id=owner_id)
         if not session or session.get("scene") != "anomaly_auto" or session.get("scope_corrupt"):
@@ -760,6 +953,34 @@ class EvidenceHub:
             str(session_id), owner_id, retained, scope.stable_key(),
         )
         self._broadcast_ws_update(str(session_id), "scope_updated", {"targets": merged})
+        if evidence_ids:
+            from .agent_runtime import build_agent_action_executor, build_agent_planning_service
+            from .diagnosis_run_orchestrator import DiagnosisRunOrchestrator
+            from .memory_candidate_extractor import MemoryCandidateExtractor
+            from .proactive_access import proactive_execution_authority
+            from .report_writer import ReportWriter
+
+            writer = ReportWriter(session_store=self._session_store, database=self._database)
+            orchestrator = DiagnosisRunOrchestrator(
+                session_store=self._session_store,
+                planning_service=build_agent_planning_service(
+                    self._session_store, database=self._database,
+                ),
+                action_executor=build_agent_action_executor(
+                    self._session_store, database=self._database,
+                ),
+                report_writer=writer,
+                memory_extractor=MemoryCandidateExtractor(report_writer=writer),
+            )
+            with proactive_execution_authority(
+                str(session_id), owner_id, database=self._database,
+            ):
+                orchestrator.advance(
+                    str(session_id),
+                    owner_id,
+                    trigger="supplemental_evidence",
+                    replan_evidence_ids=tuple(evidence_ids),
+                )
         return {"session_id": str(session_id), "evidence_ids": evidence_ids, "target_count": len(merged)}
 
     def _record_signal_context_evidence(
@@ -779,12 +1000,6 @@ class EvidenceHub:
         for fact in signal_facts:
             source_uid = str(fact["source_uid"])
             evidence_type = str(fact["evidence_type"])
-            fingerprint = str(fact.get("status_fingerprint") or "") if evidence_type == "pod_snapshot" else ""
-            evidence_id = "ev-" + hashlib.sha256(
-                f"{session_id}|{evidence_type}|{source_uid}|{fingerprint}".encode("utf-8")
-            ).hexdigest()[:20]
-            if evidence_id in existing_ids:
-                continue
             if evidence_type == "kubernetes_event":
                 raw_attributes = fact.get("event")
                 if not isinstance(raw_attributes, Mapping):
@@ -801,6 +1016,12 @@ class EvidenceHub:
                     **_strip_sensitive_fields(dict(raw_facts)),
                     "source_uid": source_uid,
                 }
+            content = json.dumps(attributes, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+            evidence_id = "ev-" + hashlib.sha256(
+                f"{session_id}|{evidence_type}|{source_uid}|{content}".encode("utf-8")
+            ).hexdigest()[:20]
+            if evidence_id in existing_ids:
+                continue
             evidence_item = {
                 "evidence_id": evidence_id,
                 "evidence_type": evidence_type,
@@ -849,9 +1070,7 @@ class EvidenceHub:
         if not run or int(run.get("user_id") or 0) != owner_id:
             raise LookupError("governed task run not found")
         run_status = str(run.get("status") or "").strip().lower()
-        if run_status not in {
-            "success", "succeeded", "completed", "failed", "error", "cancelled", "timeout",
-        }:
+        if run_status not in _TERMINAL_STATUSES:
             raise ValueError("governed task run must have a terminal status")
         evidence_status = "success" if run_status in {"success", "succeeded", "completed"} else run_status
         raw_target = run.get("target_json") or {}
@@ -897,7 +1116,7 @@ class EvidenceHub:
             AgentEvent(
                 "evidence",
                 {"evidence_items": [evidence_item], "run_id": run_id, "status": evidence_status},
-                status="completed",
+                status="completed" if evidence_status in _SUCCESS_STATUSES else evidence_status,
                 run_id=run_id,
             ),
             user_id=owner_id,
@@ -940,9 +1159,7 @@ class EvidenceHub:
             governed = bool(
                 run
                 and int(run.get("user_id") or 0) == int(user_id)
-                and str(run.get("status") or "").lower() in {
-                    "success", "succeeded", "completed", "failed", "error", "cancelled", "timeout",
-                }
+                and str(run.get("status") or "").lower() in _TERMINAL_STATUSES
                 and str(run.get("execution_type") or "") == "diagnosis_capability"
                 and str(run.get("capability_id") or "") == "gc_log_analyze"
                 and isinstance(raw_target, dict)

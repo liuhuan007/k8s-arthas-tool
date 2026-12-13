@@ -104,7 +104,8 @@ def test_toolbox_polished_state_styles_exist():
 
 
 def test_toolbox_uses_authoritative_script_templates_only():
-    assert "safeGet('/tasks/script-templates')" in TOOLBOX_JS
+    assert "safeGet('/tasks/script-templates'," in TOOLBOX_JS
+    assert "view: 'canonical'" in TOOLBOX_JS
     assert "safePost('/tasks/script-templates'" in TOOLBOX_JS
     assert "safePut(`/tasks/script-templates/${templateId}`" in TOOLBOX_JS
     assert "safeDelete(`/tasks/script-templates/${id}`" in TOOLBOX_JS

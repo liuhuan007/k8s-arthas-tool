@@ -33,7 +33,7 @@ def _scope(service_name="orders-api"):
         cluster_name="prod",
         namespace="orders",
         service_name=service_name,
-        runtime_target={"status": "resolved", "pod_name": "orders-1"},
+        runtime_target={"status": "resolved", "pod_name": "orders-1", "cluster_name": "prod", "namespace": "orders", "service_name": service_name},
     )
 
 
@@ -192,7 +192,7 @@ def _context_evidence(**overrides):
         "source_ref": "metric:ev-context",
         "summary": "CPU snapshot",
         "scope_snapshot": {**_scope().to_dict(), "scope_key": _scope().stable_key()},
-        "target_snapshot": {"pod_name": "orders-1"},
+        "target_snapshot": {"pod_name": "orders-1", "cluster_name": "prod", "namespace": "orders", "service_name": "orders-api"},
         "time_range": {"start": "2026-07-25T02:00:00Z", "end": "2026-07-25T02:00:02Z"},
         "collected_at": "2026-07-25T02:00:02Z",
         "run_id": "run-context",
@@ -249,7 +249,7 @@ def test_report_context_accepts_only_exact_current_plan_step_binding():
     plan = _context_plan()
     item = _context_evidence()
 
-    loaded = load_evidence(_evidence_events(item), {"sequence_no": 1}, plan, "session-1")
+    loaded = load_evidence(_evidence_events(item), {"sequence_no": 1}, plan, "session-1", scope=_scope())
 
     assert [evidence.evidence_id for evidence in loaded] == ["ev-context"]
 
@@ -263,7 +263,7 @@ def test_report_context_rejects_forged_evidence_run_anchor():
     )
 
     with pytest.raises(ReportContextError, match="evidence|anchor|run"):
-        load_evidence(events, {"sequence_no": 1}, _context_plan(), "session-1")
+        load_evidence(events, {"sequence_no": 1}, _context_plan(), "session-1", scope=_scope())
 
 
 def test_report_context_rejects_runless_cpu_event_anchors():
@@ -275,6 +275,7 @@ def test_report_context_rejects_runless_cpu_event_anchors():
             {"sequence_no": 1},
             _context_plan(),
             "session-1",
+            scope=_scope(),
         )
 
 
@@ -286,6 +287,7 @@ def test_report_context_excludes_cancelled_event_with_success_evidence():
         {"sequence_no": 1},
         _context_plan(),
         "session-1",
+        scope=_scope(),
     )
 
     assert loaded == []
@@ -300,6 +302,7 @@ def test_report_context_rejects_failed_event_with_success_evidence():
             {"sequence_no": 1},
             _context_plan(),
             "session-1",
+            scope=_scope(),
         )
 
 
@@ -315,6 +318,7 @@ def test_report_context_rejects_success_event_with_failed_evidence():
             {"sequence_no": 1},
             _context_plan(),
             "session-1",
+            scope=_scope(),
         )
 
 
@@ -351,6 +355,7 @@ def test_report_context_rejects_payload_status_that_conflicts_with_event_and_evi
             {"sequence_no": 1},
             _context_plan(),
             "session-1",
+            scope=_scope(),
         )
 
 
@@ -362,6 +367,7 @@ def test_report_context_uses_event_status_when_payload_status_is_absent():
         {"sequence_no": 1},
         _context_plan(),
         "session-1",
+        scope=_scope(),
     )
 
     assert [evidence.evidence_id for evidence in loaded] == [item.evidence_id]
@@ -381,7 +387,7 @@ def test_report_context_rejects_forged_scope_action_step_role_or_hypothesis(over
     item = _context_evidence(**overrides)
 
     with pytest.raises(ReportContextError, match="evidence|anchor|scope"):
-        load_evidence(_evidence_events(item), {"sequence_no": 1}, _context_plan(), "session-1")
+        load_evidence(_evidence_events(item), {"sequence_no": 1}, _context_plan(), "session-1", scope=_scope())
 
 
 def _cpu_evidence(evidence_type, index, status="success"):
@@ -393,7 +399,7 @@ def _cpu_evidence(evidence_type, index, status="success"):
         source_ref=f"task-run:run-{index}",
         summary=f"{evidence_type} collection {status}",
         scope_snapshot={**_scope().to_dict(), "scope_key": _scope().stable_key()},
-        target_snapshot={"pod_name": "orders-1"},
+        target_snapshot={"pod_name": "orders-1", "cluster_name": "prod", "namespace": "orders", "service_name": "orders-api"},
         time_range={"start": "2026-07-25T02:00:00Z", "end": "2026-07-25T02:00:02Z"},
         collected_at="2026-07-25T02:00:02Z",
         run_id=f"run-{index}",
@@ -457,6 +463,7 @@ def _report_context(include_profiler):
         plan=_cpu_plan(),
         evidence=evidence,
         correlation=correlation,
+        hypotheses=(),
         role_results=(),
         external_analyses=(),
     )

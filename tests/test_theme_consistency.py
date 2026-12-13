@@ -47,7 +47,9 @@ def test_diagnosis_session_surfaces_use_theme_tokens():
     content = (STATIC_DIR / 'css/components/diagnosis.css').read_text(encoding='utf-8')
     sessions = content.split('.diagnosis-agent-sessions {', 1)[1].split('}', 1)[0]
     assert 'rgba(4, 19, 37' not in sessions
-    assert 'var(--diagnosis-agent-panel-raised)' in sessions
+    assert not re.search(r'rgba?\(\s*\d', sessions), 'session sidebar must not hard-code a dark surface'
+    background = re.search(r'background:\s*([^;]+);', sessions).group(1)
+    assert 'var(--diagnosis-agent-panel' in background, background
 
 
 def test_diagnosis_states_use_readable_theme_aware_surfaces():

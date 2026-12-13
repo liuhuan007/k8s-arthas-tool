@@ -1066,6 +1066,13 @@ class CapabilityRegistry:
         return bool(result), ""
 
     def _default_authorization(self, scope: DiagnosisScope, user_id: int) -> tuple[bool, str]:
+        from .proactive_access import authorize_proactive_scope, current_proactive_authority
+
+        authority = current_proactive_authority()
+        if authority is not None:
+            if authorize_proactive_scope(authority.session_id, scope, user_id):
+                return True, ""
+            return False, "proactive capability scope is not bound to the session"
         row = db.fetch_one("SELECT id, role, status FROM users WHERE id = ?", (user_id,))
         if not row or (row.get("status") or "active") != "active":
             return False, "user is missing or inactive"

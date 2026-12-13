@@ -18,6 +18,11 @@ from .contracts import (
     sanitize_problem_text,
 )
 from .diagnosis_planner import validate_capability_params
+from .recovery_verification import (
+    RecoveryVerificationService,
+    action_intent,
+    remediation_step,
+)
 from .safety_gate import (
     CPU_AUTO_CAPABILITIES,
     CPU_CONFIRM_CAPABILITIES,
@@ -66,6 +71,7 @@ class ActionExecutor:
             safety_gate=self._safety_gate,
         )
         self._claim_stale_seconds = max(1, int(claim_stale_seconds))
+        self._recovery_verification = RecoveryVerificationService(self._session_store)
 
     def execute(
         self,
@@ -100,6 +106,22 @@ class ActionExecutor:
         for step in plan.steps:
             if step.role_key != CPU_ROLE_KEY:
                 continue
+            if action_intent(step) == "recovery_verification":
+                ready, reason_code = self._recovery_verification.ready(
+                    session_key, int(user_id), plan,
+                )
+                if not ready:
+                    results.append(
+                        self._persist_auto_skip(
+                            session_key,
+                            int(user_id),
+                            step,
+                            "need_action",
+                            reason_code,
+                            "recovery verification requires an authorized successful remediation run",
+                        )
+                    )
+                    continue
             blocked = self._blocked_step_reason(step)
             if blocked is not None:
                 reason_code, reason = blocked
@@ -141,7 +163,7 @@ class ActionExecutor:
             if (
                 capability_name in CPU_AUTO_CAPABILITIES
                 and step.risk_level == "low"
-                and not step.requires_confirmation
+                and not self._requires_confirmation(step)
             ):
                 event = self.execute(
                     session_key,
@@ -246,6 +268,23 @@ class ActionExecutor:
                     )
                 )
                 break
+            if action_intent(step) == "recovery_verification":
+                ready, reason_code = self._recovery_verification.ready(
+                    session_key, int(user_id), plan,
+                )
+                if not ready:
+                    results.append(
+                        self._persist_auto_skip(
+                            session_key,
+                            int(user_id),
+                            step,
+                            "need_action",
+                            reason_code,
+                            "recovery verification requires an authorized successful remediation run",
+                        )
+                    )
+                    events = self._events(session_key, int(user_id))
+                    continue
             blocked = self._blocked_step_reason(step)
             if blocked is not None:
                 reason_code, reason = blocked
@@ -330,6 +369,19 @@ class ActionExecutor:
         step = next((item for item in plan.steps if item.action_id == action_id), None)
         if step is None:
             raise ValueError("unknown or stale action_id")
+        if action_intent(step) == "recovery_verification":
+            ready, reason_code = self._recovery_verification.ready(
+                session_id, user_id, plan,
+            )
+            if not ready:
+                return self._persist_auto_skip(
+                    session_id,
+                    user_id,
+                    step,
+                    "need_action",
+                    reason_code,
+                    "recovery verification requires an authorized successful remediation run",
+                )
         if expected_source_id is not None and (
             step.execution_source != "mcp_tool"
             or str(step.source_id) != expected_source_id
@@ -385,6 +437,15 @@ class ActionExecutor:
             user_id,
         )
         if option is None:
+            if action_intent(step) == "remediation":
+                return self._persist_auto_skip(
+                    session_id,
+                    user_id,
+                    step,
+                    "need_action",
+                    "option_missing",
+                    "registered remediation capability is unavailable",
+                )
             return self._persist_rejection(
                 session_id,
                 user_id,
@@ -450,7 +511,7 @@ class ActionExecutor:
                 reason_code,
                 reason,
             )
-        if confirmed and waiting is None and step.requires_confirmation:
+        if confirmed and waiting is None and self._requires_confirmation(step):
             return self._persist_rejection(
                 session_id,
                 user_id,
@@ -467,7 +528,7 @@ class ActionExecutor:
             validated_params,
             attempt,
         )
-        if confirmed and step.requires_confirmation:
+        if confirmed and self._requires_confirmation(step):
             token = self._confirmation_token(waiting)
             if not token:
                 return self._persist_rejection(
@@ -542,6 +603,16 @@ class ActionExecutor:
             if not isinstance(result_event, AgentEvent):
                 raise ValueError("Task Center Bridge returned an invalid event")
             run_id = str(result_event.run_id or result_event.payload.get("run_id") or "")
+            intent = action_intent(step)
+            remediation_run_id = ""
+            verification_run_id = ""
+            if intent == "remediation" and run_id:
+                remediation_run_id = run_id
+            elif intent == "recovery_verification":
+                remediation_run_id = self._recovery_verification.successful_remediation_run(
+                    session_id, user_id, plan,
+                )
+                verification_run_id = run_id
             if result_event.event_type == "tool_start" and result_event.status == "running":
                 if not run_id:
                     raise ValueError("Task Center running execution did not return run_id")
@@ -554,7 +625,11 @@ class ActionExecutor:
                     step.action_id,
                     AgentEvent(
                         "tool_start",
-                        deepcopy(result_event.payload or {}),
+                        {
+                            **deepcopy(result_event.payload or {}),
+                            "remediation_run_id": remediation_run_id,
+                            "verification_run_id": verification_run_id,
+                        },
                         session_id=session_id,
                         status="running",
                         role_key=step.role_key,
@@ -567,6 +642,25 @@ class ActionExecutor:
                 return self._public_event(bound)
             if result_event.event_type != "evidence" or not run_id:
                 raise ValueError("Task Center execution did not return run_id")
+            bind_action_run = getattr(self._session_store, "bind_action_run", None)
+            if not callable(bind_action_run):
+                raise ValueError("durable action run binding is unavailable")
+            bind_action_run(
+                session_id,
+                user_id,
+                step.action_id,
+                AgentEvent(
+                    "tool_start",
+                    {"run_id": run_id, "attempt": attempt},
+                    session_id=session_id,
+                    status="running",
+                    role_key=step.role_key,
+                    run_id=run_id,
+                    hypothesis_id=step.hypothesis_id,
+                    plan_step_id=step.plan_step_id,
+                    action_id=step.action_id,
+                ),
+            )
             payload = deepcopy(result_event.payload or {})
             payload.update(
                 {
@@ -575,6 +669,8 @@ class ActionExecutor:
                     "plan_step_id": step.plan_step_id,
                     "hypothesis_id": step.hypothesis_id,
                     "attempt": attempt,
+                    "remediation_run_id": remediation_run_id,
+                    "verification_run_id": verification_run_id,
                 }
             )
             evidence = AgentEvent(
@@ -589,6 +685,18 @@ class ActionExecutor:
                 action_id=step.action_id,
             )
             self._session_store.append_event(session_id, evidence, user_id=user_id)
+            if intent == "recovery_verification" and result_event.status == "completed":
+                binder = getattr(self._session_store, "bind_recovery_verification", None)
+                if not callable(binder):
+                    raise ValueError("durable recovery run binding is unavailable")
+                binder(
+                    session_id,
+                    user_id,
+                    remediation_action_id=remediation_step(plan).action_id,
+                    verification_action_id=step.action_id,
+                    remediation_run_id=remediation_run_id,
+                    verification_run_id=verification_run_id,
+                )
             return self._public_event(evidence)
         except Exception as exc:
             log.exception(
@@ -1041,7 +1149,7 @@ class ActionExecutor:
             return payload.get("reason_code") == "action_claim_reconciliation_required"
         if event.get("type") != "evidence":
             return False
-        failed = {"failed", "cancelled", "corrupt", "error"}
+        failed = {"failed", "cancelled", "corrupt", "error", "timeout", "unavailable", "partial"}
         if str(event.get("status") or "").lower() in failed:
             return True
         payload = event.get("payload") if isinstance(event.get("payload"), dict) else {}
@@ -1114,6 +1222,10 @@ class ActionExecutor:
         return scope_type in tuple(getattr(role, "supported_scope_types", ()) or ())
 
     @staticmethod
+    def _requires_confirmation(step: PlanStep) -> bool:
+        return bool(step.requires_confirmation or action_intent(step) == "remediation")
+
+    @staticmethod
     def _action_from_step(
         step: PlanStep,
         session_id: str,
@@ -1137,6 +1249,7 @@ class ActionExecutor:
             "execution_source": step.execution_source,
             "source_id": step.source_id,
             "params": params,
+            "requires_confirmation": step.requires_confirmation or action_intent(step) == "remediation",
             "timeout_seconds": step.timeout_seconds,
             "evidence_expectation": list(step.evidence_expectation),
             "target": target,

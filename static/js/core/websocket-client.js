@@ -62,7 +62,7 @@
       // 启动心跳
       startHeartbeat();
       
-      // 发送认证消息 (可选)
+      // 通知服务端开始接收消息；身份由 WebSocket 握手自动携带的 HttpOnly Cookie 确定。
       sendAuth();
     };
     
@@ -132,6 +132,8 @@
           // 外部/内置 Agent 回传分析或新增证据时推送，前端据此刷新会话。
           notifyListeners('agent_session_update', message);
           window.dispatchEvent(new CustomEvent('agent_session_update', { detail: message }));
+          // 同一条更新同时作为主动简报派发，使未打开该会话的用户也能实时看到提醒。
+          window.dispatchEvent(new CustomEvent('proactive_diagnosis_brief', { detail: message }));
           break;
 
         case 'pong':
@@ -190,29 +192,11 @@
   }
   
   /**
-   * 发送认证
+   * 发送认证就绪消息
+   * 不在 JS 中读取或回传 session cookie；服务端直接使用握手请求中的 Flask session。
    */
   function sendAuth() {
-    // 从 cookie 或 localStorage 获取 token
-    const token = getAuthToken();
-    if (token) {
-      send('auth', { token });
-    }
-  }
-  
-  /**
-   * 获取认证 token
-   */
-  function getAuthToken() {
-    // 从 cookie 获取 session
-    const cookies = document.cookie.split(';');
-    for (let cookie of cookies) {
-      const [name, value] = cookie.trim().split('=');
-      if (name === 'session') {
-        return value;
-      }
-    }
-    return null;
+    send('auth');
   }
   
   /**

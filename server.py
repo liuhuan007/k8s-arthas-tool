@@ -26,6 +26,7 @@ import logging
 from datetime import datetime
 from pathlib import Path
 from typing import List, Dict
+from urllib.parse import urlsplit
 
 log = logging.getLogger(__name__)
 
@@ -76,6 +77,10 @@ app.config['SESSION_COOKIE_SAMESITE'] = 'Lax'
 app.config['REMEMBER_COOKIE_HTTPONLY'] = True
 app.config['REMEMBER_COOKIE_SAMESITE'] = 'Lax'
 app.config['REMEMBER_COOKIE_DURATION'] = 30 * 24 * 60 * 60
+
+_CORS_ORIGINS = os.environ.get(
+    'CORS_ORIGINS', 'http://127.0.0.1:5005,http://localhost:5005'
+).split(',')
 
 _MONITOR_SNAPSHOT_TTL = 8
 _monitor_snapshot_cache = {}
@@ -149,8 +154,67 @@ def add_no_cache_headers(response):
     return response
 
 # ✅ 新增: 初始化 WebSocket
-from backend.websocket_server import init_websocket
+from backend.websocket_server import authenticated_user_id, init_websocket
 init_websocket(app)
+
+
+def _normalized_origin(value):
+    """Return a comparable origin, rejecting values that are not origins."""
+    if not isinstance(value, str):
+        return None
+    try:
+        parsed = urlsplit(value)
+        if parsed.scheme not in ('http', 'https') or not parsed.hostname:
+            return None
+        if parsed.username is not None or parsed.password is not None:
+            return None
+        if parsed.path not in ('', '/') or parsed.query or parsed.fragment:
+            return None
+        port = parsed.port or (443 if parsed.scheme == 'https' else 80)
+        return parsed.scheme, parsed.hostname.lower(), port
+    except ValueError:
+        return None
+
+
+@app.before_request
+def enforce_websocket_handshake():
+    """Authenticate the upgrade from Flask's HttpOnly session cookie."""
+    connection_tokens = {
+        token.strip().lower()
+        for token in request.headers.get('Connection', '').split(',')
+    }
+    if (
+        request.path != '/ws'
+        or request.headers.get('Upgrade', '').lower() != 'websocket'
+        or 'upgrade' not in connection_tokens
+    ):
+        return None
+
+    origin = request.headers.get('Origin')
+    if origin:
+        origin_key = _normalized_origin(origin)
+        allowed_origins = {_normalized_origin(request.host_url)}
+        allowed_origins.update(
+            _normalized_origin(candidate.strip())
+            for candidate in _CORS_ORIGINS
+            if candidate.strip() and candidate.strip() != '*'
+        )
+        allowed_origins.discard(None)
+        if origin_key is None or origin_key not in allowed_origins:
+            return jsonify({
+                'error': 'websocket_origin_forbidden',
+                'message': 'WebSocket Origin 不被允许',
+            }), 403
+
+    # The browser sends the HttpOnly cookie with the upgrade request. No
+    # credential is read by JavaScript or placed in the URL/auth frame.
+    if not authenticated_user_id():
+        return jsonify({
+            'error': 'authentication_required',
+            'message': '请先登录后再建立 WebSocket 连接',
+        }), 401
+    return None
+
 
 # ✅ 新增: 注册全局异常处理器
 from backend.exceptions import register_error_handlers
@@ -238,7 +302,7 @@ def external_proxy(link_id):
 
 CORS(app, supports_credentials=True, resources={
     r"/api/*": {
-        "origins": os.environ.get('CORS_ORIGINS', 'http://127.0.0.1:5005,http://localhost:5005').split(','),
+        "origins": _CORS_ORIGINS,
         "methods": ["GET", "POST", "PUT", "DELETE", "OPTIONS"],
     },
     r"/mcp/*": {

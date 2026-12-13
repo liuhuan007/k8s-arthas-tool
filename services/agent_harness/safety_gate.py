@@ -658,7 +658,10 @@ class SafetyGate:
             effective_risk_level = "medium"
         supplied = action.get("confirmation")
         token = supplied.get("token") if type(supplied) is dict else None
-        requires_confirmation = effective_risk_level in {"medium", "high"}
+        requires_confirmation = (
+            effective_risk_level in {"medium", "high"}
+            or str(option.category).strip().lower() == "remediation"
+        )
         task5_profiler_adapter_ready = bool(
             is_cpu_role
             and capability_name in CPU_CONFIRM_CAPABILITIES

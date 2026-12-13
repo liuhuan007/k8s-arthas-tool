@@ -14,6 +14,7 @@ def run_contract(script):
         cwd=ROOT,
         capture_output=True,
         text=True,
+        encoding="utf-8",
         timeout=30,
     )
     assert result.returncode == 0, result.stderr or result.stdout
@@ -65,42 +66,41 @@ def test_agent_controller_consumes_real_session_sse_execute_and_report_contracts
         const fs = require('fs');
         const vm = require('vm');
         const calls = [];
-        const responses = [
-          { json: { session: { session_id: 'session-1', scope: { scope_type: 'service', cluster_name: 'prod', namespace: 'orders', service_name: 'orders' }, problem: 'CPU high' } } },
-          { json: { scope: { scope_type: 'service', cluster_name: 'prod', namespace: 'orders', service_name: 'orders', runtime_target: { status: 'resolved', pod_name: 'orders-replacement-1' } }, plan: { steps: [{ action_id: 'action-1', plan_step_id: 'step-1', title: 'Legacy title', execution_source: 'capability', source_id: 'cpu', risk_level: 'low', requires_confirmation: false, timeout_seconds: 60, evidence_expectation: ['CPU sample'], display: { name: 'CPU snapshot', description: 'Collect CPU facts' } }] } } },
-          { text: 'data: {"sequence_no":7,"type":"need_confirmation","payload":{"reason":"risk review"},"action_id":"action-1"}\n\ndata: {"sequence_no":8,"type":"evidence","payload":{"summary":"CPU sample","run_id":"run-1"},"run_id":"run-1"}\n\n' },
-          { json: { status: 'generated', reports: [
-            { report_id: 'report-1', version: 1, status: 'generated', report_json: '{"facts":["old"]}' },
-            { report_id: 'report-2', version: 2, status: 'generated', report_json: '{"facts":["latest"],"recommendations":["scale"]}' }
-          ] } },
-          { json: { evidence_items: [
-            { evidence_id: 'evidence-1', evidence_type: 'metric_snapshot', source: 'kubelet', source_ref: 'metrics://orders', summary: 'CPU reached 88%', run_id: 'run-1', plan_step_id: 'step-1', action_id: 'action-1', target_snapshot: { pod_name: 'orders-1' }, time_range: { start: '2026-07-22T02:00:00Z', end: '2026-07-22T02:01:00Z' }, attributes: { measurements: { cpu_percent: 88 } } }
-          ] } },
-          { json: { run: { id: 'run-1', status: 'success' } } },
-          { json: { artifacts: [] } },
-          { json: { success: true, event: { sequence_no: 9, type: 'evidence', payload: { summary: 'executed', run_id: 'run-2' }, run_id: 'run-2' } } },
-          { text: '' },
-          { json: { status: 'generated', reports: [
-            { report_id: 'report-1', version: 1, status: 'generated', report_json: '{"facts":["old"]}' },
-            { report_id: 'report-2', version: 2, status: 'generated', report_json: '{"facts":["latest"]}' }
-          ] } },
-          { json: { evidence_items: [
-            { evidence_id: 'evidence-2', evidence_type: 'task_run', source: 'task_center', source_ref: 'run-2', summary: 'execution completed', run_id: 'run-2', plan_step_id: 'step-1', action_id: 'action-1', target_snapshot: { pod_name: 'orders-1' }, time_range: { start: '2026-07-22T02:02:00Z', end: '2026-07-22T02:02:02Z' }, attributes: { status: 'success' } }
-          ] } }
+        let runCount = 0;
+        let evidenceCount = 0;
+        const plan = { steps: [{ action_id: 'action-1', plan_step_id: 'step-1', title: 'Legacy title', execution_source: 'capability', source_id: 'cpu', risk_level: 'low', requires_confirmation: false, timeout_seconds: 60, evidence_expectation: ['CPU sample'], display: { name: 'CPU snapshot', description: 'Collect CPU facts' } }] };
+        const scope = { scope_type: 'service', cluster_name: 'prod', namespace: 'orders', service_name: 'orders', runtime_target: { status: 'resolved', pod_name: 'orders-replacement-1' } };
+        const reports = [
+          { report_id: 'report-1', version: 1, status: 'generated', report_json: '{"facts":["old"]}' },
+          { report_id: 'report-2', version: 2, status: 'generated', report_json: '{"facts":["latest"],"recommendations":["scale"]}' }
         ];
+        const evidence = [
+          { evidence_id: 'evidence-1', evidence_type: 'metric_snapshot', source: 'kubelet', source_ref: 'metrics://orders', summary: 'CPU reached 88%', run_id: 'run-1', plan_step_id: 'step-1', action_id: 'action-1', target_snapshot: { pod_name: 'orders-1' }, time_range: { start: '2026-07-22T02:00:00Z', end: '2026-07-22T02:01:00Z' }, attributes: { measurements: { cpu_percent: 88 } } },
+          { evidence_id: 'evidence-2', evidence_type: 'task_run', source: 'task_center', source_ref: 'run-2', summary: 'execution completed', run_id: 'run-2', plan_step_id: 'step-1', action_id: 'action-1', target_snapshot: { pod_name: 'orders-1' }, time_range: { start: '2026-07-22T02:02:00Z', end: '2026-07-22T02:02:02Z' }, attributes: { status: 'success' } }
+        ];
+        const response = (json, text) => ({
+          ok: true,
+          status: 200,
+          headers: { get: () => text !== undefined ? 'text/event-stream' : 'application/json' },
+          json: async () => json,
+          text: async () => text || ''
+        });
         global.window = { setTimeout: () => 0, clearTimeout: () => {}, location: { search: '', hash: '' } };
         global.document = { addEventListener: () => {}, getElementById: () => null };
         global.localStorage = { setItem: () => {}, getItem: () => null };
         global.fetch = async (url, options = {}) => {
           calls.push({ url, options });
-          const item = responses.shift() || { json: {} };
-          return {
-            ok: true,
-            status: 200,
-            headers: { get: () => item.text !== undefined ? 'text/event-stream' : 'application/json' },
-            json: async () => item.json || {},
-            text: async () => item.text || ''
-          };
+          if (url === '/api/agent/sessions') return response({ session: { session_id: 'session-1', scope, problem: 'CPU high' } });
+          if (url.endsWith('/plan')) return response({ scope, plan });
+          if (url.endsWith('/run')) {
+            runCount += 1;
+            return response({ success: true, run: { session_id: 'session-1', state: runCount === 1 ? 'need_confirmation' : 'completed', run_id: 'run-1' } });
+          }
+          if (url.includes('/events?')) return response({}, runCount === 1 ? 'data: {"sequence_no":7,"type":"need_confirmation","payload":{"reason":"risk review"},"action_id":"action-1"}\n\ndata: {"sequence_no":8,"type":"evidence","payload":{"summary":"CPU sample","run_id":"run-1"},"run_id":"run-1"}\n\n' : '');
+          if (url.endsWith('/reports')) return response({ status: 'generated', reports });
+          if (url.endsWith('/evidence')) return response({ evidence_items: [evidence[Math.min(evidenceCount++, 1)]] });
+          if (url.endsWith('/execute')) return response({ success: true, event: { sequence_no: 9, type: 'evidence', payload: { summary: 'executed', run_id: 'run-2' }, run_id: 'run-2' } });
+          throw new Error('unexpected request ' + url);
         };
         vm.runInThisContext(fs.readFileSync('static/js/components/agent-chat.js', 'utf8'));
         const workbench = window.DiagnosisAgentWorkbench;
@@ -123,7 +123,85 @@ def test_agent_controller_consumes_real_session_sse_execute_and_report_contracts
     )
 
 
-def test_evidence_contract_keeps_run_plan_target_and_factual_attributes():
+def test_start_advances_governed_run_and_waits_for_task_without_confirming_high_risk_actions():
+    run_contract(
+        r'''
+        const fs = require('fs');
+        const vm = require('vm');
+        const calls = [];
+        let runState = 'waiting_run';
+        let reportGenerated = false;
+        const plan = { plan_id: 'plan-1', steps: [
+          { action_id: 'auto-1', risk_level: 'low', requires_confirmation: false },
+          { action_id: 'risk-1', risk_level: 'high', requires_confirmation: true }
+        ] };
+        const response = (data, text) => ({ ok: true, status: 200, json: async () => data, text: async () => text || '' });
+        global.window = { setTimeout: () => 1, clearTimeout: () => {}, location: { search: '', hash: '' } };
+        global.document = { addEventListener: () => {}, getElementById: () => null };
+        global.localStorage = { setItem: () => {}, getItem: () => null };
+        global.fetch = async (url, options = {}) => {
+          calls.push({ url, body: options.body });
+          if (url === '/api/agent/sessions') return response({ session: { session_id: 'session-auto', scope: { scope_type: 'service', cluster_name: 'prod', namespace: 'orders', service_name: 'orders' } } });
+          if (url.endsWith('/plan')) return response({ plan });
+          if (url.endsWith('/run')) return response({ success: true, run: { session_id: 'session-auto', state: runState, current_action_id: 'auto-1', run_id: 'run-auto', required_action: 'wait_for_task_run' } });
+          if (url.includes('/events?')) return response({}, 'data: {"sequence_no":1,"type":"tool_start","action_id":"auto-1","run_id":"run-auto","payload":{"run_id":"run-auto"}}\n\n');
+          if (url.endsWith('/reports')) return response({ status: reportGenerated ? 'generated' : 'not_generated', reports: reportGenerated ? [{ report_id: 'report-auto', version: 1, status: 'generated', report_json: '{"facts":["verified"]}' }] : [] });
+          if (url.endsWith('/evidence')) return response({ evidence_items: reportGenerated ? [{ evidence_id: 'ev-auto', run_id: 'run-auto', summary: 'CPU recovered', target_snapshot: {}, attributes: {} }] : [] });
+          throw new Error('unexpected request ' + url);
+        };
+        vm.runInThisContext(fs.readFileSync('static/js/components/agent-chat.js', 'utf8'));
+        const workbench = window.DiagnosisAgentWorkbench;
+        (async () => {
+          workbench.__test.reset({ scope: { scope_type: 'service', cluster_name: 'prod', namespace: 'orders', service_name: 'orders' } });
+          await workbench.__test.start('CPU high');
+          const run = calls.find(call => call.url.endsWith('/run'));
+          if (!run || run.body !== JSON.stringify({ trigger: 'start' })) throw new Error('start did not invoke governed run');
+          if (workbench.state.runState !== 'waiting_run' || !workbench.__test.hasLiveDiagnosisWork()) throw new Error('waiting task was not retained as live work');
+          if (calls.some(call => call.url.includes('/actions/') && call.url.endsWith('/confirm'))) throw new Error('automatic run bypassed HITL');
+          if (workbench.state.activeReport || workbench.state.mobileStage !== 'process') throw new Error('unfinished run displayed a completed result');
+
+          runState = 'need_confirmation';
+          await workbench.__test.advanceRun('task_run_updated');
+          if (workbench.state.runState !== 'need_confirmation' || workbench.state.requiredAction !== 'wait_for_task_run') throw new Error('confirmation state did not stop automatic progression');
+          if (calls.filter(call => call.url.endsWith('/run')).length !== 2) throw new Error('confirmation state advanced more than once');
+
+          runState = 'completed';
+          reportGenerated = true;
+          await workbench.__test.advanceRun('confirmation_granted');
+          if (workbench.state.runState !== 'completed' || workbench.__test.hasLiveDiagnosisWork()) throw new Error('completed run remained live');
+          if (workbench.state.activeReport.report_id !== 'report-auto' || workbench.state.evidenceItems[0].evidence_id !== 'ev-auto') throw new Error('completion did not refresh evidence and report');
+        })().catch(error => { console.error(error); process.exit(1); });
+        '''
+    )
+
+
+def test_stale_run_response_cannot_overwrite_a_switched_session():
+    run_contract(
+        r'''
+        const fs = require('fs');
+        const vm = require('vm');
+        let resolveRun;
+        global.window = { setTimeout: () => 1, clearTimeout: () => {}, location: { search: '', hash: '' } };
+        global.document = { addEventListener: () => {}, getElementById: () => null };
+        global.localStorage = { setItem: () => {}, getItem: () => null };
+        global.fetch = async (url) => {
+          if (url.endsWith('/run')) return new Promise(resolve => { resolveRun = resolve; });
+          return { ok: true, status: 200, json: async () => ({ evidence_items: [], reports: [], status: 'not_generated' }), text: async () => '' };
+        };
+        vm.runInThisContext(fs.readFileSync('static/js/components/agent-chat.js', 'utf8'));
+        const workbench = window.DiagnosisAgentWorkbench;
+        (async () => {
+          workbench.__test.reset({ scope: { scope_type: 'service', cluster_name: 'prod', namespace: 'orders', service_name: 'orders' } });
+          workbench.state.sessionId = 'session-old';
+          const pending = workbench.__test.advanceRun('start');
+          workbench.__test.reset({ scope: { scope_type: 'service', cluster_name: 'prod', namespace: 'payments', service_name: 'payments' } });
+          workbench.state.sessionId = 'session-new';
+          resolveRun({ ok: true, status: 200, json: async () => ({ run: { session_id: 'session-old', state: 'completed' } }) });
+          await pending;
+          if (workbench.state.sessionId !== 'session-new' || workbench.state.runState) throw new Error('stale run response overwrote the new session');
+        })().catch(error => { console.error(error); process.exit(1); });
+        '''
+    )
     run_contract(
         r'''
         const fs = require('fs');
@@ -156,23 +234,31 @@ def test_confirmation_flow_submits_only_persisted_action_id_and_empty_confirm_bo
         const fs = require('fs');
         const vm = require('vm');
         const calls = [];
-        const responses = [
-          { json: { session: { session_id: 'session-confirm', scope: { scope_type: 'service', cluster_name: 'prod', namespace: 'orders', service_name: 'orders' } }, analysis: { symptom: 'cpu' } } },
-          { json: { plan: { steps: [{ action_id: 'action-confirm', plan_step_id: 'step-confirm', execution_source: 'tool_package', source_id: '12', risk_level: 'high', requires_confirmation: true, timeout_seconds: 60, evidence_expectation: ['thread_snapshot'], display: { name: 'Thread snapshot' } }] } } },
-          { text: '' }, { json: { status: 'not_generated', reports: [] } }, { json: { evidence_items: [] } },
-          { json: { success: true, event: { sequence_no: 1, type: 'need_confirmation', action_id: 'action-confirm', payload: { reason: 'high risk' } } } },
-          { text: '' }, { json: { status: 'not_generated', reports: [] } }, { json: { evidence_items: [] } },
-          { json: { success: true, event: { sequence_no: 2, type: 'evidence', action_id: 'action-confirm', run_id: 'run-confirm', payload: { run_id: 'run-confirm' } } } },
-          { text: '' }, { json: { status: 'not_generated', reports: [] } },
-          { json: { evidence_items: [{ evidence_id: 'ev-confirm', evidence_type: 'task_run', source: 'task_center', source_ref: 'run-confirm', summary: 'confirmed execution', run_id: 'run-confirm', plan_step_id: 'step-confirm', action_id: 'action-confirm', target_snapshot: { pod_name: 'orders-1' }, time_range: { start: '2026-07-22T03:00:00Z', end: '2026-07-22T03:00:02Z' }, attributes: { status: 'success' } }] } }
-        ];
+        let runCount = 0;
+        let confirmed = false;
+        const scope = { scope_type: 'service', cluster_name: 'prod', namespace: 'orders', service_name: 'orders' };
+        const plan = { steps: [{ action_id: 'action-confirm', plan_step_id: 'step-confirm', execution_source: 'tool_package', source_id: '12', risk_level: 'high', requires_confirmation: true, timeout_seconds: 60, evidence_expectation: ['thread_snapshot'], display: { name: 'Thread snapshot' } }] };
+        const response = (json, text = '') => ({ ok: true, status: 200, json: async () => json, text: async () => text });
         global.window = { setTimeout: () => 0, clearTimeout: () => {}, location: { search: '', hash: '' } };
         global.document = { addEventListener: () => {}, getElementById: () => null };
         global.localStorage = { setItem: () => {}, getItem: () => null };
         global.fetch = async (url, options = {}) => {
           calls.push({ url, options });
-          const item = responses.shift() || { json: {} };
-          return { ok: true, status: 200, json: async () => item.json || {}, text: async () => item.text || '' };
+          if (url === '/api/agent/sessions') return response({ session: { session_id: 'session-confirm', scope, problem: 'CPU high' }, analysis: { symptom: 'cpu' } });
+          if (url.endsWith('/plan')) return response({ plan });
+          if (url.endsWith('/run')) {
+            runCount += 1;
+            return response({ success: true, run: { session_id: 'session-confirm', state: confirmed ? 'completed' : 'need_confirmation', run_id: 'run-confirm' } });
+          }
+          if (url.includes('/events?')) return response({});
+          if (url.endsWith('/reports')) return response({ status: 'not_generated', reports: [] });
+          if (url.endsWith('/evidence')) return response({ evidence_items: confirmed ? [{ evidence_id: 'ev-confirm', evidence_type: 'task_run', source: 'task_center', source_ref: 'run-confirm', summary: 'confirmed execution', run_id: 'run-confirm', plan_step_id: 'step-confirm', action_id: 'action-confirm', target_snapshot: { pod_name: 'orders-1' }, time_range: { start: '2026-07-22T03:00:00Z', end: '2026-07-22T03:00:02Z' }, attributes: { status: 'success' } }] : [] });
+          if (url.endsWith('/execute')) return response({ success: true, event: { sequence_no: 1, type: 'need_confirmation', action_id: 'action-confirm', payload: { reason: 'high risk' } } });
+          if (url.endsWith('/actions/action-confirm/confirm')) {
+            confirmed = true;
+            return response({ success: true, event: { sequence_no: 2, type: 'evidence', action_id: 'action-confirm', run_id: 'run-confirm', payload: { run_id: 'run-confirm' } } });
+          }
+          throw new Error('unexpected request ' + url);
         };
         vm.runInThisContext(fs.readFileSync('static/js/components/agent-chat.js', 'utf8'));
         const workbench = window.DiagnosisAgentWorkbench;
@@ -249,6 +335,90 @@ def test_stale_report_and_restore_responses_cannot_overwrite_new_scope():
     )
 
 
+def test_retry_uses_new_attempt_and_ignores_old_attempt_failures():
+    run_contract(
+        r'''
+        const fs = require('fs');
+        const vm = require('vm');
+        const calls = [];
+        global.window = { setTimeout: () => 0, clearTimeout: () => {}, location: { search: '', hash: '' } };
+        global.document = { addEventListener: () => {}, getElementById: () => null };
+        global.localStorage = { setItem: () => {}, getItem: () => null };
+        global.fetch = async (url, options = {}) => {
+          calls.push({url, body: options.body});
+          return {ok:true, status:200, json:async()=>({reports:[], evidence_items:[]}), text:async()=>''};
+        };
+        vm.runInThisContext(fs.readFileSync('static/js/components/agent-chat.js', 'utf8'));
+        const workbench = window.DiagnosisAgentWorkbench;
+        const api = workbench.__test;
+        api.reset({scope:{scope_type:'pod', cluster_name:'prod', namespace:'orders', pod_name:'orders-1'}});
+        workbench.state.sessionId = 'session-1';
+        api.applyPlanResponse({
+          plan:{plan_id:'plan-1', version:1, steps:[{action_id:'cpu', plan_step_id:'step-1'}]},
+          execution_events:[
+            {sequence_no:4, action_id:'cpu', type:'failed', status:'failed', payload:{attempt:1, reason:'offline'}},
+            {sequence_no:5, action_id:'cpu', type:'action_retry', status:'pending', payload:{attempt:2}},
+            {sequence_no:6, action_id:'cpu', type:'tool_start', status:'running', payload:{attempt:2}},
+            {sequence_no:1, action_id:'cpu', type:'failed', status:'failed', payload:{attempt:1}}
+          ]
+        });
+        if (api.actionStatus('cpu').state !== 'running' || api.actionStatus('cpu').attempt !== 2) throw new Error('new attempt did not supersede terminal attempt');
+        api.applyPlanResponse({execution_events:[
+          {sequence_no:7, action_id:'cpu', type:'evidence', status:'success', payload:{attempt:2}},
+          {sequence_no:8, action_id:'cpu', type:'failed', status:'failed', payload:{attempt:1}}
+        ]});
+        if (api.actionStatus('cpu').state !== 'terminal' || api.actionStatus('cpu').attempt !== 2 || api.actionStatus('cpu').outcome !== 'success') throw new Error('old attempt failure overwrote new attempt success');
+        calls.length = 0;
+        api.retryFailed().then(() => {
+          const runCalls = calls.filter(call => call.url === '/api/agent/sessions/session-1/run');
+          if (runCalls.length !== 1 || runCalls[0].body !== JSON.stringify({trigger:'retry_failed'})) throw new Error('retry did not claim a new governed attempt: ' + JSON.stringify(calls));
+          if (calls.some(call => call.url.endsWith('/execute'))) throw new Error('retry bypassed retry_failed orchestration');
+        }).catch(error => { console.error(error); process.exit(1); });
+        '''
+    )
+
+
+def test_restore_resumes_automatic_runs_without_advancing_hitl_or_terminal_sessions():
+    run_contract(
+        r'''
+        const fs = require('fs');
+        const vm = require('vm');
+        const calls = [];
+        let session;
+        let runState;
+        global.window = { setTimeout: () => 0, clearTimeout: () => {}, location: { search: '', hash: '' } };
+        global.document = { addEventListener: () => {}, getElementById: () => null };
+        global.localStorage = { setItem: () => {}, getItem: key => key === 'diagnosis_agent_session_id' && session ? session.session_id : null, removeItem: () => {} };
+        global.fetch = async (url, options = {}) => {
+          calls.push({url, body:options.body});
+          let data = {reports:[], evidence_items:[]};
+          if (url === '/api/agent/sessions?limit=200') data = {sessions:[session]};
+          if (url.endsWith('/run')) data = {run:{session_id:session.session_id, state:runState}, plan:null, execution_events:[]};
+          return {ok:true, status:200, json:async()=>data, text:async()=>''};
+        };
+        vm.runInThisContext(fs.readFileSync('static/js/components/agent-chat.js', 'utf8'));
+        const api = window.DiagnosisAgentWorkbench.__test;
+        (async () => {
+          for (runState of ['planning','executing','waiting_run','reporting']) {
+            calls.length = 0;
+            api.reset({});
+            session = {session_id:'session-1', status:runState, problem:'恢复中', scope:{scope_type:'pod', cluster_name:'prod', namespace:'orders', pod_name:'orders-1'}};
+            await api.restore();
+            const runs = calls.filter(call => call.url === '/api/agent/sessions/session-1/run');
+            if (runs.length !== 1 || runs[0].body !== JSON.stringify({trigger:'resume'})) throw new Error(runState + ' did not resume: ' + JSON.stringify(calls));
+          }
+          for (runState of ['need_confirmation','need_action','completed','completed_with_gaps','failed','invalidated']) {
+            calls.length = 0;
+            api.reset({});
+            session = {session_id:'session-1', status:runState, problem:'恢复中', scope:{scope_type:'pod', cluster_name:'prod', namespace:'orders', pod_name:'orders-1'}};
+            await api.restore();
+            if (calls.some(call => call.url.endsWith('/run'))) throw new Error(runState + ' was advanced without authorization');
+          }
+        })().catch(error => { console.error(error); process.exit(1); });
+        '''
+    )
+
+
 def test_session_workspace_lists_server_sessions_and_recovers_saved_session_without_stale_overwrite():
     run_contract(
         r'''
@@ -304,7 +474,7 @@ def test_session_workspace_switches_safely_and_deletes_with_token_guard():
         global.fetch = (url, options) => new Promise((resolve, reject) => requests.push({ url, options: options || {}, resolve, reject }));
         vm.runInThisContext(fs.readFileSync('static/js/components/agent-chat.js', 'utf8'));
         const workbench = window.DiagnosisAgentWorkbench;
-        if (workbench.state.sessionsExpanded !== false) throw new Error('sessions should be collapsed initially');
+        if (workbench.state.sessionsCollapsed !== false) throw new Error('session sidebar should be expanded initially');
         const response = data => ({ ok: true, status: 200, json: async () => data, text: async () => data });
         const byUrl = suffix => {
           const index = requests.findIndex(request => request.url.endsWith(suffix));
@@ -397,7 +567,7 @@ def test_session_workspace_reset_clears_pending_switch_and_unknown_status_is_not
         const sessionA = { session_id: 'session-a', scope: { scope_type: 'service', cluster_name: 'prod', namespace: 'a', service_name: 'a' } };
         const sessionB = { session_id: 'session-b', scope: { scope_type: 'service', cluster_name: 'prod', namespace: 'b', service_name: 'b' } };
         workbench.__test.reset({ scope: sessionA.scope });
-        if (workbench.state.sessionsExpanded !== false) throw new Error('reset did not keep sessions collapsed');
+        if (workbench.state.sessionsCollapsed !== false || workbench.state.sessionQuery !== '') throw new Error('reset did not keep the session sidebar expanded and the search cleared');
         workbench.__test.applySession(sessionA);
         workbench.state.sessions = [sessionA, sessionB];
         workbench.__test.requestDeleteSession('session-a');
@@ -412,7 +582,7 @@ def test_session_workspace_reset_clears_pending_switch_and_unknown_status_is_not
           workbench.state.evidenceMessage = 'old session is invalid';
           workbench.state.sessionsError = 'old session error';
           workbench.__test.newDiagnosis({});
-          if (workbench.state.switchingSessionId !== null || workbench.state.sessionId !== null || workbench.state.sessionsExpanded !== false) throw new Error('new diagnosis did not clear a pending session switch and collapse sessions immediately');
+          if (workbench.state.switchingSessionId !== null || workbench.state.sessionId !== null || workbench.state.sessionsCollapsed !== false) throw new Error('new diagnosis did not clear a pending session switch and keep the sidebar expanded');
           if (workbench.state.evidenceTerminal || workbench.state.evidenceStatus || workbench.state.evidenceMessage || workbench.state.sessionsError) throw new Error('new diagnosis retained stale session or evidence errors');
           take('/session-b/events?after_sequence=0').resolve({ ok: true, status: 200, text: async () => '' });
           take('/session-b/reports').resolve(response({ reports: [] }));
@@ -430,7 +600,6 @@ def test_session_workspace_reset_clears_pending_switch_and_unknown_status_is_not
           if (workbench.state.switchingSessionId !== null || workbench.state.sessionId !== null || workbench.state.sessionsError) throw new Error('stale failed switch wrote state after reset');
 
           workbench.state.sessions = [{ session_id: 'unknown-status', problem: 'No server state', scope: sessionA.scope }];
-          workbench.state.sessionsExpanded = true;
           const sessions = new FakeNode('div');
           workbench.__test.renderSessions(sessions);
           const status = walk(sessions, node => String(node.className).includes('diagnosis-agent-status-pill'))[0];
@@ -453,7 +622,9 @@ def test_session_workspace_ui_contract_is_accessible_and_responsive():
     session_css = css[css.index(".diagnosis-agent-sessions"):]
     assert "min-inline-size: 44px" in session_css
     assert "min-block-size: 44px" in session_css
-    assert "grid-template-columns: 1fr" in session_css
+    assert ".diagnosis-agent-shell" in css
+    assert "grid-template-columns: 268px minmax(0, 1fr)" in css
+    assert ".diagnosis-agent-shell.is-collapsed" in css
     run_contract(
         r'''
         const fs = require('fs');
@@ -469,6 +640,13 @@ def test_session_workspace_ui_contract_is_accessible_and_responsive():
           addEventListener(type, handler) { this.handlers[type] = handler; }
         }
         const walk = (node, predicate, found = []) => { if (predicate(node)) found.push(node); node.children.forEach(child => walk(child, predicate, found)); return found; };
+        const RealDate = Date;
+        const fixedNow = new RealDate(2026, 10, 26, 12, 0, 0);
+        class FixedDate extends RealDate {
+          constructor(...args) { super(...(args.length ? args : [fixedNow.getTime()])); }
+          static now() { return fixedNow.getTime(); }
+        }
+        global.Date = FixedDate;
         const storage = { diagnosis_agent_session_id: 'session-a' };
         global.window = { setTimeout: () => 0, clearTimeout: () => {}, location: { search: '', hash: '' } };
         global.document = { addEventListener: () => {}, getElementById: () => null, createElement: tag => new FakeNode(tag) };
@@ -481,21 +659,70 @@ def test_session_workspace_ui_contract_is_accessible_and_responsive():
         workbench.__test.reset({ scope: sessionA.scope });
         workbench.__test.applySession(sessionA);
         workbench.state.sessions = [sessionA, sessionB];
-        workbench.state.sessionsExpanded = false;
-        const collapsedSessions = new FakeNode('div');
-        workbench.__test.renderSessions(collapsedSessions);
-        const collapsedToggle = walk(collapsedSessions, node => String(node.className).includes('diagnosis-agent-sessions-toggle'))[0];
-        if (!collapsedToggle || collapsedToggle.getAttribute('aria-expanded') !== 'false' || collapsedToggle.getAttribute('aria-controls') !== null || walk(collapsedSessions, node => node.id === 'diagnosis-agent-sessions-list').length !== 0) throw new Error('collapsed session list left a dangling aria-controls IDREF');
-        workbench.state.sessionsExpanded = true;
-        workbench.state.deletingSessionId = 'session-a';
         const sessions = new FakeNode('div');
         workbench.__test.renderSessions(sessions);
-        const expandedToggle = walk(sessions, node => String(node.className).includes('diagnosis-agent-sessions-toggle'))[0];
+        const collapse = walk(sessions, node => String(node.className).includes('diagnosis-agent-sessions-collapse'))[0];
         const expandedList = walk(sessions, node => node.id === 'diagnosis-agent-sessions-list')[0];
-        if (!expandedToggle || expandedToggle.getAttribute('aria-expanded') !== 'true' || !expandedList || expandedToggle.getAttribute('aria-controls') !== expandedList.id) throw new Error('expanded session list aria-controls did not target the rendered list');
-        const selectB = walk(sessions, node => String(node.className).includes('diagnosis-agent-session-select') && node.textContent.includes('Memory high'))[0];
+        if (!collapse || collapse.getAttribute('aria-expanded') !== 'true' || !expandedList || collapse.getAttribute('aria-controls') !== expandedList.id) throw new Error('session sidebar collapse button must target the always-rendered session list');
+        const search = walk(sessions, node => String(node.className).includes('diagnosis-agent-sessions-search-input'))[0];
+        if (!search || search.getAttribute('aria-label') !== '搜索历史会话' || search.getAttribute('type') !== 'search') throw new Error('session sidebar is missing an accessible search input');
+        const groupLabels = walk(expandedList, node => String(node.className).includes('diagnosis-agent-sessions-group-label')).map(node => node.textContent);
+        if (groupLabels.join('|') !== '更早') throw new Error('sessions without a parseable updated_at must fall into the 更早 group inside the expanded tier: ' + groupLabels.join('|'));
+        const tierLabels = walk(expandedList, node => String(node.className).includes('diagnosis-agent-sessions-tier-toggle')).map(node => node.textContent);
+        if (tierLabels.join('|') !== '当前目标1|同集群1') throw new Error('scope-aware sidebar must order tiers as 当前目标 then 同集群 with counts, hiding empty tiers: ' + tierLabels.join('|'));
+        const tierNodes = walk(expandedList, node => String(node.className).split(/\s+/).includes('diagnosis-agent-sessions-tier'));
+        const tierState = tierNodes.map(node => (String(node.className).includes('is-collapsed') ? '-' : '+') + node.getAttribute('aria-label'));
+        if (tierState.join('|') !== '+当前目标|-同集群') throw new Error('当前目标 must be expanded while other tiers start collapsed: ' + tierState.join('|'));
+        const countBadge = walk(sessions, node => String(node.className).includes('diagnosis-agent-count')).map(node => node.textContent).join('');
+        if (countBadge !== '1/2') throw new Error('scope-aware count badge must read 当前/全部: ' + countBadge);
+        const sameClusterToggle = walk(expandedList, node => String(node.className).includes('diagnosis-agent-sessions-tier-toggle') && node.textContent.startsWith('同集群'))[0];
+        sameClusterToggle.handlers.click();
+        const afterExpand = new FakeNode('div');
+        workbench.__test.renderSessions(afterExpand);
+        const afterLabels = walk(afterExpand, node => String(node.className).includes('diagnosis-agent-sessions-group-label')).map(node => node.textContent);
+        if (afterLabels.join('|') !== '更早|更早') throw new Error('expanding a collapsed tier must reveal its date groups: ' + afterLabels.join('|'));
+        const selectB = walk(afterExpand, node => node.tagName === 'BUTTON' && String(node.className).includes('diagnosis-agent-session-select') && node.textContent.includes('Memory high'))[0];
         const problemLabels = selectB && selectB.children.filter(child => String(child.className).includes('diagnosis-agent-session-problem'));
         if (!selectB || selectB.disabled || selectB._text || !problemLabels || problemLabels.length !== 1 || problemLabels[0].textContent !== 'Memory high' || selectB.getAttribute('aria-selected') !== null || selectB.getAttribute('aria-label') !== '切换诊断会话：Memory high') throw new Error('session selection button has duplicated text, invalid ARIA, or global deletion lock');
+
+        workbench.state.sessionsCollapsed = true;
+        const collapsedSessions = new FakeNode('div');
+        workbench.__test.renderSessions(collapsedSessions);
+        const collapsedToggle = walk(collapsedSessions, node => String(node.className).includes('diagnosis-agent-sessions-collapse'))[0];
+        if (!collapsedToggle || collapsedToggle.getAttribute('aria-expanded') !== 'false' || walk(collapsedSessions, node => node.id === 'diagnosis-agent-sessions-list').length !== 1) throw new Error('collapsed sidebar must keep the list in the DOM for aria-controls and hide it with CSS only');
+        workbench.state.sessionsCollapsed = false;
+
+        const isoDaysAgo = days => {
+          const value = new Date();
+          value.setHours(12, 0, 0, 0);
+          value.setDate(value.getDate() - days);
+          return value.toISOString();
+        };
+        workbench.state.sessions = [
+          { session_id: 'today', problem: 'today', scope: sessionA.scope, updated_at: isoDaysAgo(0) },
+          { session_id: 'yesterday', problem: 'yesterday', scope: sessionA.scope, updated_at: isoDaysAgo(1) },
+          { session_id: 'week', problem: 'this week', scope: sessionA.scope, updated_at: isoDaysAgo(3) },
+          { session_id: 'last-week', problem: 'last week', scope: sessionA.scope, updated_at: isoDaysAgo(9) },
+          { session_id: 'older', problem: 'older', scope: sessionA.scope, updated_at: isoDaysAgo(40) }
+        ];
+        const grouped = new FakeNode('div');
+        workbench.__test.renderSessions(grouped);
+        const groupedLabels = walk(grouped, node => String(node.className).includes('diagnosis-agent-sessions-group-label')).map(node => node.textContent);
+        if (groupedLabels.join('|') !== '今天|昨天|本周|上周|更早') throw new Error('sessions are not grouped in 今天/昨天/本周/上周/更早 order: ' + groupedLabels.join('|'));
+        workbench.state.sessionQuery = 'THIS week';
+        const filtered = new FakeNode('div');
+        workbench.__test.renderSessions(filtered);
+        const filteredSelects = walk(filtered, node => String(node.className).includes('diagnosis-agent-session-select'));
+        const filteredLabels = walk(filtered, node => String(node.className).includes('diagnosis-agent-sessions-group-label')).map(node => node.textContent);
+        const countNode = walk(filtered, node => String(node.className).includes('diagnosis-agent-count'))[0];
+        if (filteredSelects.length !== 1 || !filteredSelects[0].textContent.includes('this week') || filteredLabels.join('|') !== '本周' || !countNode || countNode.textContent !== '1/1') throw new Error('case-insensitive session search did not filter cards, groups, and the count together: ' + (countNode && countNode.textContent));
+        workbench.state.sessionQuery = 'no-such-session';
+        const empty = new FakeNode('div');
+        workbench.__test.renderSessions(empty);
+        if (!walk(empty, node => String(node.className).includes('diagnosis-agent-empty') && node.textContent.includes('no-such-session')).length) throw new Error('empty search result did not explain the unmatched query');
+        workbench.state.sessionQuery = '';
+        workbench.state.sessions = [sessionA, sessionB];
+
         const newSession = walk(sessions, node => String(node.className).includes('diagnosis-agent-session-new'))[0];
         newSession.handlers.click();
         if (storage.diagnosis_agent_session_id !== undefined) throw new Error('session-panel new diagnosis did not clear saved session');
@@ -1296,6 +1523,7 @@ def test_task_oriented_composer_expands_for_new_and_failed_diagnosis_then_collap
             return response({ session: { session_id: mode === 'plan-failure' ? 'session-failed' : 'session-success', scope: { scope_type: 'service', cluster_name: 'prod', namespace: 'orders', service_name: 'orders' }, problem: 'CPU high' } });
           }
           if (url.endsWith('/plan')) return response({ plan: { steps: [{ action_id: 'action-1', risk_level: 'low' }] } });
+          if (url.endsWith('/run')) return response({ success: true, run: { session_id: 'session-success', state: 'planning' } });
           if (url.includes('/events?')) return response({}, true, '');
           if (url.endsWith('/reports')) return response({ status: 'not_generated', reports: [] });
           if (url.endsWith('/evidence')) return response({ evidence_items: [] });
@@ -1306,7 +1534,7 @@ def test_task_oriented_composer_expands_for_new_and_failed_diagnosis_then_collap
         const scope = { scope_type: 'service', cluster_name: 'prod', namespace: 'orders', service_name: 'orders' };
         (async () => {
           workbench.__test.reset({ scope });
-              if (workbench.state.composerExpanded !== true || workbench.state.mobileStage !== 'process' || workbench.state.sessionsExpanded !== false) throw new Error('new diagnosis did not start with an expanded composer, collapsed sessions, and process stage');
+              if (workbench.state.composerExpanded !== true || workbench.state.mobileStage !== 'process' || workbench.state.sessionsCollapsed !== false) throw new Error('new diagnosis did not start with an expanded composer, expanded session sidebar, and process stage');
 
           await workbench.__test.start('CPU high');
           if (workbench.state.composerExpanded !== false) throw new Error('successful plan generation did not collapse composer');
@@ -1332,7 +1560,7 @@ def test_task_oriented_composer_expands_for_new_and_failed_diagnosis_then_collap
           workbench.__test.reset({ scope });
           workbench.state.sessions = [{ session_id: 'session-restored', scope, problem: 'Restored problem' }];
           await workbench.__test.switchSession('session-restored');
-          if (workbench.state.composerExpanded !== false || workbench.state.sessionsExpanded !== false || workbench.state.problem !== 'Restored problem') throw new Error('restored session did not collapse composer/session list with restored problem');
+          if (workbench.state.composerExpanded !== false || workbench.state.sessionsCollapsed !== false || workbench.state.problem !== 'Restored problem') throw new Error('restored session did not collapse the composer while keeping the session sidebar expanded with restored problem');
 
           workbench.__test.newDiagnosis({ scope });
           if (workbench.state.composerExpanded !== true || workbench.state.mobileStage !== 'process') throw new Error('new diagnosis did not restore expanded process state');
@@ -1412,7 +1640,18 @@ def test_task_oriented_fake_dom_renders_one_problem_summary_progress_decision_re
         if (mobileButtons.map(node => node.textContent).join('|') !== '过程|计划|结果|追问') throw new Error('mobile task navigation does not contain the four required buttons');
         if (mobileButtons.filter(node => node.getAttribute('aria-pressed') === 'true').length !== 1 || mobileButtons[0].getAttribute('aria-pressed') !== 'true') throw new Error('mobile task navigation aria-pressed state is invalid');
         const appOrder = app.children.map(node => classes(node)[0] || '');
-        if (appOrder.indexOf('diagnosis-agent-mobile-nav') < 0 || appOrder.indexOf('diagnosis-agent-mobile-nav') > appOrder.indexOf('diagnosis-agent-sessions')) throw new Error('mobile task navigation is not placed before long session and context content');
+        if (walk(root, node => classes(node).includes('diagnosis-agent-mobile-nav')).length !== 1) throw new Error('mobile task navigation was not rendered');
+        const shell = walk(root, node => classes(node).includes('diagnosis-agent-shell'))[0];
+        const body = walk(root, node => classes(node).includes('diagnosis-agent-body'))[0];
+        const sidebar = walk(root, node => classes(node).includes('diagnosis-agent-sessions'))[0];
+        if (!shell || !body || !sidebar) throw new Error('workbench did not render the sidebar shell with a sessions column and a diagnosis body');
+        if (walk(sidebar, node => classes(node).includes('diagnosis-agent-main')).length) throw new Error('diagnosis main column leaked into the sessions sidebar');
+        if (!String(app.className).includes('has-sidebar')) throw new Error('workbench did not opt into the sidebar layout class');
+        const shellOrder = shell.children.map(node => classes(node)[0] || '');
+        if (shellOrder[0] !== 'diagnosis-agent-sessions' || shellOrder.indexOf('diagnosis-agent-body') !== 1) throw new Error('sidebar shell must render sessions first and the diagnosis body second');
+        const bodyOrder = body.children.map(node => classes(node)[0] || '');
+        if (bodyOrder.indexOf('diagnosis-agent-mobile-nav') < 0 || bodyOrder.indexOf('diagnosis-agent-scope') < 0 || bodyOrder.indexOf('diagnosis-agent-task-progress') < 0) throw new Error('diagnosis body lost the mobile navigation, scope, or task progress');
+        if (bodyOrder.indexOf('diagnosis-agent-reveal') < 0) throw new Error('collapsed sidebar needs a reveal button in the diagnosis body');
 
         workbench.__test.applyEvidence({ evidence_items: [{ evidence_id: 'evidence-1', summary: 'CPU reached 88%', target_snapshot: {}, attributes: {} }] });
         workbench.state.mobileStage = 'process';
@@ -1438,6 +1677,9 @@ def test_task_oriented_progress_result_summary_and_css_contracts_are_fact_driven
     assert '[data-mobile-panel]' in styles
     assert 'data-mobile-stage="results"' in styles
     assert ':not([data-mobile-stage="process"]) .diagnosis-agent-sessions' in styles
+    assert '.diagnosis-agent-shell.is-collapsed .diagnosis-agent-sessions > *' in styles
+    assert '.diagnosis-agent-sessions-search' in styles
+    assert '.diagnosis-agent-sessions-group-label' in styles
     assert '.diagnosis-agent-decision-copy > strong' in styles
     assert ".diagnosis-agent-sessions-actions > * {\n    width: auto;" in styles
     assert "min-inline-size: 44px" in styles

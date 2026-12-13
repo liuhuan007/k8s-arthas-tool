@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import shlex
 import threading
 from pathlib import Path
@@ -32,6 +33,10 @@ from services.audit_service import AuditService
 _DEFAULT_INSTALL_PATH = '/tmp/arthas/arthas-boot.jar'
 _ALLOWED_TARGET_TYPES = {'namespace', 'selector', 'pods'}
 _POD_DISTRIBUTION_STRATEGY = {'manual', 'auto_on_missing', 'auto_repair'}
+_ARCH_ALIASES = {'x86_64': 'x86_64', 'amd64': 'x86_64', 'aarch64': 'aarch64', 'arm64': 'aarch64'}
+_PLATFORM_SYSTEMS = {
+    'linux', 'linux-x64', 'linux-arm64', 'linux-musl', 'linux-arm64-musl',
+}
 
 
 def _json_loads(text: Any, default: Any = None) -> Any:
@@ -115,6 +120,24 @@ class ToolDistributionGateway:
     def _safe_pod_path(path: str) -> str:
         return shlex.quote(ToolDistributionGateway._validate_install_path(path))
 
+    @staticmethod
+    def _artifact_rows(tool_row: Dict[str, Any]) -> List[Dict[str, Any]]:
+        artifacts = tool_row.get('artifacts') or _json_loads(tool_row.get('artifacts_json'), [])
+        return [artifact for artifact in artifacts if isinstance(artifact, dict)] if isinstance(artifacts, list) else []
+
+    @staticmethod
+    def _artifact_at_position(tool_row: Dict[str, Any], idx: int) -> Optional[Dict[str, Any]]:
+        """Resolve an artifact by its position in the stored array.
+
+        The index is a persisted immutable reference, so the raw positions must be
+        preserved: filtering out non-dict entries would shift it onto another file.
+        """
+        artifacts = tool_row.get('artifacts') or _json_loads(tool_row.get('artifacts_json'), [])
+        if not isinstance(artifacts, list) or not 0 <= idx < len(artifacts):
+            return None
+        artifact = artifacts[idx]
+        return artifact if isinstance(artifact, dict) else None
+
     def resolve_artifact(
         self,
         tool_row: Dict[str, Any],
@@ -124,20 +147,19 @@ class ToolDistributionGateway:
     ) -> Tuple[Optional[Dict[str, Any]], Optional[Path], str]:
         """解析要分发的本地文件与 sha256。
 
-        优先按 ``artifact_id`` 在 ``artifacts_json`` 中查找；否则按显式 ``artifact_system``
-        或 Pod 实测 ``detected_system`` 偏好选择；再退化为任意已存在文件；最后回退到
-        历史 ``file_path`` 字段（兼容内置 Arthas）。
+        ``artifact_id`` 与显式 ``artifact_system`` 是调用方的明确选择。未显式选择时，
+        只接受与实测系统完全匹配的制品或 ``universal``/无系统标记的中性制品；探测未知
+        时绝不按文件顺序猜测架构/libc，也不会从 glibc 回退到其他 libc 制品。无 artifacts
+        的历史记录仍兼容原有 ``file_path``。
         """
-        artifacts = tool_row.get('artifacts') or _json_loads(tool_row.get('artifacts_json'), [])
-        if not isinstance(artifacts, list):
-            artifacts = []
+        artifacts = self._artifact_rows(tool_row)
 
         if artifact_id is not None:
             # 兼容两种不可变 artifact 引用：数组下标（artifacts_json 顺序）或字符串 id。
             idx = _safe_int(artifact_id)
-            if idx is not None and 0 <= idx < len(artifacts):
-                a = artifacts[idx]
-                if a.get('file_path'):
+            if idx is not None:
+                a = self._artifact_at_position(tool_row, idx)
+                if a is not None and a.get('file_path'):
                     p = Path(a['file_path'])
                     if p.exists():
                         return a, p, self._sha256_file(p)
@@ -150,27 +172,22 @@ class ToolDistributionGateway:
             return None, None, ''
 
         requested = (artifact_system or '').strip().lower()
+        detected = (detected_system or '').strip().lower()
         if requested:
             preferred = [requested]
+        elif detected in _PLATFORM_SYSTEMS:
+            preferred = [detected, 'universal']
         else:
-            preferred = []
-            if detected_system:
-                preferred.append(detected_system.strip().lower())
-            for fallback in ('linux', 'linux-x64', 'universal'):
-                if fallback not in preferred:
-                    preferred.append(fallback)
+            # 未知环境只能选择架构/libc 无关的制品，不能默认 linux-x64/glibc。
+            preferred = ['universal', '']
         for system in preferred:
             for a in artifacts:
-                if (a.get('system') or '').lower() == system and a.get('file_path'):
+                if (a.get('system') or '').strip().lower() == system and a.get('file_path'):
                     p = Path(a['file_path'])
                     if p.exists():
                         return a, p, self._sha256_file(p)
-        if requested:
+        if requested or artifacts:
             return None, None, ''
-        for a in artifacts:
-            fp = a.get('file_path')
-            if fp and Path(fp).exists():
-                return a, Path(fp), self._sha256_file(Path(fp))
 
         fp = tool_row.get('file_path') or ''
         p = Path(fp) if fp else None
@@ -186,7 +203,12 @@ class ToolDistributionGateway:
         pod: str,
         container: str,
     ) -> Dict[str, Any]:
-        """单次 exec 探测目标 Pod 架构、libc 类型与 /tmp 可用空间（KB）。"""
+        """单次 exec 探测目标 Pod 架构、libc 类型与 /tmp 可用空间（KB）。
+
+        ``status`` 为 ``ok`` / ``unknown`` / ``failed``，``reason`` 给出稳定的诊断码。
+        只有 ldd 输出明确包含 GNU libc/glibc 或 musl 证据时才识别 libc；命令失败、空输出、
+        静态程序、无 ldd、矛盾输出或未知架构均不会产生可自动选品的 ``detected_system``。
+        """
         cmd = (
             'uname -m 2>/dev/null || true; '
             'echo "---"; '
@@ -194,24 +216,74 @@ class ToolDistributionGateway:
             'echo "---"; '
             'df -Pk /tmp 2>/dev/null | tail -n 1 || true'
         )
-        rc, out, _ = runner.exec_pod(namespace, pod, container, cmd, timeout=15)
-        info: Dict[str, Any] = {'arch': '', 'libc': 'glibc', 'detected_system': '', 'tmp_avail_kb': None}
-        if rc != 0 or not out:
+        info: Dict[str, Any] = {
+            'arch': '', 'libc': 'unknown', 'detected_system': '',
+            'tmp_avail_kb': None, 'status': 'failed', 'reason': 'probe_exec_failed',
+        }
+        try:
+            rc, out, _ = runner.exec_pod(namespace, pod, container, cmd, timeout=15)
+        except Exception:
+            info['reason'] = 'probe_exception'
             return info
+        if rc != 0:
+            return info
+        if not isinstance(out, str) or not out.strip():
+            info['reason'] = 'probe_empty_output'
+            return info
+
         sections = out.split('---')
-        arch = sections[0].strip().lower() if len(sections) > 0 else ''
-        libc_line = sections[1].strip().lower() if len(sections) > 1 else ''
-        df_line = sections[2].strip() if len(sections) > 2 else ''
-        info['arch'] = arch
-        is_musl = 'musl' in libc_line
-        info['libc'] = 'musl' if is_musl else 'glibc'
-        if arch in ('aarch64', 'arm64'):
-            info['detected_system'] = 'linux-arm64-musl' if is_musl else 'linux-arm64'
-        elif arch in ('x86_64', 'amd64'):
-            info['detected_system'] = 'linux-musl' if is_musl else 'linux-x64'
-        parts = df_line.split()
-        if len(parts) >= 4 and parts[3].isdigit():
-            info['tmp_avail_kb'] = int(parts[3])
+        if len(sections) < 3:
+            info['reason'] = 'invalid_probe_output'
+            return info
+        arch_line = sections[0].strip().lower()
+        libc_text = sections[1].strip().lower()
+        df_text = sections[2].strip()
+        info['arch'] = _ARCH_ALIASES.get(arch_line, arch_line)
+
+        libc_error = bool(re.search(
+            r'\bnot found\b|\bno such file\b|\bunrecognized option\b|\bfailed\b', libc_text,
+        ))
+        has_glibc = not libc_error and bool(re.search(
+            r'\bglibc\b|\bgnu\s+libc\b|\bgnu\s+c\s+library\b', libc_text,
+        )) and bool(re.search(r'\b\d+\.\d+(?:\.\d+)?\b', libc_text))
+        has_musl = not libc_error and bool(re.search(
+            r'(?:^|\()\s*musl\s+libc\b', libc_text, re.MULTILINE,
+        ))
+        if has_glibc and has_musl:
+            info['status'] = 'unknown'
+            info['reason'] = 'libc_conflict'
+        elif has_glibc:
+            info['libc'] = 'glibc'
+        elif has_musl:
+            info['libc'] = 'musl'
+        else:
+            info['status'] = 'unknown'
+            info['reason'] = 'libc_unrecognized'
+
+        # POSIX df 在设备名很长时可能换行，从末行向前查找包含挂载点的完整记录。
+        for line in reversed(df_text.splitlines()):
+            parts = line.split()
+            if len(parts) >= 4 and parts[3].isdigit():
+                info['tmp_avail_kb'] = int(parts[3])
+                break
+
+        arch = _ARCH_ALIASES.get(arch_line)
+        if arch is None:
+            info['status'] = 'unknown'
+            if arch_line and not any(char.isspace() for char in arch_line):
+                info['reason'] = 'arch_unsupported'
+            else:
+                info['reason'] = 'arch_unrecognized' if arch_line else 'arch_missing'
+        elif info['libc'] == 'unknown':
+            # 保留具体的 libc 诊断原因，不用未知架构覆盖它。
+            pass
+        else:
+            if arch == 'aarch64':
+                info['detected_system'] = 'linux-arm64-musl' if info['libc'] == 'musl' else 'linux-arm64'
+            else:
+                info['detected_system'] = 'linux-musl' if info['libc'] == 'musl' else 'linux-x64'
+            info['status'] = 'ok'
+            info['reason'] = ''
         return info
 
     def _verify_pod_file(
@@ -355,18 +427,60 @@ class ToolDistributionGateway:
                 artifact_id=artifact_id, package_name=package_name,
             )
 
+        requested_system = (artifact_system or '').strip().lower()
         detected_system = ''
         pod_env: Dict[str, Any] = {}
-        if not artifact_system and artifact_id is None:
+        # universal 与不可变 artifact_id 不依赖 libc 推断；其余平台制品必须用实测环境校验，
+        # 包括前端可能作为默认值提交的 artifact_system，不能把未知环境当成 glibc。
+        if artifact_id is None and requested_system != 'universal':
             try:
                 pod_env = self.probe_pod_env(self._runner(cluster), namespace, pod, container)
                 detected_system = pod_env.get('detected_system', '')
             except Exception:
-                detected_system = ''
+                pod_env = {
+                    'status': 'failed', 'reason': 'probe_exception',
+                    'detected_system': '', 'tmp_avail_kb': None,
+                }
 
         artifact, local_path, local_sha256 = self.resolve_artifact(
-            tool_row, artifact_id, artifact_system, detected_system=detected_system,
+            tool_row, artifact_id, requested_system, detected_system=detected_system,
         )
+        artifacts = self._artifact_rows(tool_row)
+        has_platform_artifacts = any(
+            (a.get('system') or '').strip().lower() in _PLATFORM_SYSTEMS for a in artifacts
+        )
+        selected_system = (artifact.get('system') or '').strip().lower() if artifact else ''
+        if artifact_id is None and selected_system in _PLATFORM_SYSTEMS:
+            if pod_env.get('status') != 'ok':
+                return self._probe_failure_result(
+                    package_id, package_name, cluster, namespace, pod, container, install_path,
+                    pod_env, artifact_id,
+                )
+            if selected_system != detected_system:
+                return self._result(
+                    package_id, cluster, namespace, pod, container, install_path,
+                    'failed',
+                    f"制品系统 {selected_system} 与目标 Pod 实测系统 {detected_system} 不匹配，请显式选择兼容制品",
+                    '', '', '', 'artifact_system_mismatch', None, 0,
+                    artifact_id=artifact_id, package_name=package_name,
+                    probe_status=pod_env.get('status', ''),
+                    probe_reason=pod_env.get('reason', ''),
+                )
+        if not local_path and artifact_id is None and has_platform_artifacts:
+            if pod_env.get('status') != 'ok':
+                return self._probe_failure_result(
+                    package_id, package_name, cluster, namespace, pod, container, install_path,
+                    pod_env, artifact_id,
+                )
+            return self._result(
+                package_id, cluster, namespace, pod, container, install_path,
+                'failed',
+                f"没有兼容目标 Pod 实测系统 {detected_system} 的本地工具制品，请显式选择",
+                '', '', '', 'artifact_unavailable', None, 0,
+                artifact_id=artifact_id, package_name=package_name,
+                probe_status=pod_env.get('status', ''),
+                probe_reason=pod_env.get('reason', ''),
+            )
         if not local_path or not local_path.exists():
             return self._result(
                 package_id, cluster, namespace, pod, container, install_path,
@@ -430,6 +544,39 @@ class ToolDistributionGateway:
                 install_path, local_path, local_sha256, artifact_id, artifact_system,
                 actor,
             )
+
+    def _probe_failure_result(
+        self,
+        package_id: int,
+        package_name: str,
+        cluster: str,
+        namespace: str,
+        pod: str,
+        container: str,
+        install_path: str,
+        pod_env: Dict[str, Any],
+        artifact_id: Optional[Any],
+    ) -> Dict[str, Any]:
+        reason = pod_env.get('reason') or 'probe_failed'
+        messages = {
+            'probe_exec_failed': 'Pod 环境探测命令执行失败，无法确认 libc，已停止自动选择制品',
+            'probe_empty_output': 'Pod 环境探测返回空输出，无法确认 libc，已停止自动选择制品',
+            'probe_exception': 'Pod 环境探测异常，无法确认 libc，已停止自动选择制品',
+            'invalid_probe_output': 'Pod 环境探测输出格式无效，无法确认 libc，已停止自动选择制品',
+            'libc_unrecognized': '无法从目标 Pod 确认真实 libc，已停止自动选择制品；请显式选择 universal 制品',
+            'libc_conflict': '目标 Pod 的 libc 探测输出同时包含 glibc/musl 证据，已停止自动选择制品',
+            'arch_unsupported': '目标 Pod 架构不受支持，已停止自动选择制品',
+            'arch_unrecognized': '无法识别目标 Pod 架构，已停止自动选择制品',
+            'arch_missing': '无法确认目标 Pod 架构，已停止自动选择制品',
+        }
+        return self._result(
+            package_id, cluster, namespace, pod, container, install_path,
+            'failed', messages.get(reason, f'Pod 环境未知（{reason}），已停止自动选择制品'),
+            '', '', '', reason, None, 0,
+            artifact_id=artifact_id, package_name=package_name,
+            probe_status=pod_env.get('status') or 'unknown',
+            probe_reason=reason,
+        )
 
     def _execute_distribution(
         self,
@@ -681,6 +828,8 @@ class ToolDistributionGateway:
         duration_ms: int = 0,
         artifact_id: Optional[Any] = None,
         package_name: str = '',
+        probe_status: str = '',
+        probe_reason: str = '',
     ) -> Dict[str, Any]:
         return {
             'package_id': package_id,
@@ -702,6 +851,8 @@ class ToolDistributionGateway:
             'error_message': error_message,
             'distribution_id': distribution_id,
             'duration_ms': duration_ms,
+            'probe_status': probe_status,
+            'probe_reason': probe_reason,
         }
 
     # ── 目标展开 ──────────────────────────────────────────────────────────────

@@ -158,30 +158,112 @@ def _is_admin_user() -> bool:
     return bool(getattr(current_user, 'is_admin', False) or getattr(current_user, 'role', '') == 'admin')
 
 
-def _execution_user(user_id: int) -> Any:
+def _task_agent_context(task: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    params = _json_loads((task or {}).get('params_json'), {})
+    context = params.get('agent_context') if isinstance(params, dict) else {}
+    return context if isinstance(context, dict) else {}
+
+
+def _bound_proactive_authority(user_id: int, task: Optional[Dict[str, Any]] = None):
+    if not _GOVERNED_AGENT_EXECUTION.get() or task is None:
+        return None
+    from services.agent_harness.proactive_access import current_proactive_authority
+
+    authority = current_proactive_authority()
+    if authority is None or authority.user_id != int(user_id):
+        return None
+    if str(_task_agent_context(task).get('session_id') or '') != authority.session_id:
+        return None
+    return authority
+
+
+def _authorize_proactive_target(target: Dict[str, Any], user_id: int, task: Dict[str, Any]) -> None:
+    from services.agent_harness.proactive_access import (
+        authorize_proactive_service_target,
+        authorize_proactive_target,
+        authorize_proactive_workload_target,
+    )
+    from services.agent_harness.contracts import DiagnosisScope
+
+    authority = _bound_proactive_authority(user_id, task)
+    scope = DiagnosisScope.from_dict(json.loads(authority.scope_json)) if authority else None
+    if scope is not None and scope.scope_type == 'service' and target.get('pod_name'):
+        authorized = authorize_proactive_service_target(
+            authority.session_id,
+            user_id,
+            cluster_name=target.get('cluster_name', ''),
+            namespace=target.get('namespace', ''),
+            service_name=target.get('service_name', ''),
+            container_name=target.get('container_name', ''),
+            pod_name=target.get('pod_name', ''),
+        )
+    elif scope is not None and scope.scope_type == 'workload' and target.get('pod_name'):
+        authorized = authorize_proactive_workload_target(
+            authority.session_id,
+            user_id,
+            cluster_name=target.get('cluster_name', ''),
+            namespace=target.get('namespace', ''),
+            workload_kind=target.get('workload_kind', ''),
+            workload_name=target.get('workload_name', ''),
+            container_name=target.get('container_name', ''),
+            pod_name=target.get('pod_name', ''),
+        )
+    else:
+        authorized = bool(authority) and authorize_proactive_target(
+            authority.session_id,
+            user_id,
+            **{key: target.get(key, '') for key in (
+                'cluster_name', 'namespace', 'pod_name', 'container_name',
+                'service_name', 'workload_kind', 'workload_name', 'node_name',
+            )},
+        )
+    if not authorized:
+        raise PermissionError('主动诊断执行目标未绑定到当前会话 Scope')
+
+
+def _execution_user(user_id: int, task: Optional[Dict[str, Any]] = None) -> Any:
     try:
         normalized_user_id = int(user_id)
     except (TypeError, ValueError):
         raise ValueError('任务所属用户无效，不能执行')
 
     row = db.fetch_one(
-        'SELECT id, username, role, status FROM users WHERE id = ?',
+        'SELECT id, username, role, status, auth_source FROM users WHERE id = ?',
         (normalized_user_id,),
     )
     if not row:
         raise ValueError('任务所属用户不存在，不能执行')
     status = row.get('status') or 'active'
-    if status != 'active':
-        raise ValueError('任务所属用户已停用，不能执行')
     role = row.get('role') or 'user'
-    return SimpleNamespace(
+    actor = SimpleNamespace(
         id=row['id'],
         username=row.get('username') or '',
         role=role,
         status=status,
+        auth_source=row.get('auth_source') or 'local',
         is_admin=(role == 'admin'),
-        is_active=True,
+        is_active=(status == 'active'),
+        is_proactive=False,
     )
+    if status != 'active':
+        from services.agent_harness.proactive_access import (
+            authorize_proactive_scope,
+            is_proactive_system_user,
+        )
+        from services.agent_harness.contracts import DiagnosisScope
+
+        authority = _bound_proactive_authority(normalized_user_id, task)
+        if not is_proactive_system_user(actor):
+            raise ValueError('任务所属用户已停用，不能执行')
+        if not _GOVERNED_AGENT_EXECUTION.get():
+            raise ValueError('主动诊断任务缺少受治理会话绑定，不能执行')
+        if authority is None:
+            raise ValueError('主动诊断任务会话绑定无效，不能执行')
+        authority_scope = DiagnosisScope.from_dict(json.loads(authority.scope_json))
+        if not authorize_proactive_scope(authority.session_id, authority_scope, normalized_user_id):
+            raise ValueError('主动诊断会话 Scope 已变更，不能执行')
+        actor.is_proactive = True
+    return actor
 
 
 def _require_admin():
@@ -840,9 +922,9 @@ class _TaskSourceError(ValueError):
         self.reason_code = reason_code
 
 
-def _source_actor(user_id: int) -> Any:
+def _source_actor(user_id: int, task: Optional[Dict[str, Any]] = None) -> Any:
     try:
-        return _execution_user(user_id)
+        return _execution_user(user_id, task=task)
     except Exception as original_error:
         try:
             actor = current_user
@@ -859,6 +941,7 @@ def _source_actor(user_id: int) -> Any:
                 status='active',
                 is_admin=bool(getattr(actor, 'is_admin', False) or role == 'admin'),
                 is_active=True,
+                is_proactive=False,
             )
         raise original_error
 
@@ -2782,61 +2865,240 @@ def _resolve_service_pod_target(target: Dict[str, str], runner: Any) -> Dict[str
         raise ValueError('Pod 执行目标缺少 Pod 名称或 service_name')
     target['pod_name'] = ''
 
-    selectors = []
-    if target.get('label_selector'):
-        selectors.append(target['label_selector'])
     service_selector = _service_selector(runner, target['namespace'], service_name)
-    if service_selector:
-        selectors.append(service_selector)
-    selectors.extend([
-        f'app.kubernetes.io/name={service_name}',
-        f'app={service_name}',
-        f'k8s-app={service_name}',
-    ])
-
-    seen = set()
-    for selector in selectors:
-        selector = (selector or '').strip()
-        if not selector or selector in seen:
-            continue
-        seen.add(selector)
-        pod_name = _select_service_pod_name(_pods_by_selector(runner, target['namespace'], selector))
-        if pod_name:
-            target.update({
-                'pod_name': pod_name,
-                'resolved_from_service': True,
-                'resolved_service_name': service_name,
-                'label_selector': selector,
-            })
-            return target
+    if not service_selector:
+        raise ValueError(f'服务 {service_name} 缺少权威 selector，不能解析 Pod')
+    pod_name = _select_service_pod_name(
+        _pods_by_selector(runner, target['namespace'], service_selector)
+    )
+    if pod_name:
+        target.update({
+            'pod_name': pod_name,
+            'resolved_from_service': True,
+            'resolved_service_name': service_name,
+            'label_selector': service_selector,
+        })
+        return target
     raise ValueError(f'服务 {service_name} 当前没有可执行 Pod')
 
 
-def _resolve_pod_target_for_user(target_payload: Any, user_id: int) -> Dict[str, str]:
+def _proactive_scope_cluster_config(scope: Any, user_id: int) -> Dict[str, str]:
+    from backend.app_context import load_clusters
+    from services.agent_harness.proactive_access import (
+        authorize_proactive_scope,
+        current_proactive_authority,
+    )
+
+    authority = current_proactive_authority()
+    if authority is None or not authorize_proactive_scope(authority.session_id, scope, user_id):
+        raise PermissionError('主动诊断只读解析未绑定到当前会话 Scope')
+    cluster = next((item for item in load_clusters() if item.get('name') == scope.cluster_name), None)
+    if not cluster:
+        raise ValueError('集群不存在')
+    return cluster
+
+
+def _pod_has_container(item: Dict[str, Any], container_name: str) -> bool:
+    if not container_name:
+        return True
+    containers = ((item or {}).get('spec') or {}).get('containers') or []
+    return any(
+        isinstance(container, dict) and container.get('name') == container_name
+        for container in containers
+    )
+
+
+def _resolve_proactive_service_scope_target(scope: Any, user_id: int) -> Dict[str, str]:
+    from backend import KubectlExecutor
+    from services.agent_harness.proactive_access import (
+        authorize_proactive_service_target,
+        current_proactive_authority,
+    )
+
+    cluster = _proactive_scope_cluster_config(scope, user_id)
+    runner = KubectlExecutor(kubeconfig=cluster.get('kubeconfig', ''), context=cluster.get('context', ''))
+    resolved = _resolve_service_pod_target({
+        'scope_type': 'service',
+        'cluster_name': scope.cluster_name,
+        'namespace': scope.namespace,
+        'service_name': scope.service_name,
+        'container_name': scope.container_name,
+    }, runner)
+    pods = _pods_by_selector(runner, resolved['namespace'], resolved['label_selector'])
+    selected = next((pod for pod in pods if (pod.get('metadata') or {}).get('name') == resolved['pod_name']), None)
+    if selected is None or not _pod_has_container(selected, scope.container_name):
+        raise ValueError(f'服务 {scope.service_name} 当前没有包含目标容器的可执行 Pod')
+    authority = current_proactive_authority()
+    if authority is None:
+        raise PermissionError('主动诊断解析缺少会话授权')
+    if not authorize_proactive_service_target(
+        authority.session_id,
+        user_id,
+        cluster_name=resolved['cluster_name'],
+        namespace=resolved['namespace'],
+        service_name=resolved['service_name'],
+        container_name=resolved['container_name'],
+        pod_name=resolved['pod_name'],
+    ):
+        raise PermissionError('主动诊断解析 Pod 未绑定到当前会话 Service Scope')
+    return {'status': 'resolved', **resolved}
+
+
+def _resolve_workload_pod_target(target: Dict[str, str], runner: Any) -> Dict[str, str]:
+    target = dict(target)
+    workload_kind = target.get('workload_kind', '')
+    workload_name = target.get('workload_name', '')
+    if not workload_kind or not workload_name:
+        raise ValueError('Workload 执行目标缺少 workload_kind 或 workload_name')
+    rc, output, _ = runner._run(
+        ['-n', target['namespace'], 'get', workload_kind.lower(), workload_name, '-o', 'json'],
+        timeout=10,
+    )
+    if rc != 0:
+        raise ValueError(f'Workload {workload_name} 无法加载')
+    try:
+        selector = ((json.loads(output or '{}').get('spec') or {}).get('selector') or {}).get('matchLabels') or {}
+    except Exception:
+        raise ValueError(f'Workload {workload_name} selector 数据无效')
+    label_selector = _label_selector_from_dict(selector)
+    if not label_selector:
+        raise ValueError(f'Workload {workload_name} 缺少权威 selector')
+    pods = [
+        pod for pod in _pods_by_selector(runner, target['namespace'], label_selector)
+        if _pod_has_container(pod, target.get('container_name', ''))
+    ]
+    pod_name = _select_service_pod_name(pods)
+    if not pod_name:
+        raise ValueError(f'Workload {workload_name} 当前没有包含目标容器的可执行 Pod')
+    if target.get('pod_name') and target['pod_name'] != pod_name:
+        raise ValueError(f'Pod {target["pod_name"]} 不是 Workload {workload_name} 当前选定的可执行 Pod')
+    target.update({
+        'scope_type': 'workload',
+        'pod_name': pod_name,
+        'label_selector': label_selector,
+        'resolved_from_workload': True,
+        'resolved_workload_name': workload_name,
+    })
+    return target
+
+
+def _resolve_proactive_workload_scope_target(scope: Any, user_id: int) -> Dict[str, str]:
+    from backend import KubectlExecutor
+    from services.agent_harness.proactive_access import (
+        authorize_proactive_workload_target,
+        current_proactive_authority,
+    )
+
+    cluster = _proactive_scope_cluster_config(scope, user_id)
+    runner = KubectlExecutor(kubeconfig=cluster.get('kubeconfig', ''), context=cluster.get('context', ''))
+    resolved = _resolve_workload_pod_target({
+        'cluster_name': scope.cluster_name,
+        'namespace': scope.namespace,
+        'workload_kind': scope.workload_kind,
+        'workload_name': scope.workload_name,
+        'container_name': scope.container_name,
+    }, runner)
+    authority = current_proactive_authority()
+    if authority is None:
+        raise PermissionError('主动诊断解析缺少会话授权')
+    if not authorize_proactive_workload_target(
+        authority.session_id,
+        user_id,
+        cluster_name=resolved['cluster_name'],
+        namespace=resolved['namespace'],
+        workload_kind=resolved['workload_kind'],
+        workload_name=resolved['workload_name'],
+        container_name=resolved['container_name'],
+        pod_name=resolved['pod_name'],
+    ):
+        raise PermissionError('主动诊断解析 Pod 未绑定到当前会话 Workload Scope')
+    return {'status': 'resolved', **resolved}
+
+
+def _resolve_pod_target_for_user(
+    target_payload: Any,
+    user_id: int,
+    task: Optional[Dict[str, Any]] = None,
+) -> Dict[str, str]:
     target = _normalize_pod_target(target_payload)
     if not target['cluster_name']:
         raise ValueError('Pod 执行目标缺少集群')
 
-    actor = _execution_user(user_id)
-    cluster = _get_cluster_config(target['cluster_name'], actor)
-    auth_err, _ = AuthorizationService.require_namespace_access(
-        actor, target['cluster_name'], target['namespace'])
-    if auth_err:
-        raise PermissionError(auth_err.get('error') or '无权访问目标 namespace')
+    actor = _execution_user(user_id, task=task)
+    if getattr(actor, 'is_proactive', False):
+        _authorize_proactive_target(target, user_id, task)
+        cluster = _get_cluster_config(target['cluster_name'], actor, target=target, task=task)
+    else:
+        cluster = _get_cluster_config(target['cluster_name'], actor, target=target, task=task)
+        auth_err, _ = AuthorizationService.require_namespace_access(
+            actor, target['cluster_name'], target['namespace'])
+        if auth_err:
+            raise PermissionError(auth_err.get('error') or '无权访问目标 namespace')
+
+    from backend import KubectlExecutor
+
+    if getattr(actor, 'is_proactive', False) and target.get('workload_name'):
+        runner = KubectlExecutor(kubeconfig=cluster.get('kubeconfig', ''), context=cluster.get('context', ''))
+        resolved = _resolve_workload_pod_target(target, runner)
+        from services.agent_harness.proactive_access import (
+            authorize_proactive_workload_target,
+            current_proactive_authority,
+        )
+
+        authority = current_proactive_authority()
+        if not (
+            authority is not None
+            and resolved.get('resolved_from_workload') is True
+            and resolved.get('resolved_workload_name') == target.get('workload_name')
+            and authorize_proactive_workload_target(
+                authority.session_id,
+                user_id,
+                cluster_name=resolved.get('cluster_name', ''),
+                namespace=resolved.get('namespace', ''),
+                workload_kind=resolved.get('workload_kind', ''),
+                workload_name=resolved.get('workload_name', ''),
+                container_name=resolved.get('container_name', ''),
+                pod_name=resolved.get('pod_name', ''),
+            )
+        ):
+            raise PermissionError('主动诊断运行 Pod 未绑定到当前会话 Workload Scope')
+        return resolved
 
     if target.get('pod_name') and not target.get('service_name') and target.get('scope_type') != 'service':
         return target
 
-    from backend import KubectlExecutor
-
     runner = KubectlExecutor(kubeconfig=cluster.get('kubeconfig', ''), context=cluster.get('context', ''))
-    return _resolve_service_pod_target(target, runner)
+    resolved = _resolve_service_pod_target(target, runner)
+    if getattr(actor, 'is_proactive', False):
+        from services.agent_harness.proactive_access import (
+            authorize_proactive_service_target,
+            current_proactive_authority,
+        )
+
+        authority = current_proactive_authority()
+        if not (
+            authority is not None
+            and resolved.get('resolved_from_service') is True
+            and resolved.get('resolved_service_name') == target.get('service_name')
+            and authorize_proactive_service_target(
+                authority.session_id,
+                user_id,
+                cluster_name=resolved.get('cluster_name', ''),
+                namespace=resolved.get('namespace', ''),
+                service_name=resolved.get('service_name', ''),
+                container_name=resolved.get('container_name', ''),
+                pod_name=resolved.get('pod_name', ''),
+            )
+        ):
+            raise PermissionError('主动诊断运行 Pod 未绑定到当前会话 Service Scope')
+    return resolved
 
 
 def _prepare_task_for_execution(task: Dict[str, Any], user_id: int) -> Dict[str, Any]:
     if (task.get('execution_mode') or 'node') != 'pod':
         return task
-    target = _resolve_pod_target_for_user(_json_loads(task.get('target_json'), {}), user_id)
+    target = _resolve_pod_target_for_user(
+        _json_loads(task.get('target_json'), {}), user_id, task=task)
     prepared = dict(task)
     prepared['target_json'] = _json_dumps(target)
     return prepared
@@ -2872,6 +3134,7 @@ def _resolve_authoritative_task_source(
     user_id: int,
     require_digest: bool = True,
     require_execution_adapter: bool = True,
+    task: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     metadata = dict(metadata or {})
     source = _normalize_execution_source(metadata.get('execution_source'))
@@ -2905,7 +3168,7 @@ def _resolve_authoritative_task_source(
     if require_digest and not expected_digest:
         raise _TaskSourceError('source_revision_missing', 'source revision digest is missing')
 
-    actor = _source_actor(user_id)
+    actor = _source_actor(user_id, task=task)
 
     table = {
         'script_template': 'script_templates',
@@ -2988,6 +3251,7 @@ def _bind_task_source_revision(task: Dict[str, Any], user_id: Optional[int] = No
         user_id=user_id,
         require_digest=source != 'mcp_tool',
         require_execution_adapter=True,
+        task=task,
     )
     definition = resolved['definition']
     current_digest = resolved['source_revision_digest']
@@ -3172,7 +3436,13 @@ def _run_node_task(run_id: str, task: Dict[str, Any], user_id: int) -> Dict[str,
         }
 
 
-def _get_cluster_config(cluster_name: str, user: Optional[Any] = None) -> Dict[str, str]:
+def _get_cluster_config(
+    cluster_name: str,
+    user: Optional[Any] = None,
+    *,
+    target: Optional[Dict[str, Any]] = None,
+    task: Optional[Dict[str, Any]] = None,
+) -> Dict[str, str]:
     """复用 server.py 的集群配置和用户权限校验逻辑，避免在任务中心重复维护集群权限。"""
     from backend.app_context import load_clusters
 
@@ -3182,7 +3452,11 @@ def _get_cluster_config(cluster_name: str, user: Optional[Any] = None) -> Dict[s
         raise ValueError('集群不存在')
 
     actor = user or current_user
-    if not getattr(actor, 'is_admin', False):
+    if getattr(actor, 'is_proactive', False):
+        if target is None:
+            raise PermissionError('主动诊断集群访问缺少精确执行目标')
+        _authorize_proactive_target(dict(target), actor.id, task or {})
+    elif not getattr(actor, 'is_admin', False):
         user_clusters = db.fetch_all(
             'SELECT cluster_id FROM user_clusters WHERE user_id = ?',
             (getattr(actor, 'id', None),)
@@ -3226,13 +3500,14 @@ def _build_pod_shell_command(runtime: str, script_body: str, run_id: str = '') -
 
 def _run_pod_task(run_id: str, task: Dict[str, Any], user_id: int) -> Dict[str, Any]:
     runtime, script_body, timeout = _resolve_task_script(task)
-    target = _resolve_pod_target_for_user(_json_loads(task.get('target_json'), {}), user_id)
-    execution_user = _execution_user(user_id)
-    cluster = _get_cluster_config(target['cluster_name'], execution_user)
-    auth_err, auth_code = AuthorizationService.require_namespace_access(
-        execution_user, target['cluster_name'], target['namespace'])
-    if auth_err:
-        raise ValueError(auth_err['error'])
+    target = _resolve_pod_target_for_user(_json_loads(task.get('target_json'), {}), user_id, task=task)
+    execution_user = _execution_user(user_id, task=task)
+    cluster = _get_cluster_config(target['cluster_name'], execution_user, target=target, task=task)
+    if not getattr(execution_user, 'is_proactive', False):
+        auth_err, auth_code = AuthorizationService.require_namespace_access(
+            execution_user, target['cluster_name'], target['namespace'])
+        if auth_err:
+            raise ValueError(auth_err['error'])
 
     from backend import KubectlExecutor
 
@@ -3340,7 +3615,7 @@ def _validate_profiler_cpu_params(metadata: Dict[str, Any]) -> Dict[str, Any]:
     return {'duration': 30, 'event': 'cpu', 'format': 'collapsed'}
 
 
-def _ensure_governed_profiler_action(task: Dict[str, Any]) -> None:
+def _ensure_governed_profiler_action(task: Dict[str, Any], user_id: int) -> None:
     params = _json_loads(task.get('params_json'), {})
     context = params.get('agent_context') if isinstance(params, dict) else {}
     context = context if isinstance(context, dict) else {}
@@ -3353,6 +3628,61 @@ def _ensure_governed_profiler_action(task: Dict[str, Any]) -> None:
             'CPU profiler execution requires a governed persisted Agent action',
         )
 
+    from services.agent_harness.contracts import DiagnosisPlan, DiagnosisScope
+    from services.agent_harness.session_store import get_agent_session_store
+
+    try:
+        # Task Center is also an injection boundary.  Re-read the authoritative
+        # session/plan here rather than treating caller-supplied anchor strings as
+        # proof that ActionExecutor authorized this draft.
+        _execution_user(user_id, task=task)
+        store = get_agent_session_store(database=db)
+        session = store.get_session(str(context['session_id']), user_id=user_id)
+        if not session or session.get('scope_corrupt'):
+            raise ValueError('session is unavailable')
+        if str(session.get('status') or 'active').lower() == 'closed':
+            raise ValueError('session is closed')
+        events = store.list_current_plan_events(session['id'], user_id=user_id)
+        plan_event = next((item for item in reversed(events) if item.get('type') == 'plan'), None)
+        if not plan_event or plan_event.get('status') == 'corrupt':
+            raise ValueError('active plan is unavailable')
+        payload = plan_event.get('payload') if isinstance(plan_event.get('payload'), dict) else {}
+        plan = DiagnosisPlan.from_dict(payload.get('plan') or payload)
+        if plan.status != 'active' or plan.session_id != session['id']:
+            raise ValueError('active plan is unavailable')
+        step = next((item for item in plan.steps if item.action_id == context['action_id']), None)
+        if step is None:
+            raise ValueError('action is absent from the active plan')
+        metadata = task_execution_metadata(task)
+        expected = {
+            'plan_id': plan.plan_id,
+            'action_id': step.action_id,
+            'plan_step_id': step.plan_step_id,
+            'hypothesis_id': step.hypothesis_id,
+            'role_key': step.role_key,
+        }
+        if any(str(context.get(key) or '') != value for key, value in expected.items()):
+            raise ValueError('action anchors do not match the active plan')
+        if (
+            step.execution_source != 'mcp_tool'
+            or step.source_id != metadata.get('source_id')
+            or metadata.get('tool_name') != 'profiler_cpu'
+            or dict(step.params) != (metadata.get('tool_params') or {})
+        ):
+            raise ValueError('profiler source or parameters do not match the active plan')
+        session_scope = DiagnosisScope.from_dict(session['scope'])
+        target_scope = DiagnosisScope.from_dict(_json_loads(task.get('target_json'), {}))
+        if (
+            plan.scope_key != session_scope.stable_key()
+            or target_scope.stable_key() != session_scope.stable_key()
+        ):
+            raise ValueError('profiler target does not match the session scope')
+    except (KeyError, TypeError, ValueError, json.JSONDecodeError) as exc:
+        raise _TaskSourceError(
+            'governed_action_invalid',
+            f'CPU profiler action is not bound to the persisted Agent plan: {exc}',
+        ) from exc
+
 
 def _execute_profiler_task(
     run_id: str,
@@ -3360,7 +3690,7 @@ def _execute_profiler_task(
     user_id: int,
     resolved: Dict[str, Any],
 ) -> Dict[str, Any]:
-    _ensure_governed_profiler_action(task)
+    _ensure_governed_profiler_action(task, user_id)
     metadata = task_execution_metadata(task)
     profiler_params = _validate_profiler_cpu_params(metadata)
     connection = resolved.get('connection')
@@ -3874,12 +4204,13 @@ def _diagnosis_capability_task_context(
     if not capability:
         raise _TaskSourceError('source_unavailable', 'diagnosis capability is unavailable')
     capability = dict(capability)
-    actor = _source_actor(user_id)
+    actor = _source_actor(user_id, task=task)
     _capability_authority(capability, actor)
 
     target = _resolve_pod_target_for_user(
         _json_loads(task.get('target_json'), {}),
         user_id,
+        task=task,
     )
     params = metadata.get('tool_params') or {}
     error = ParameterValidator.validate(capability.get('parameters_schema', '{}'), params)
@@ -4068,7 +4399,7 @@ def _preflight_task_definition(task: Dict[str, Any], user_id: int) -> Dict[str, 
             }
         if resolved['tool_name'] == 'profiler_cpu':
             try:
-                _ensure_governed_profiler_action(task)
+                _ensure_governed_profiler_action(task, user_id)
             except _TaskSourceError as exc:
                 return {
                     **base,
@@ -4130,7 +4461,11 @@ def _preflight_task_definition(task: Dict[str, Any], user_id: int) -> Dict[str, 
         }
 
     try:
-        target = _resolve_pod_target_for_user(_json_loads(task.get('target_json'), {}), user_id)
+        target = _resolve_pod_target_for_user(
+            _json_loads(task.get('target_json'), {}),
+            user_id,
+            task=task,
+        )
     except PermissionError as exc:
         return {
             **base,
@@ -5944,14 +6279,15 @@ def _build_task_definition_payload(
         return None, _error('执行位置仅支持 node / pod')
     if not execution_source:
         return None, _error('unsupported execution_source')
+    draft_task = {'params_json': _json_dumps({'agent_context': params_payload.get('agent_context') or {}})}
     if user_id is None:
         try:
             user_id = int(current_user.id)
         except Exception:
             return None, _error('任务所属用户无效')
     try:
-        actor = _source_actor(user_id)
-    except ValueError as exc:
+        actor = _source_actor(user_id, task=draft_task)
+    except (ValueError, PermissionError) as exc:
         return None, _error(str(exc), 403)
     if execution_mode == 'node' and not actor.is_admin:
         return None, _error('Node 本机执行仅限管理员', 403)
@@ -5959,10 +6295,16 @@ def _build_task_definition_payload(
     try:
         target = _validate_definition_pod_target(data.get('target') or {}) if execution_mode == 'pod' else {}
         if execution_mode == 'pod':
-            auth_err, auth_code = AuthorizationService.require_namespace_access(
-                actor, target['cluster_name'], target['namespace'])
-            if auth_err:
-                return None, _error(auth_err['error'], auth_code)
+            if getattr(actor, 'is_proactive', False):
+                try:
+                    _authorize_proactive_target(target, user_id, draft_task)
+                except PermissionError as exc:
+                    return None, _error(str(exc), 403)
+            else:
+                auth_err, auth_code = AuthorizationService.require_namespace_access(
+                    actor, target['cluster_name'], target['namespace'])
+                if auth_err:
+                    return None, _error(auth_err['error'], auth_code)
     except ValueError as exc:
         return None, _error(str(exc))
 
@@ -5982,6 +6324,7 @@ def _build_task_definition_payload(
                     'source_revision_digest': source_revision_digest,
                 },
                 user_id=user_id,
+                task=draft_task,
                 require_digest=False,
                 require_execution_adapter=False,
             )
@@ -7449,13 +7792,80 @@ def _execute_mcp_skill(capability, params, active_conn):
 @task_bp.route('/script-templates', methods=['GET'])
 @login_required
 def list_script_templates():
-    """查询脚本模板列表"""
-    templates = db.fetch_all(
-        'SELECT * FROM script_templates ORDER BY created_at DESC'
+    """查询脚本模板列表；canonical 视图按稳定标识去重并分页。"""
+    if request.args.get('view') != 'canonical':
+        templates = db.fetch_all(
+            'SELECT * FROM script_templates ORDER BY created_at DESC'
+        )
+        return jsonify({
+            'ok': True,
+            'templates': [_row_to_template(t) for t in templates]
+        })
+
+    try:
+        page = max(1, int(request.args.get('page', 1)))
+    except (TypeError, ValueError):
+        page = 1
+    try:
+        page_size = max(1, min(int(request.args.get('page_size', 20)), 100))
+    except (TypeError, ValueError):
+        page_size = 20
+
+    columns = {row['name'] for row in db.fetch_all('PRAGMA table_info(script_templates)')}
+    key_expr = "NULLIF(TRIM(template_key), '')" if 'template_key' in columns else 'NULL'
+    partition_sql = f'''
+        CASE WHEN {key_expr} IS NOT NULL
+            THEN 'key:' || {key_expr}
+            ELSE 'legacy:' || COALESCE(runtime, '')
+        END,
+        CASE WHEN {key_expr} IS NOT NULL THEN NULL ELSE script_body END,
+        CASE WHEN {key_expr} IS NOT NULL THEN NULL ELSE name END
+    '''
+    canonical_sql = f'''
+        WITH ranked AS (
+            SELECT script_templates.*,
+                   ROW_NUMBER() OVER (
+                       PARTITION BY {partition_sql}
+                       ORDER BY created_at DESC, id DESC
+                   ) AS _canonical_rank,
+                   COUNT(*) OVER (PARTITION BY {partition_sql}) AS duplicate_count
+            FROM script_templates
+        )
+        SELECT * FROM ranked
+        WHERE _canonical_rank = 1
+    '''
+    params = []
+    query = (request.args.get('q') or '').strip()
+    if query:
+        canonical_sql += ' AND (name LIKE ? OR description LIKE ? OR runtime LIKE ?)'
+        params.extend([f'%{query}%'] * 3)
+
+    totals = db.fetch_one(
+        f'SELECT COUNT(*) AS total, COALESCE(SUM(duplicate_count), 0) AS total_records '
+        f'FROM ({canonical_sql})',
+        tuple(params)
     )
+    total = int(totals['total'])
+    total_records = int(totals['total_records'])
+    rows = db.fetch_all(
+        canonical_sql + ' ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?',
+        tuple(params + [page_size, (page - 1) * page_size])
+    )
+    templates = []
+    for row in rows:
+        item = _row_to_template(row)
+        item.pop('_canonical_rank', None)
+        item['duplicate_count'] = int(row['duplicate_count'])
+        templates.append(item)
+
     return jsonify({
         'ok': True,
-        'templates': [_row_to_template(t) for t in templates]
+        'templates': templates,
+        'total_records': total_records,
+        'total': total,
+        'page': page,
+        'page_size': page_size,
+        'legacy_duplicate_count': total_records - total,
     })
 
 

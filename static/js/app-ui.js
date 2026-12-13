@@ -322,6 +322,7 @@ function navigateToDiagnosis(section) {
   setTimeout(function () {
     if (typeof dcSwitchSection === 'function') dcSwitchSection(section);
     var navTab = {
+      overview: 'diagnosis-overview',
       quick: 'diagnosis-cap',
       scenario: 'diagnosis-scenario',
       agent: 'diagnosis-ai',
@@ -391,7 +392,7 @@ const PAGE_SCENE_META = {
   'cluster-management': { required: 'none', showConnBar: false },
   'alerts': { required: 'none', showConnBar: false },
   'hotfix': { required: 'arthas', showConnBar: true },
-  'diagnosis-cap': { required: 'none', showConnBar: true },
+  'diagnosis-cap': { required: 'none', showConnBar: false },
 };
 
 function updateConnectionBarVisibility(tab) {
@@ -3274,7 +3275,7 @@ function switchTab(n) {
   setMainShellMode('legacy');
 
   var workspaceTabs = document.getElementById('workspaceTabs');
-  var isWorkspaceTab = ['connections','profiler','console','hotfix','ai','diag','diagnosis-cap','history'].includes(tab);
+  var isWorkspaceTab = ['connections','profiler','console','hotfix','ai','diag','history'].includes(tab);
   if (workspaceTabs) {
     workspaceTabs.style.display = isWorkspaceTab ? 'flex' : 'none';
   }

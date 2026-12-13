@@ -12,7 +12,8 @@
 
   // ── 状态 ──────────────────────────────────────────────────────────────
   var _allCapabilities = [];
-  var _activeSection = 'agent';
+  var _activeSection = 'overview';
+  var _overviewController = null;
   var _searchText = '';
   var _activeCategory = '';
 
@@ -26,11 +27,7 @@
     try {
       await _loadCapabilities();
       var initialSection = _getInitialSection();
-      if (initialSection !== _activeSection) {
-        dcSwitchSection(initialSection);
-      } else {
-        _renderCurrentSectionCards();
-      }
+      await dcSwitchSection(initialSection);
     } catch (e) {
       console.error('[dcInit] 初始化失败:', e);
       dcShowError('加载失败: ' + e.message);
@@ -40,7 +37,7 @@
   };
 
   // ── 内容区切换（由侧边栏调用）──────────────────────────────────────
-  window.dcSwitchSection = function (section) {
+  window.dcSwitchSection = async function (section) {
     if (section === 'ai') section = 'agent';
     _activeSection = section;
     document.querySelectorAll('.dc-panel').forEach(function (el) {
@@ -51,6 +48,18 @@
 
     if (section === 'history') {
       dcLoadHistory();
+    } else if (section === 'overview') {
+      if (typeof window.renderDiagnosisOperationsOverview === 'function') {
+        _overviewController = await window.renderDiagnosisOperationsOverview('diagnosisOverviewMount', {
+          onOpenSession: async function (sessionId) {
+            if (!sessionId) return;
+            dcSwitchSection('agent');
+            if (window.DiagnosisAgentWorkbench && typeof window.DiagnosisAgentWorkbench.switchSession === 'function') {
+              await window.DiagnosisAgentWorkbench.switchSession(sessionId);
+            }
+          }
+        });
+      }
     } else if (section === 'agent') {
       if (typeof window.renderDiagnosisAgentWorkbench === 'function') {
         window.renderDiagnosisAgentWorkbench('dcAgentWorkbenchMount', {});
@@ -99,7 +108,7 @@
   }
 
   function _getInitialSection() {
-    var allowed = { quick: true, scenario: true, agent: true, ai: true, history: true };
+    var allowed = { overview: true, quick: true, scenario: true, agent: true, ai: true, history: true };
     var section = '';
     try {
       var params = new URLSearchParams(window.location.search || '');
@@ -113,7 +122,7 @@
     section = String(section || '').toLowerCase();
     if (section === 'jvm-agent') section = 'agent';
     if (section === 'ai') section = 'agent';
-    return allowed[section] ? section : 'agent';
+    return allowed[section] ? section : 'overview';
   }
 
   // ── 返回主站 ──────────────────────────────────────────────────────────

@@ -89,6 +89,40 @@ DOCUMENTED_ROUTES = (
     ("POST", "/api/agent/sessions/<session_id>/run"),
     ("GET", "/api/agent/sessions/<session_id>/bundle"),
     ("POST", "/api/agent/sessions/<session_id>/feedback"),
+    ("GET", "/api/diagnosis/status/<execution_id>"),
+    ("GET", "/api/diagnosis/connections/<connection_id>/info"),
+    ("POST", "/api/diagnosis/execute"),
+    ("POST", "/api/diagnosis/cancel/<execution_id>"),
+    ("POST", "/api/diagnosis/execute-skill"),
+    ("POST", "/api/diagnosis/batch-execute"),
+    ("POST", "/api/tasks/diagnosis/execute"),
+    ("GET", "/api/toolbox/capabilities"),
+    ("POST", "/api/toolbox/capabilities/<int:cap_id>/execute"),
+    ("GET", "/api/mcp/tokens"),
+    ("POST", "/api/mcp/tokens"),
+    ("DELETE", "/api/mcp/tokens/<int:token_id>"),
+    ("POST", "/api/mcp/tokens/<int:token_id>/toggle"),
+    ("POST", "/api/mcp/tokens/<int:token_id>/bind"),
+    ("GET", "/api/mcp/config/<int:token_id>"),
+)
+
+# llms.txt 以不带类型转换器的形式书写这些路径；映射到真实规则以便逐项校验
+DOCUMENTED_ROUTE_ALIASES = {
+    "/api/diagnosis/cancel/<execution_id>": "/api/diagnosis/cancel/<execution_id>",
+    "/api/toolbox/capabilities/<id>/execute": "/api/toolbox/capabilities/<int:cap_id>/execute",
+    "/api/mcp/tokens/<token_id>": "/api/mcp/tokens/<int:token_id>",
+    "/api/mcp/tokens/<token_id>/toggle": "/api/mcp/tokens/<int:token_id>/toggle",
+    "/api/mcp/tokens/<token_id>/bind": "/api/mcp/tokens/<int:token_id>/bind",
+    "/api/mcp/config/<token_id>": "/api/mcp/config/<int:token_id>",
+}
+
+# 兼容层中已退役的真实入口；每个都必须 fail closed 为 410，不得留执行旁路。
+# 文档表格按蓝图前缀书写，因此同时给出其在 `/api/diagnosis` 行内的相对形式。
+RETIRED_DIAGNOSIS_ROUTES = (
+    ("/api/diagnosis/execute", "POST /execute"),
+    ("/api/diagnosis/cancel/<execution_id>", "POST /cancel/<execution_id>"),
+    ("/api/diagnosis/execute-skill", "POST /execute-skill"),
+    ("/api/diagnosis/batch-execute", "POST /batch-execute"),
 )
 
 
@@ -145,16 +179,50 @@ def test_every_referenced_repo_path_exists():
     assert not missing, f"llms.txt 引用了不存在的仓库路径: {missing}"
 
 
+def _declared_route_is_registered(method: str, route: str) -> bool:
+    target = DOCUMENTED_ROUTE_ALIASES.get(route, route)
+    return any(
+        rule.rule == target and method in rule.methods
+        for rule in app.url_map.iter_rules()
+    )
+
+
 def test_documented_routes_exist_with_the_declared_methods():
     missing = [
         f"{method} {route}"
         for method, route in DOCUMENTED_ROUTES
-        if not any(
-            rule.rule == route and method in rule.methods
-            for rule in app.url_map.iter_rules()
-        )
+        if not _declared_route_is_registered(method, route)
     ]
     assert not missing, f"llms.txt 声明的路由不存在或方法不匹配: {missing}"
+
+
+@pytest.mark.parametrize(
+    "route,documented_as",
+    RETIRED_DIAGNOSIS_ROUTES,
+    ids=[route for route, _ in RETIRED_DIAGNOSIS_ROUTES],
+)
+def test_documented_retired_diagnosis_routes_fail_closed(client, route, documented_as):
+    """文档声明为退役的入口必须真实 fail closed，不能留可执行的旧旁路。"""
+    text = LLMS_TXT.read_text(encoding="utf-8")
+
+    assert documented_as in text, f"llms.txt 必须如实声明退役入口 {documented_as}"
+    assert _declared_route_is_registered("POST", route), route
+
+    response = client.post(route)
+
+    assert response.status_code in (401, 302, 410), (
+        f"{route} 应 fail closed（未登录或退役 410），实际 {response.status_code}"
+    )
+    if response.status_code == 410:
+        assert "governed_action_required" in response.get_data(as_text=True)
+
+
+def test_document_names_the_full_cancel_path_not_a_bare_keyword():
+    """`cancel` 是带路径参数的真实路由；只写裸关键字会让 Agent 调用不存在的路径。"""
+    text = LLMS_TXT.read_text(encoding="utf-8")
+
+    assert "POST /cancel/<execution_id>" in text
+    assert "`execute` / `cancel` /" not in text
 
 
 def test_documented_mcp_tool_inventory_matches_runtime():

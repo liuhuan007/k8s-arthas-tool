@@ -490,7 +490,7 @@ def test_dedupe_keeps_distinct_target_time_artifact_and_run_evidence():
     assert len({item.evidence_id for item in deduped}) == 12
 
 
-@pytest.mark.parametrize("status", [None, "", "running", "unknown", "partial", "observed"])
+@pytest.mark.parametrize("status", [None, "", "running", "unknown", "observed"])
 def test_task_run_requires_known_terminal_status(status):
     run = _run()
     if status is None:
@@ -499,6 +499,16 @@ def test_task_run_requires_known_terminal_status(status):
         run["status"] = status
     with pytest.raises(ValueError, match="status"):
         EvidenceCollector(owner_id=7).from_task_run(run, _action(), _scope())
+
+
+@pytest.mark.parametrize("status", ["partial", "unavailable"])
+def test_task_run_accepts_degraded_terminal_status_as_non_success(status):
+    items = EvidenceCollector(owner_id=7).from_task_run(_run(status=status), _action(), _scope())
+
+    assert items
+    assert {item.status for item in items} == {status}
+    assert all(item.status != "success" for item in items)
+    assert next(item for item in items if item.evidence_type == "task_run").attributes["status"] == status
 
 
 @pytest.mark.parametrize("result_json", [None, "", "not-json", [], "[]"])

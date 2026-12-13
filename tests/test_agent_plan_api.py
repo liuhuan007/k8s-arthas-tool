@@ -16,7 +16,7 @@ from models.db import Database
 from services.agent_harness.action_executor import ActionExecutor
 from services.agent_harness.contracts import AgentEvent, DiagnosisPlan, DiagnosisScope, PlanStep
 from services.agent_harness.diagnosis_planning_service import DiagnosisPlanningService
-from services.agent_harness.report_context import _events_before_plan, load_current_plan
+from services.agent_harness.report_context import ReportContextError, _events_before_plan, load_current_plan
 from services.agent_harness.safety_gate import AgentEventConfirmationStore
 from services.agent_harness.session_store import AgentSessionStore
 from tests.db_singletons import reset_db_singletons
@@ -144,13 +144,12 @@ def test_plan_endpoint_is_owner_filtered_and_persists_ordered_typed_events(agent
     session = _session(store)
     coordinator_args = {}
     monkeypatch.setattr(agent_module, "get_agent_session_store", lambda database=None: store)
-    monkeypatch.setattr(agent_module, "ContextAssembler", _Assembler)
+    monkeypatch.setattr(agent_module.agent_runtime, "ContextAssembler", _Assembler)
     monkeypatch.setattr(
-        agent_module,
-        "build_agent_coordinator",
+        "services.agent_harness.agent_coordinator_factory.build_agent_coordinator",
         lambda **kwargs: coordinator_args.update(kwargs) or _Coordinator(),
     )
-    monkeypatch.setattr(agent_module, "DiagnosisPlanner", _Planner)
+    monkeypatch.setattr(agent_module.agent_runtime, "DiagnosisPlanner", _Planner)
     monkeypatch.setattr(agent_module, "current_user", SimpleNamespace(id=9001))
 
     app = Flask(__name__)
@@ -256,6 +255,23 @@ def test_run_endpoint_wires_thin_orchestrator_and_rejects_execution_overrides(ag
     monkeypatch.setattr(agent_module, "_task8_action_executor", lambda selected_store: "executor")
     monkeypatch.setattr(agent_module, "ReportWriter", lambda **kwargs: SimpleNamespace())
     monkeypatch.setattr(agent_module, "MemoryCandidateExtractor", lambda **kwargs: "memory")
+
+    run_plan = _plan(session["id"], action_id="act-profiler", plan_id="plan-profiler")
+    store.append_event(
+        session["id"],
+        AgentEvent("plan", {"plan": run_plan.to_dict()}, status="completed"),
+        user_id=9001,
+    )
+    store.append_event(
+        session["id"],
+        AgentEvent(
+            "need_confirmation",
+            {"risk_level": "high", "reason": "CPU sampling requires approval"},
+            status="pending",
+            action_id="act-profiler",
+        ),
+        user_id=9001,
+    )
 
     app = Flask(__name__)
     with app.test_request_context(
@@ -365,6 +381,208 @@ def test_run_endpoint_wires_thin_orchestrator_and_rejects_execution_overrides(ag
     assert failed.get_json()["run"]["reason_code"] == "orchestration_failed"
     assert "internal detail" not in json.dumps(failed.get_json())
     assert store.list_events(session["id"], user_id=9001)[-1]["type"] == "run_failed"
+
+
+def test_reconciliation_context_error_returns_conflict_without_acknowledging(agent_database, monkeypatch):
+    store = AgentSessionStore(database=agent_database)
+    session = _session(store)
+    monkeypatch.setattr(agent_module, "get_agent_session_store", lambda database=None: store)
+    monkeypatch.setattr(agent_module, "current_user", SimpleNamespace(id=9001))
+
+    def corrupt_context(*args, **kwargs):
+        raise ReportContextError("corrupt_correlation_anchor")
+
+    monkeypatch.setattr(agent_module, "load_current_plan", corrupt_context)
+    app = Flask(__name__)
+    with app.test_request_context(
+        f"/api/agent/sessions/{session['id']}/run",
+        method="POST",
+        json={
+            "trigger": "retry_failed",
+            "reconciliation": {"action_id": "act-1", "outcome": "not_started"},
+        },
+    ):
+        response, status = agent_module.advance_agent_diagnosis_run.__wrapped__(session["id"])
+
+    assert status == 409
+    assert response.get_json() == {"success": False, "error": "corrupt_correlation_anchor"}
+    assert not [item for item in store.list_events(session["id"], user_id=9001, limit=100)
+                if item["type"] == "action_reconciliation_confirmed"]
+
+
+def test_run_success_restores_current_plan_events_confirmation_and_redacted_scope(agent_database, monkeypatch):
+    store = AgentSessionStore(database=agent_database)
+    scope = _scope()
+    connection_id = "prod/orders/orders-1"
+    scope.runtime_target = {
+        "status": "resolved",
+        "pod_name": "orders-1",
+        "connection_id": connection_id,
+    }
+    session = store.create_session(9001, "diagnosis", scope, "CPU is high")
+    store.append_event(
+        session["id"],
+        AgentEvent("analysis", {"connection_id": connection_id}, status="completed"),
+        user_id=9001,
+    )
+    current_plan = _plan(
+        session["id"],
+        action_id="act-profiler",
+        plan_id="plan-current",
+    )
+    run_payload = {
+        "session_id": session["id"],
+        "state": "need_confirmation",
+        "plan_id": "plan-current",
+        "current_action_id": "act-profiler",
+        "required_action": "confirm_action",
+    }
+    captured = {}
+
+    class _RunState:
+        state = "need_confirmation"
+
+        @staticmethod
+        def to_dict():
+            return run_payload
+
+    class _RunOrchestrator:
+        def __init__(self, **kwargs):
+            captured["dependencies"] = set(kwargs)
+
+        def advance(self, session_id, user_id, **kwargs):
+            captured["advance"] = (session_id, user_id, kwargs)
+            refreshed_scope = scope.to_dict()
+            refreshed_scope["runtime_target"] = {
+                "status": "resolved",
+                "pod_name": "orders-2",
+                "connection_id": connection_id,
+            }
+            store.update_session(session_id, user_id, scope=DiagnosisScope.from_dict(refreshed_scope))
+            store.append_event(
+                session_id,
+                AgentEvent(
+                    "plan",
+                    {"plan": current_plan.to_dict(), "connection_id": connection_id},
+                    status="completed",
+                ),
+                user_id=user_id,
+            )
+            store.append_event(
+                session_id,
+                AgentEvent(
+                    "need_confirmation",
+                    {
+                        "risk_level": "high",
+                        "reason": "CPU sampling requires approval",
+                        "target": {
+                            "pod_name": "orders-2",
+                            "connection_id": connection_id,
+                        },
+                        "_internal_confirmation_token": "internal-only-token",
+                    },
+                    status="pending",
+                    action_id="act-profiler",
+                ),
+                user_id=user_id,
+            )
+            return _RunState()
+
+    monkeypatch.setattr(agent_module, "get_agent_session_store", lambda database=None: store)
+    monkeypatch.setattr(agent_module, "current_user", SimpleNamespace(id=9001))
+    monkeypatch.setattr(agent_module, "DiagnosisRunOrchestrator", _RunOrchestrator)
+    monkeypatch.setattr(agent_module, "_agent_planning_service", lambda selected_store: "planning")
+    monkeypatch.setattr(agent_module, "_task8_action_executor", lambda selected_store: "executor")
+    monkeypatch.setattr(agent_module, "ReportWriter", lambda **kwargs: SimpleNamespace())
+    monkeypatch.setattr(agent_module, "MemoryCandidateExtractor", lambda **kwargs: "memory")
+
+    app = Flask(__name__)
+    with app.test_request_context(
+        f"/api/agent/sessions/{session['id']}/run",
+        method="POST",
+        json={"trigger": "start"},
+    ):
+        response, status = agent_module.advance_agent_diagnosis_run.__wrapped__(session["id"])
+
+    assert status == 200
+    data = response.get_json()
+    assert data["success"] is True
+    assert data["run"] == run_payload
+    assert data["plan"]["plan_id"] == "plan-current"
+    assert data["plan"]["steps"][0]["action_id"] == "act-profiler"
+    assert data["scope"]["runtime_target"] == {
+        "status": "resolved",
+        "pod_name": "orders-2",
+    }
+    assert [event["type"] for event in data["execution_events"]] == ["need_confirmation"]
+    assert data["execution_events"][0]["action_id"] == "act-profiler"
+    assert data["execution_events"][0]["payload"]["target"] == {"pod_name": "orders-2"}
+    assert data["pending_confirmation"] == {
+        "status": "needs_confirmation",
+        "action_id": "act-profiler",
+        "risk_level": "high",
+        "reason": "CPU sampling requires approval",
+    }
+    assert captured["advance"] == (session["id"], 9001, {"trigger": "start", "selected_role_key": None})
+    serialized = json.dumps(data)
+    assert "connection_id" not in serialized
+    assert connection_id not in serialized
+    assert "internal-only-token" not in serialized
+
+
+def test_run_planning_returns_progress_without_requiring_persisted_plan(agent_database, monkeypatch):
+    store = AgentSessionStore(database=agent_database)
+    scope = _scope()
+    scope.runtime_target = {"status": "resolved", "pod_name": "orders-1", "connection_id": "prod/orders/orders-1"}
+    session = store.create_session(9001, "diagnosis", scope, "CPU is high")
+    run_payload = {
+        "session_id": session["id"],
+        "state": "planning",
+        "required_action": "wait_for_plan",
+    }
+
+    class _RunState:
+        state = "planning"
+
+        @staticmethod
+        def to_dict():
+            return run_payload
+
+    class _RunOrchestrator:
+        def __init__(self, **kwargs):
+            pass
+
+        def advance(self, session_id, user_id, **kwargs):
+            return _RunState()
+
+    monkeypatch.setattr(agent_module, "get_agent_session_store", lambda database=None: store)
+    monkeypatch.setattr(agent_module, "current_user", SimpleNamespace(id=9001))
+    monkeypatch.setattr(agent_module, "DiagnosisRunOrchestrator", _RunOrchestrator)
+    monkeypatch.setattr(agent_module, "_agent_planning_service", lambda selected_store: "planning")
+    monkeypatch.setattr(agent_module, "_task8_action_executor", lambda selected_store: "executor")
+    monkeypatch.setattr(agent_module, "ReportWriter", lambda **kwargs: SimpleNamespace())
+    monkeypatch.setattr(agent_module, "MemoryCandidateExtractor", lambda **kwargs: "memory")
+
+    app = Flask(__name__)
+    with app.test_request_context(
+        f"/api/agent/sessions/{session['id']}/run",
+        method="POST",
+        json={"trigger": "start"},
+    ):
+        response, status = agent_module.advance_agent_diagnosis_run.__wrapped__(session["id"])
+
+    assert status == 200
+    assert response.get_json() == {
+        "success": True,
+        "run": run_payload,
+        "plan": None,
+        "execution_events": [],
+        "pending_confirmation": None,
+        "scope": {
+            **scope.to_dict(),
+            "runtime_target": {"status": "resolved", "pod_name": "orders-1"},
+        },
+    }
 
 
 def test_planning_service_claims_one_plan_across_concurrent_workers(agent_database):

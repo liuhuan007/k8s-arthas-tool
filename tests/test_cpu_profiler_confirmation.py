@@ -887,42 +887,71 @@ def test_confirmed_profiler_failure_updates_same_run_and_appends_one_failed_even
     assert len([event for event in replay_events if event["run_id"] == payload["run_id"] and event["type"] == "failed"]) == 1
 
 
+def _persisted_profiler_task(env):
+    registration = mcp_proxy.list_user_mcp_registrations(USER_ID)[0]
+    digest = mcp_proxy.mcp_source_revision_digest(registration, registration["tools"][0])
+    return {
+        "name": "CPU profiler",
+        "execution_mode": "pod",
+        "runtime": "shell",
+        "target_json": json.dumps(_scope().to_dict()),
+        "params_json": json.dumps({
+            "execution_source": "mcp_tool",
+            "source_id": f"{REGISTRATION_ID}:profiler_cpu",
+            "registration_id": REGISTRATION_ID,
+            "tool_name": "profiler_cpu",
+            "source_snapshot": {
+                "source": "mcp_tool",
+                "source_id": f"{REGISTRATION_ID}:profiler_cpu",
+                "registration_id": REGISTRATION_ID,
+                "tool_name": "profiler_cpu",
+            },
+            "tool_params": {"duration": 30, "event": "cpu"},
+            "source_revision_digest": digest,
+            "agent_context": {
+                "session_id": env["session"]["id"],
+                "plan_id": "plan-profiler-confirmation",
+                "action_id": "action-profiler-cpu",
+                "plan_step_id": "cpu.profiler",
+                "hypothesis_id": "hypothesis-cpu",
+                "role_key": "cpu-performance-role",
+            },
+        }),
+    }
+
+
+@pytest.mark.parametrize("field", [
+    "session_id", "plan_id", "action_id", "plan_step_id", "hypothesis_id", "role_key",
+])
+def test_profiler_preflight_rejects_forged_persisted_action_anchors(
+    profiler_confirmation_env, field,
+):
+    env = profiler_confirmation_env
+    task = _persisted_profiler_task(env)
+    params = json.loads(task["params_json"])
+    params["agent_context"][field] = f"forged-{field}"
+    task["params_json"] = json.dumps(params)
+
+    with task_center.governed_agent_execution():
+        preflight = task_center._preflight_task_definition(task, USER_ID)
+
+    assert preflight["can_run"] is False
+    assert preflight["reason_code"] == "governed_action_invalid"
+    assert env["database"].count("task_logs") == 0
+    assert env["database"].count("profiler_tasks") == 0
+    assert not env["started"].wait(0.1)
+
+
 def test_profiler_preflight_is_ready_only_for_fixed_authoritative_cpu_parameters(
     profiler_confirmation_env,
 ):
     env = profiler_confirmation_env
-    registration = mcp_proxy.list_user_mcp_registrations(USER_ID)[0]
-    digest = mcp_proxy.mcp_source_revision_digest(registration, registration["tools"][0])
-
     def task(params):
-        return {
-            "name": "CPU profiler",
-            "execution_mode": "pod",
-            "runtime": "shell",
-            "target_json": json.dumps(_scope().to_dict()),
-            "params_json": json.dumps(
-                {
-                    "execution_source": "mcp_tool",
-                    "source_id": f"{REGISTRATION_ID}:profiler_cpu",
-                    "registration_id": REGISTRATION_ID,
-                    "tool_name": "profiler_cpu",
-                    "source_snapshot": {
-                        "source": "mcp_tool",
-                        "source_id": f"{REGISTRATION_ID}:profiler_cpu",
-                        "registration_id": REGISTRATION_ID,
-                        "tool_name": "profiler_cpu",
-                    },
-                    "tool_params": params,
-                    "source_revision_digest": digest,
-                    "agent_context": {
-                        "session_id": "cpu-session",
-                        "plan_id": "cpu-plan",
-                        "action_id": "action-profiler-cpu",
-                        "plan_step_id": "cpu.profiler",
-                    },
-                }
-            ),
-        }
+        draft = _persisted_profiler_task(env)
+        metadata = json.loads(draft["params_json"])
+        metadata["tool_params"] = params
+        draft["params_json"] = json.dumps(metadata)
+        return draft
 
     direct = task_center._preflight_task_definition(
         task({"duration": 30, "event": "cpu"}),
@@ -947,9 +976,27 @@ def test_profiler_preflight_is_ready_only_for_fixed_authoritative_cpu_parameters
     assert ready["can_run"] is True
     assert ready["status"] == "ready"
     assert invalid_duration["can_run"] is False
-    assert invalid_duration["reason_code"] == "profiler_parameters_invalid"
+    assert invalid_duration["reason_code"] == "governed_action_invalid"
     assert invalid_event["can_run"] is False
-    assert invalid_event["reason_code"] == "profiler_parameters_invalid"
+    assert invalid_event["reason_code"] == "governed_action_invalid"
+    assert env["database"].count("task_logs") == 0
+
+
+def test_profiler_preflight_rejects_non_authoritative_params_without_plan_anchor(
+    profiler_confirmation_env,
+):
+    env = profiler_confirmation_env
+    draft = _persisted_profiler_task(env)
+    metadata = json.loads(draft["params_json"])
+    metadata["agent_context"] = {}
+    metadata["tool_params"] = {"duration": 31, "event": "cpu"}
+    draft["params_json"] = json.dumps(metadata)
+
+    with task_center.governed_agent_execution():
+        result = task_center._preflight_task_definition(draft, USER_ID)
+
+    assert result["can_run"] is False
+    assert result["reason_code"] == "execution_adapter_missing"
     assert env["database"].count("task_logs") == 0
 
 

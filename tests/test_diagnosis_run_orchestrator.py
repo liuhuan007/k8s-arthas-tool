@@ -288,6 +288,36 @@ class _ReportWriter:
             "status": "not_generated",
         }
 
+    def is_current(self, session_id, user_id, report):
+        return True
+
+
+class _EvidenceAwareReportWriter(_ReportWriter):
+    def __init__(self, store):
+        super().__init__()
+        self.store = store
+
+    def is_current(self, session_id, user_id, report):
+        current_ids = {
+            item["evidence_id"]
+            for event in self.store.events
+            if event["type"] == "evidence" and event["status"] == "completed"
+            for item in event.get("payload", {}).get("evidence_items", [])
+        }
+        return current_ids == set(report["report_json"].get("evidence_ids", []))
+
+    def generate(self, session_id, user_id):
+        report = super().generate(session_id, user_id)
+        report["report_id"] = f"report-{self.generate_calls}"
+        report["report_json"]["report_id"] = report["report_id"]
+        report["report_json"]["evidence_ids"] = sorted(
+            item["evidence_id"]
+            for event in self.store.events
+            if event["type"] == "evidence" and event["status"] == "completed"
+            for item in event.get("payload", {}).get("evidence_items", [])
+        )
+        return report
+
 
 class _MemoryExtractor:
     def __init__(self):
@@ -300,7 +330,7 @@ class _MemoryExtractor:
             "candidates": [{
                 "candidate_id": "candidate-1",
                 "status": "pending_review",
-                "source_report_id": "report-1",
+                "source_report_id": report["report_id"],
                 "session_id": "session-1",
             }],
             "appended": True,
@@ -344,6 +374,22 @@ def test_advance_stops_at_confirmation_and_replays_without_duplicate_plan():
     assert memory.calls == 0
     assert planning.calls == 2
     assert executor.calls == 2
+
+
+def test_empty_plan_fails_closed_without_execution_or_report():
+    store = _Store()
+    orchestrator, _, executor, writer, memory = _orchestrator(store, _plan(), [])
+
+    state = orchestrator.advance("session-1", 7)
+
+    assert state.state == "invalidated"
+    assert state.reason_code == "empty_diagnosis_plan"
+    assert state.retryable is False
+    assert state.report_id == ""
+    assert executor.calls == 0
+    assert writer.generate_calls == 0
+    assert writer.regenerate_calls == 0
+    assert memory.calls == 0
 
 
 def test_running_action_waits_without_report_generation():
@@ -400,6 +446,110 @@ def test_terminal_need_action_with_evidence_generates_partial_report():
     assert state.report_id == "report-1"
     assert writer.generate_calls == 1
     assert memory.calls == 1
+
+
+def test_new_evidence_regenerates_stale_report_once():
+    store = _Store()
+    plan = _plan(_step("dashboard"), _step("missing"))
+    writer = _EvidenceAwareReportWriter(store)
+    batches = [
+        [
+            AgentEvent(
+                "evidence",
+                {"run_id": "run-1", "evidence_items": [{"evidence_id": "ev-1"}]},
+                status="completed",
+                action_id="dashboard",
+                run_id="run-1",
+            ),
+            AgentEvent(
+                "need_action",
+                {"reason_code": "capability_unavailable"},
+                status="completed",
+                action_id="missing",
+            ),
+        ],
+        [AgentEvent(
+            "evidence",
+            {"run_id": "run-2", "evidence_items": [{"evidence_id": "ev-2"}]},
+            status="completed",
+            action_id="missing",
+            run_id="run-2",
+        )],
+    ]
+    orchestrator, _, _, _, memory = _orchestrator(store, plan, batches, writer=writer)
+
+    first = orchestrator.advance("session-1", 7)
+    refreshed = orchestrator.advance("session-1", 7, trigger="retry_failed")
+    unchanged = orchestrator.advance("session-1", 7, trigger="resume")
+
+    assert first.state == "completed_with_gaps"
+    assert first.report_id == "report-1"
+    assert refreshed.state == "completed"
+    assert refreshed.report_id == "report-2"
+    assert unchanged.report_id == "report-2"
+    assert writer.regenerate_calls == 1
+    assert writer.generate_calls == 2
+    assert memory.calls == 2
+
+
+def test_generating_follow_up_version_does_not_return_previous_report():
+    store = _Store()
+    plan = _plan(_step("dashboard"))
+    writer = _GeneratingReportWriter()
+    writer.report = {
+        "report_id": "report-old",
+        "session_id": "session-1",
+        "status": "generated",
+        "report_json": {"report_id": "report-old", "evidence_ids": ["ev-old"]},
+    }
+    orchestrator, _, _, _, _ = _orchestrator(
+        store,
+        plan,
+        [[AgentEvent(
+            "evidence",
+            {"run_id": "run-1", "evidence_items": [{"evidence_id": "ev-new"}]},
+            status="completed",
+            action_id="dashboard",
+            run_id="run-1",
+        )]],
+        writer=writer,
+    )
+
+    state = orchestrator.advance("session-1", 7)
+
+    assert state.state == "reporting"
+    assert state.report_id == "report-generating"
+    assert state.required_action == "wait_for_report"
+
+
+def test_failed_follow_up_version_does_not_return_previous_report():
+    store = _Store()
+    plan = _plan(_step("dashboard"))
+    writer = _FailedFollowupReportWriter()
+    writer.report = {
+        "report_id": "report-old",
+        "session_id": "session-1",
+        "status": "generated",
+        "report_json": {"report_id": "report-old", "evidence_ids": ["ev-old"]},
+    }
+    orchestrator, _, _, _, _ = _orchestrator(
+        store,
+        plan,
+        [[AgentEvent(
+            "evidence",
+            {"run_id": "run-1", "evidence_items": [{"evidence_id": "ev-new"}]},
+            status="completed",
+            action_id="dashboard",
+            run_id="run-1",
+        )]],
+        writer=writer,
+    )
+
+    state = orchestrator.advance("session-1", 7)
+
+    assert state.state == "completed"
+    assert writer.regenerate_calls == 1
+    assert writer.generate_calls == 1
 
 
 def test_failed_evidence_is_a_retryable_gap_and_does_not_generate_report():
@@ -555,6 +705,16 @@ class _FailedReportWriter(_ReportWriter):
         }
 
 
+class _FailedFollowupReportWriter(_ReportWriter):
+    def get_status(self, session_id, user_id):
+        return {
+            "session_id": session_id,
+            "report_id": "report-failed",
+            "version": 2,
+            "status": "failed",
+        }
+
+
 class _AlwaysFailReportWriter(_ReportWriter):
     def generate(self, session_id, user_id):
         self.generate_calls += 1
@@ -692,3 +852,41 @@ def test_load_current_plan_fallback_paginates_beyond_5000_events():
     assert loaded_plan.plan_id == plan.plan_id
     assert len(events) == 5003
     assert events[-1]["type"] == "evidence"
+
+
+@pytest.mark.parametrize("status", ["timeout", "unavailable", "partial"])
+def test_failed_evidence_statuses_never_complete_without_usable_evidence(status):
+    store = _Store()
+    plan = _plan(_step("diagnose"))
+    batch = [AgentEvent(
+        "evidence",
+        {"status": status, "evidence_items": [{"evidence_id": f"ev-{status}", "status": status}]},
+        status=status,
+        run_id=f"run-{status}",
+        action_id="diagnose",
+        plan_step_id="step-diagnose",
+    )]
+    orchestrator, _, _, writer, memory = _orchestrator(store, plan, [batch])
+
+    state = orchestrator.advance("session-1", 7)
+
+    assert state.state == "need_action"
+    assert writer.report is None
+    assert writer.generate_calls == writer.regenerate_calls == 0
+    assert memory.calls == 0
+
+
+@pytest.mark.parametrize("status", ["timeout", "unavailable", "partial"])
+def test_failed_evidence_alongside_success_remains_an_explicit_gap(status):
+    store = _Store()
+    plan = _plan(_step("diagnose-a"), _step("diagnose-b"))
+    batch = [
+        AgentEvent("evidence", {"status": "success", "evidence_items": [{"evidence_id": "ev-ok", "status": "success"}]}, status="completed", run_id="run-ok", action_id="diagnose-a", plan_step_id="step-diagnose-a"),
+        AgentEvent("evidence", {"status": status, "evidence_items": [{"evidence_id": f"ev-{status}", "status": status}]}, status=status, run_id=f"run-{status}", action_id="diagnose-b", plan_step_id="step-diagnose-b"),
+    ]
+    orchestrator, _, _, _, _ = _orchestrator(store, plan, [batch])
+
+    state = orchestrator.advance("session-1", 7)
+
+    assert state.state == "completed_with_gaps"
+    assert state.gaps and all(item["status"] == status for item in state.gaps)

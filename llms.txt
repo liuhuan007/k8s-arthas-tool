@@ -89,7 +89,7 @@ python services/mcp_server.py     # 需先 pip install "mcp>=1.0,<2"（2.x 移�
 |---|---|---|
 | `/api/auth` | auth | 登录 / 登出 / 改密 / 当前用户 / 认证配置 |
 | `/api/clusters`、`/api/users`、`/api/audit-logs` | clusters, users, audit | 集群 CRUD 与连通性测试、用户与集群授权、审计日志查询 |
-| `/api/diagnosis` | diagnosis | 兼容层：`execute` / `cancel` / `execute-skill` / `batch-execute` 已退役，统一返回 `410 governed_action_required`；仅保留只读 `GET /status/<execution_id>` 与 `GET /connections/<connection_id>/info`。真实诊断动作走 `/api/tasks/diagnosis/execute` 或 Task Center |
+| `/api/diagnosis` | diagnosis | 兼容层：`POST /execute`、`POST /cancel/<execution_id>`、`POST /execute-skill`、`POST /batch-execute` 已退役，统一返回 `410 governed_action_required`；仅保留只读 `GET /status/<execution_id>` 与 `GET /connections/<connection_id>/info`。真实诊断动作走 `/api/tasks/diagnosis/execute` 或 Task Center |
 | `/api/tasks` | task_center + task_batch | **治理链终点**：任务定义、执行、run 记录；批量远程操作 |
 | `/api/toolbox` | toolbox | 能力目录与受治理执行：`GET /capabilities`、`POST /capabilities/<id>/execute`（委托 Task Center 治理链，客户端 `confirmed` 不参与授权；中/高风险返回 `409 needs_confirmation`）；`POST /api/toolbox/probe-pod` 探测目标 Pod 架构 / libc / `/tmp` 余量，`POST /api/toolbox/cleanup-pod` 受控清理已分发文件（拒绝系统敏感目录） |
 | `/api/skills` | skills | Skill 导入 / 校验 / 发布 / 版本 |

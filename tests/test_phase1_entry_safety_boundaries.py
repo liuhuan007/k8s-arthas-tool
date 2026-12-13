@@ -410,7 +410,7 @@ def test_task_center_keeps_allowed_capability_and_trusted_agent_mcp_paths(monkey
         "runtime_target": {},
     }
     monkeypatch.setattr(task_center, "_resolve_mcp_task_source", lambda *args, **kwargs: resolved)
-    monkeypatch.setattr(task_center, "_ensure_governed_profiler_action", lambda task: None)
+    monkeypatch.setattr(task_center, "_ensure_governed_profiler_action", lambda task, user_id: None)
     monkeypatch.setattr(task_center, "_validate_profiler_cpu_params", lambda metadata: None)
     assert task_center._preflight_task_definition(mcp_task, 7)["reason_code"] == "free_form_execution_forbidden"
     with task_center.governed_agent_execution():

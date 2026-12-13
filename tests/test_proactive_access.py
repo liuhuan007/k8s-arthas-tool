@@ -13,6 +13,7 @@ from services.agent_harness.contracts import DiagnosisScope
 from services.agent_harness.proactive_access import (
     can_view_proactive_session,
     ensure_proactive_system_user,
+    proactive_execution_authority,
 )
 from services.agent_harness.session_store import AgentSessionStore
 from services.user_service import UserService
@@ -73,6 +74,172 @@ def _authorized_user():
     _grant_cluster(user.id, "prod")
     _grant_namespace(user.id, "prod", "orders")
     return user
+
+
+def _persisted_proactive_session(scope=None, *, owner_id=None):
+    owner_id = owner_id or ensure_proactive_system_user(database=db)
+    scope = DiagnosisScope.from_dict(scope or _pod_scope())
+    session, _ = AgentSessionStore().get_or_create_session(
+        owner_id, "anomaly_auto", scope, "proactive test", session_id="scoped-session",
+    )
+    return session
+
+
+def _authority_target(session, *, user_id=None, **overrides):
+    from services.agent_harness.proactive_access import authorize_proactive_target
+
+    scope = session["scope"]
+    target = {
+        "cluster_name": scope.get("cluster_name"),
+        "namespace": scope.get("namespace"),
+        "pod_name": scope.get("pod_name"),
+        "container_name": scope.get("container_name"),
+        "service_name": scope.get("service_name"),
+        "workload_kind": scope.get("workload_kind"),
+        "workload_name": scope.get("workload_name"),
+    }
+    target.update(overrides)
+    return authorize_proactive_target(session["id"], user_id or session["user_id"], **target)
+
+
+def test_scope_authority_accepts_only_the_exact_persisted_scope():
+    from services.agent_harness.proactive_access import authorize_proactive_scope
+
+    session = _persisted_proactive_session()
+    exact_scope = DiagnosisScope.from_dict(session["scope"])
+
+    with proactive_execution_authority(session["id"], session["user_id"], database=db):
+        assert authorize_proactive_scope(session["id"], exact_scope, session["user_id"]) is True
+        assert authorize_proactive_scope(
+            session["id"],
+            DiagnosisScope(scope_type="cluster", cluster_name="prod"),
+            session["user_id"],
+        ) is False
+        assert authorize_proactive_scope(
+            session["id"],
+            DiagnosisScope(scope_type="service", cluster_name="prod", namespace="orders", service_name="orders"),
+            session["user_id"],
+        ) is False
+        assert authorize_proactive_scope(
+            session["id"],
+            DiagnosisScope(scope_type="pod", cluster_name="prod", namespace="orders", pod_name="orders-2"),
+            session["user_id"],
+        ) is False
+    assert authorize_proactive_scope(session["id"], exact_scope, session["user_id"]) is False
+
+
+def test_capability_registry_authorizes_only_the_bound_proactive_scope():
+    from services.agent_harness.capability_registry import CapabilityRegistry
+
+    session = _persisted_proactive_session()
+    registry = CapabilityRegistry(role_registry=SimpleNamespace())
+    exact_scope = DiagnosisScope.from_dict(session["scope"])
+    widened_scope = DiagnosisScope(scope_type="cluster", cluster_name="prod")
+
+    assert registry._default_authorization(exact_scope, session["user_id"])[0] is False
+    with proactive_execution_authority(session["id"], session["user_id"], database=db):
+        assert registry._default_authorization(exact_scope, session["user_id"]) == (True, "")
+        assert registry._default_authorization(widened_scope, session["user_id"])[0] is False
+        ordinary = _user("ordinary-inactive")
+        db.execute("UPDATE users SET status = 'inactive' WHERE id = ?", (ordinary.id,))
+        assert registry._default_authorization(exact_scope, ordinary.id)[0] is False
+    assert registry._default_authorization(exact_scope, session["user_id"])[0] is False
+
+
+def test_scoped_authority_accepts_exact_persisted_target():
+    session = _persisted_proactive_session()
+
+    with proactive_execution_authority(session["id"], session["user_id"], database=db):
+        assert _authority_target(session) is True
+
+
+@pytest.mark.parametrize(
+    "override",
+    [
+        {"cluster_name": "other"},
+        {"namespace": "payments"},
+        {"pod_name": "orders-2"},
+        {"container_name": "sidecar"},
+    ],
+)
+def test_scoped_authority_rejects_target_drift(override):
+    session = _persisted_proactive_session()
+
+    with proactive_execution_authority(session["id"], session["user_id"], database=db):
+        assert _authority_target(session, **override) is False
+
+
+def test_scoped_authority_rejects_ordinary_or_forged_system_identity():
+    session = _persisted_proactive_session()
+    ordinary = _user("inactive-operator")
+    db.execute("UPDATE users SET status = 'inactive' WHERE id = ?", (ordinary.id,))
+
+    with proactive_execution_authority(session["id"], session["user_id"], database=db):
+        assert _authority_target(session, user_id=ordinary.id) is False
+        assert _authority_target(session, user_id=999999) is False
+    from services.agent_harness.proactive_access import authorize_proactive_target
+
+    assert authorize_proactive_target(
+        session["id"], session["user_id"], cluster_name="prod", namespace="orders", pod_name="orders-1",
+    ) is False
+    forged = SimpleNamespace(id=ordinary.id, username="operator", auth_source="system")
+    from services.agent_harness.proactive_access import is_proactive_system_user
+
+    assert is_proactive_system_user(forged) is False
+
+
+def test_scoped_authority_rejects_non_proactive_session():
+    owner = _user("session-owner")
+    scope = DiagnosisScope(scope_type="pod", cluster_name="prod", namespace="orders", pod_name="orders-1")
+    session, _ = AgentSessionStore().get_or_create_session(
+        owner.id, "diagnosis", scope, "ordinary", session_id="ordinary-session",
+    )
+
+    with pytest.raises(PermissionError):
+        with proactive_execution_authority(session["id"], owner.id, database=db):
+            pass
+
+
+def test_scoped_authority_does_not_leak_across_sessions_or_threads():
+    first = _persisted_proactive_session(_pod_scope())
+    second_scope = _pod_scope(pod="orders-2")
+    second, _ = AgentSessionStore().get_or_create_session(
+        first["user_id"], "anomaly_auto", DiagnosisScope.from_dict(second_scope),
+        "another", session_id="scoped-session-2",
+    )
+
+    with proactive_execution_authority(first["id"], first["user_id"], database=db):
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            assert pool.submit(_authority_target, second).result() is False
+        assert _authority_target(first) is True
+    assert _authority_target(first) is False
+
+
+def test_workload_authority_accepts_only_recorded_pod_targets():
+    scope = DiagnosisScope(
+        scope_type="workload", cluster_name="prod", namespace="orders",
+        workload_kind="Deployment", workload_name="orders",
+        metadata={"targets": [{"pod_name": "orders-1", "containers": [{"name": "app"}]}]},
+    ).to_dict()
+    session = _persisted_proactive_session(scope)
+
+    with proactive_execution_authority(session["id"], session["user_id"], database=db):
+        assert _authority_target(session, pod_name="orders-1", container_name="app") is True
+        assert _authority_target(session, pod_name="orders-2", container_name="app") is False
+        assert _authority_target(session, pod_name="orders-1", container_name="sidecar") is False
+        assert _authority_target(session, workload_kind="StatefulSet") is False
+
+
+def test_scoped_authority_adds_no_persistent_grants():
+    system_id = ensure_proactive_system_user(database=db)
+    session = _persisted_proactive_session(owner_id=system_id)
+
+    with proactive_execution_authority(session["id"], system_id, database=db):
+        assert _authority_target(session) is True
+
+    assert db.count("user_clusters", "user_id = ?", (system_id,)) == 0
+    assert db.count("user_namespaces", "user_id = ?", (system_id,)) == 0
+    assert User.get_by_id(system_id).is_active is False
 
 
 def test_system_username_cannot_be_created_as_an_ordinary_user():

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -109,6 +110,7 @@ _REPORT_JSON_KEYS = {
     "evidence_ids",
     "evidence_run_ids",
     "tags",
+    "context_fingerprint",
     "report_path",
 }
 
@@ -490,6 +492,13 @@ def _validate_report_projection(
         raise ReportDataCorruptError("report data is corrupt")
     if expected_report_path is None and Path(report_path).is_absolute():
         raise ReportDataCorruptError("report data is corrupt")
+    fingerprint = payload.get("context_fingerprint")
+    if (
+        not isinstance(fingerprint, str)
+        or len(fingerprint) != 64
+        or any(character not in "0123456789abcdef" for character in fingerprint)
+    ):
+        raise ReportDataCorruptError("report data is corrupt")
     return {
         "report_id": report_id,
         "session_id": session_id,
@@ -526,8 +535,29 @@ def _validate_report_projection(
         "evidence_ids": evidence_ids,
         "evidence_run_ids": evidence_run_ids,
         "tags": tags,
+        "context_fingerprint": fingerprint,
         "report_path": report_path,
     }
+
+
+def _context_fingerprint(context: ReportContext) -> str:
+    """Hash semantic authoritative inputs, excluding report bookkeeping events."""
+    payload = {
+        "prompt_revision": PROMPT_REVISION,
+        "session": {
+            "session_id": context.session.get("id") or context.session.get("session_id"),
+            "problem": context.session.get("problem") or context.session.get("problem_text"),
+            "problem_created_at": context.session.get("created_at"),
+            "scope": context.session.get("scope"),
+        },
+        "plan": context.plan.to_dict(),
+        "hypotheses": list(context.hypotheses),
+        "evidence": [item.to_dict() for item in context.evidence],
+        "role_results": list(context.role_results),
+        "external_analyses": list(context.external_analyses),
+        "correlation": context.correlation.to_dict(),
+    }
+    return hashlib.sha256(_json(payload).encode("utf-8")).hexdigest()
 
 
 def _evidence_refs(context: ReportContext) -> list[dict[str, str]]:
@@ -949,6 +979,31 @@ class ReportWriter:
             "created_at": projection["created_at"],
         }
 
+    def is_current(self, session_id: str, user_id: int, report: dict[str, Any]) -> bool:
+        payload = report.get("report_json") if isinstance(report, dict) else None
+        if not isinstance(payload, dict):
+            raise ReportDataCorruptError("report data is corrupt")
+        if (
+            report.get("status") != "generated"
+            or payload.get("status") != "generated"
+            or report.get("session_id") != session_id
+            or payload.get("session_id") != session_id
+        ):
+            return False
+        try:
+            context = self.context_loader.load(session_id, user_id)
+        except ReportContextError as exc:
+            raise ReportGenerationError("report freshness check failed") from exc
+        if payload.get("plan_id") != context.plan.plan_id:
+            return False
+        if payload.get("context_fingerprint") != _context_fingerprint(context):
+            return False
+        reported_refs = _validate_evidence_refs(payload.get("evidence_refs"))
+        current_refs = _evidence_refs(context)
+        return sorted(_json(item) for item in reported_refs) == sorted(
+            _json(item) for item in current_refs
+        )
+
     def _allocate(self, session_id: str, user_id: int, first: bool) -> dict[str, Any]:
         with self.database.connection() as connection:
             connection.execute("BEGIN IMMEDIATE")
@@ -1093,6 +1148,7 @@ class ReportWriter:
             "report_created_at": allocation["created_at"],
             "report_finished_at": None,
             "plan_id": context.plan.plan_id,
+            "context_fingerprint": _context_fingerprint(context),
             "participating_roles": self._participating_roles(context),
             "facts": facts,
             "inferences": report_inferences[:20],

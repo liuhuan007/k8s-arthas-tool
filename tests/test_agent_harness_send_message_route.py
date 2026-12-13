@@ -291,14 +291,18 @@ def test_analyze_returns_refreshed_service_runtime_target(monkeypatch, api_store
     )
     monkeypatch.setattr(agent_module, "current_user", SimpleNamespace(id=7001))
     monkeypatch.setattr(
-        agent_module,
-        "_resolve_agent_runtime_scope_target",
+        agent_module.agent_runtime,
+        "resolve_runtime_scope_target",
         lambda scope, user_id: {
             "status": "resolved",
             "cluster_name": scope.cluster_name,
             "namespace": scope.namespace,
+            "service_name": scope.service_name,
             "pod_name": "order-service-replacement-pod",
             "container_name": "app",
+            "label_selector": "app=order-service",
+            "resolved_from_service": True,
+            "resolved_service_name": scope.service_name,
         },
     )
 

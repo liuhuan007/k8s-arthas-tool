@@ -37,7 +37,9 @@ document.addEventListener('DOMContentLoaded', function() {
 <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@300;400;500;600&family=Syne:wght@600;700;800&display=swap" rel="stylesheet">
 <script src="js/theme-init.js"></script>
 <link rel="stylesheet" href="css/app.css?v=20261126c">
-<link rel="stylesheet" href="css/components/diagnosis.css?v=20261126c">
+<link rel="stylesheet" href="css/components/diagnosis.css?v=20261130a">
+<link rel="stylesheet" href="css/components/diagnosis-overview.css?v=20261130a">
+<link rel="stylesheet" href="css/components/toolbox-lifecycle.css?v=20261130a">
 <link rel="stylesheet" href="css/components/scheduler.css">
 
 <!-- 核心模块（按依赖顺序） -->
@@ -113,7 +115,8 @@ document.addEventListener('DOMContentLoaded', function() {
 <script src="js/components/diagnosis-history.js?v=20260514a"></script>
 
 <!-- ✅ 新增: 工具箱双栏布局 -->
-<script src="js/components/toolbox.js?v=20260504a"></script>
+<script src="js/components/toolbox.js?v=20261130a"></script>
+<script src="js/components/toolbox-lifecycle.js?v=20261130a"></script>
 
 <!-- ✅ 新增: 任务中心重构版 -->
 <script src="js/components/scheduler-wizard.js"></script>
@@ -123,7 +126,8 @@ document.addEventListener('DOMContentLoaded', function() {
 <script src="js/core/diagnosis-context.js?v=20260514a"></script>
 <script src="js/components/diagnosis-execution.js?v=20260514a"></script>
 <script src="js/components/diagnosis-renderer.js?v=20260514a"></script>
-<script src="js/components/diagnosis-center.js?v=20260606a"></script>
+<script src="js/components/diagnosis-overview.js?v=20261130a"></script>
+<script src="js/components/diagnosis-center.js?v=20261130a"></script>
 <script src="js/components/diagnosis-report.js"></script>
 <script src="js/components/agent-chat.js?v=20261126c"></script>
 
@@ -202,6 +206,29 @@ document.addEventListener('DOMContentLoaded', function() {
       <div class="side-nav-items">
         <button class="side-nav-item" data-nav-tab="toolchain-center" onclick="showToolbox()">
           <span>🧰</span><span>工具管理</span>
+        </button>
+      </div>
+    </div>
+
+    <div class="side-nav-group" data-side-group="diagnosis">
+      <button class="side-nav-title" type="button" onclick="toggleSideNavGroup(this)">
+        <span>诊断中心</span><span class="side-nav-arrow">▾</span>
+      </button>
+      <div class="side-nav-items">
+        <button class="side-nav-item" data-nav-tab="diagnosis-overview" onclick="navigateToDiagnosis('overview')">
+          <span>◎</span><span>运营总览</span>
+        </button>
+        <button class="side-nav-item" data-nav-tab="diagnosis-ai" onclick="navigateToDiagnosis('agent')">
+          <span>🤖</span><span>AI 诊断</span>
+        </button>
+        <button class="side-nav-item" data-nav-tab="diagnosis-cap" onclick="navigateToDiagnosis('quick')">
+          <span>⚡</span><span>快捷诊断</span>
+        </button>
+        <button class="side-nav-item" data-nav-tab="diagnosis-scenario" onclick="navigateToDiagnosis('scenario')">
+          <span>🧭</span><span>场景方案</span>
+        </button>
+        <button class="side-nav-item" data-nav-tab="diagnosis-history" onclick="navigateToDiagnosis('history')">
+          <span>🕘</span><span>诊断历史</span>
         </button>
       </div>
     </div>
@@ -763,12 +790,14 @@ document.addEventListener('DOMContentLoaded', function() {
 
 
     <div class="panel" id="panel-toolchain-center">
+      <div id="toolboxLifecycleMount"></div>
+      <div id="toolboxLegacyWorkspace" hidden>
       <div class="ops-page toolchain-page">
         <div class="ops-hero">
           <div class="toolbox-hero-copy">
             <div class="ops-kicker">Toolbox</div>
             <h2>诊断工具箱</h2>
-            <p>管理工具包与脚本模板，支持工具包单个和批量分发到 Pod</p>
+            <p>系统化工具生命周期：创建 / 上传 → 校验 → 分发 → 执行 / 定时 → 结果收集 → 治理</p>
             <div class="toolbox-hero-metrics" aria-label="工具箱状态概览">
               <span class="toolbox-metric-chip is-ready"><b id="tbMetricActive">0</b> 可分发</span>
               <span class="toolbox-metric-chip is-pending"><b id="tbMetricPending">0</b> 待补齐</span>
@@ -776,7 +805,8 @@ document.addEventListener('DOMContentLoaded', function() {
             </div>
           </div>
           <div class="toolchain-hero-actions">
-            <button class="btn btn-g" onclick="renderToolbox()">刷新</button>
+            <button class="btn btn-g" onclick="renderToolbox()">← 返回生命周期工作台</button>
+            <button class="btn btn-g" onclick="refreshToolboxLegacy()">刷新</button>
             <button class="btn btn-g" onclick="openDistributeHistory()">📋 查看记录</button>
             <button class="btn btn-p" onclick="toolboxOpenBatchDistribute()">📦 批量分发</button>
           </div>
@@ -831,12 +861,19 @@ document.addEventListener('DOMContentLoaded', function() {
               <button class="btn btn-g btn-sm" onclick="toolboxCreateTemplate()">+ 新建模板</button>
             </div>
           </div>
-          <section class="toolbox-section">
+          <p id="toolboxScriptCatalogHint" class="toolchain-catalog-hint" role="status">正在读取 canonical 模板目录与历史重复统计…</p>
+          <section class="toolbox-section" aria-busy="true">
             <div id="toolboxScriptTemplates" class="toolbox-card-grid">
               <div class="sb-empty">加载中...</div>
             </div>
+            <nav class="toolchain-pagination" aria-label="脚本模板分页">
+              <button class="btn btn-g btn-sm" id="toolboxScriptPrevPage" type="button" onclick="toolboxScriptPage(-1)" disabled>上一页</button>
+              <span id="toolboxScriptPageHint" role="status">分页读取中</span>
+              <button class="btn btn-g btn-sm" id="toolboxScriptNextPage" type="button" onclick="toolboxScriptPage(1)" disabled>下一页</button>
+            </nav>
           </section>
         </div>
+      </div>
       </div>
     </div>
 
@@ -2131,7 +2168,11 @@ document.addEventListener('DOMContentLoaded', function() {
 
       <!-- 内容区（无内部 Tab 栏，由侧边栏导航控制） -->
       <div class="dc-body" style="flex:1;overflow:hidden;display:flex;flex-direction:column;">
-        <!-- 快捷诊断（含 L1 快速 + L2 工具） -->
+        <!-- 全局运营总览：异常 → Scope/证据 → 自动规划/分析 → HITL → 报告 → 验证归档 -->
+      <div class="dc-panel active" id="dc-panel-overview" data-section="overview" style="overflow-y:auto;padding:0">
+        <div id="diagnosisOverviewMount"></div>
+      </div>
+      <!-- 快捷诊断（含 L1 快速 + L2 工具） -->
         <div class="dc-panel" id="dc-panel-quick" style="overflow-y:auto;padding:20px">
           <div class="dc-boundary-note" role="note" style="margin-bottom:16px;padding:12px 14px;border:1px solid rgba(56,189,248,.26);border-radius:12px;background:rgba(8,47,73,.22);color:var(--tx2);font-size:12px;line-height:1.7">
             <strong style="display:block;color:var(--tx);margin-bottom:4px">诊断中心定位</strong>
@@ -2157,7 +2198,7 @@ document.addEventListener('DOMContentLoaded', function() {
           <div id="dcCapabilityGrid-scenario"></div>
         </div>
         <!-- AI 诊断 -->
-        <div class="dc-panel active" id="dc-panel-agent" data-section="agent" style="overflow-y:auto;padding:20px">
+        <div class="dc-panel" id="dc-panel-agent" data-section="agent" style="overflow-y:auto;padding:20px">
           <div id="dcAgentWorkbenchMount" data-diagnosis-agent-mount="full"></div>
         </div>
         <div class="dc-panel" id="dc-panel-history" style="overflow-y:auto;padding:20px">

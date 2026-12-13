@@ -733,11 +733,21 @@ def test_plan_api_returns_cpu_execution_events_and_profiler_pending_confirmation
     session = _session(store)
     advance_executor = _PlanAdvanceExecutor(store)
     monkeypatch.setattr(agent_module, "get_agent_session_store", lambda database=None: store)
-    monkeypatch.setattr(agent_module, "ContextAssembler", _Assembler)
-    monkeypatch.setattr(agent_module, "build_agent_coordinator", lambda **kwargs: _Coordinator())
-    monkeypatch.setattr(agent_module, "DiagnosisPlanner", _Planner)
-    monkeypatch.setattr(agent_module, "get_default_diagnosis_role_registry", lambda: SimpleNamespace())
-    monkeypatch.setattr(agent_module, "get_default_capability_registry", lambda **kwargs: _PlanRegistry())
+    monkeypatch.setattr(agent_module.agent_runtime, "ContextAssembler", _Assembler)
+    monkeypatch.setattr(
+        "services.agent_harness.agent_coordinator_factory.build_agent_coordinator",
+        lambda **kwargs: _Coordinator(),
+    )
+    monkeypatch.setattr(agent_module.agent_runtime, "DiagnosisPlanner", _Planner)
+    monkeypatch.setattr(
+        "backend.agent.diagnosis_role_registry.get_default_diagnosis_role_registry",
+        lambda: SimpleNamespace(),
+    )
+    monkeypatch.setattr(
+        agent_module.agent_runtime,
+        "get_default_capability_registry",
+        lambda **kwargs: _PlanRegistry(),
+    )
     monkeypatch.setattr(agent_module, "_task8_action_executor", lambda current_store: advance_executor)
     monkeypatch.setattr(agent_module, "current_user", SimpleNamespace(id=9301))
 

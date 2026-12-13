@@ -348,9 +348,23 @@ def _fake_proactive_orchestrator(monkeypatch):
     class _FakeOrchestrator:
         def __init__(self, **kwargs):
             captured["orchestrator_kwargs"] = sorted(kwargs)
+            captured["planning_service"] = kwargs["planning_service"]
+            captured["action_executor"] = kwargs["action_executor"]
             self.session_store = kwargs["session_store"]
 
-        def advance(self, session_id, user_id, trigger):
+        def advance(self, session_id, user_id, trigger, **kwargs):
+            from services.agent_harness.proactive_access import (
+                authorize_proactive_scope,
+                current_proactive_authority,
+            )
+
+            session = self.session_store.get_session(session_id, user_id=user_id)
+            captured["authority_session"] = current_proactive_authority().session_id
+            captured["scope_authorized"] = authorize_proactive_scope(
+                session_id,
+                DiagnosisScope.from_dict(session["scope"]),
+                user_id,
+            )
             captured["advance"] = (session_id, user_id, trigger)
             captured.setdefault("advances", []).append((session_id, user_id, trigger))
             self.session_store.append_event(
@@ -397,9 +411,37 @@ def test_trigger_proactive_triage_creates_session_and_brief(store, hub, monkeypa
     assert captured["advance"][0] == brief["session_id"]
     assert captured["advance"][1] == system_user_id
     assert captured["advance"][2] == "start"
+    assert captured["authority_session"] == brief["session_id"]
+    assert captured["scope_authorized"] is True
+    from services.agent_harness.proactive_access import current_proactive_authority
+
+    assert current_proactive_authority() is None
     session = store.get_session(brief["session_id"], user_id=system_user_id)
     assert session["scope"]["pod_name"] == "orders-1"
     assert "[主动异常预检]" in session["problem"]
+
+
+def test_proactive_triage_uses_real_governed_agent_runtime(store, hub, monkeypatch):
+    captured = _fake_proactive_orchestrator(monkeypatch)
+
+    hub.trigger_proactive_triage(
+        event_id=1,
+        cluster="prod",
+        namespace="orders",
+        pod="orders-1",
+        rule_name="cpu_high",
+        severity="warning",
+        message="cpu high",
+        signal_type="event",
+        signal_id="runtime-factory-1",
+    )
+
+    planning = captured["planning_service"]
+    executor = captured["action_executor"]
+    assert callable(planning._scope_resolver._k8s_resolver)
+    assert callable(executor._bridge._preflight_runner)
+    assert callable(executor._bridge._execution_runner)
+    assert executor._safety_gate is not None
 
 
 def test_same_event_uid_reuses_system_owned_session(store, hub, monkeypatch):

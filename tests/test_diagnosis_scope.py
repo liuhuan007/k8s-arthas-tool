@@ -114,8 +114,18 @@ class ChangingK8sResolver:
         self.calls.append((scope.stable_key(), user_id))
         return {
             "status": "resolved",
+            "cluster_name": scope.cluster_name,
+            "namespace": scope.namespace,
             "pod_name": f"{scope.scope_type}-pod-{len(self.calls)}",
             "connection_id": f"conn-{len(self.calls)}",
+            "label_selector": "app=order-service",
+            "resolved_from_service": scope.scope_type == "service",
+            "resolved_service_name": scope.service_name,
+            "service_name": scope.service_name,
+            "resolved_from_workload": scope.scope_type == "workload",
+            "resolved_workload_name": scope.workload_name,
+            "workload_kind": scope.workload_kind,
+            "workload_name": scope.workload_name,
         }
 
 
@@ -179,9 +189,12 @@ def test_agent_scope_resolver_reuses_service_runtime_target_resolution(monkeypat
             "pod_name": "order-service-new-pod",
             "container_name": "app",
             "label_selector": "app=order-service",
+            "resolved_from_service": True,
+            "resolved_service_name": "order-service",
+            "service_name": "order-service",
         }
 
-    monkeypatch.setattr(agent_module, "_resolve_agent_runtime_scope_target", resolve_target)
+    monkeypatch.setattr(agent_module.agent_runtime, "resolve_runtime_scope_target", resolve_target)
     scope = DiagnosisScope(
         scope_type="service",
         cluster_name="prod",
@@ -777,6 +790,62 @@ def test_incident_from_dict_rejects_excessive_depth_and_cardinality():
 
     with pytest.raises(ValueError, match="maximum depth"):
         DiagnosisScope.from_dict(nested)
+
+
+@pytest.mark.parametrize("scope_type", ["service", "workload"])
+def test_pod_backed_scope_requires_resolver_provenance_bound_to_stable_scope(scope_type):
+    identity = (
+        {"service_name": "orders"}
+        if scope_type == "service"
+        else {"workload_kind": "Deployment", "workload_name": "orders"}
+    )
+    scope = DiagnosisScope(scope_type=scope_type, cluster_name="prod", namespace="orders", **identity)
+    forged = {
+        "status": "resolved", "cluster_name": "prod", "namespace": "orders",
+        "pod_name": "arbitrary-pod", **identity,
+    }
+    resolved = ScopeResolver(k8s_resolver=lambda scope, user_id: forged).resolve(scope, 7)
+
+    assert resolved.stable_key() == scope.stable_key()
+    assert resolved.runtime_target["status"] == "unresolved"
+    assert "pod_name" not in resolved.runtime_target
+
+
+@pytest.mark.parametrize("scope_type", ["service", "workload"])
+def test_pod_backed_scope_rejects_resolver_result_with_changed_stable_scope(scope_type):
+    identity = (
+        {"service_name": "orders"}
+        if scope_type == "service"
+        else {"workload_kind": "Deployment", "workload_name": "orders"}
+    )
+    scope = DiagnosisScope(scope_type=scope_type, cluster_name="prod", namespace="orders", **identity)
+    changed = DiagnosisScope(scope_type=scope_type, cluster_name="prod", namespace="other", **identity)
+    changed.runtime_target = {"status": "resolved", "pod_name": "orders-1"}
+    resolved = ScopeResolver(k8s_resolver=lambda scope, user_id: changed).resolve(scope, 7)
+
+    assert resolved.stable_key() == scope.stable_key()
+    assert resolved.runtime_target["status"] == "unresolved"
+
+
+@pytest.mark.parametrize("scope_type", ["service", "workload"])
+def test_pod_backed_scope_accepts_authoritative_bound_resolver_target(scope_type):
+    identity = (
+        {"service_name": "orders"}
+        if scope_type == "service"
+        else {"workload_kind": "Deployment", "workload_name": "orders"}
+    )
+    scope = DiagnosisScope(scope_type=scope_type, cluster_name="prod", namespace="orders", **identity)
+    proof_key = "resolved_service_name" if scope_type == "service" else "resolved_workload_name"
+    target = {
+        "status": "resolved", "cluster_name": "prod", "namespace": "orders",
+        "pod_name": "orders-1", "container_name": "app", **identity,
+        f"resolved_from_{scope_type}": True, proof_key: "orders", "label_selector": "app=orders",
+    }
+    resolved = ScopeResolver(k8s_resolver=lambda scope, user_id: target).resolve(scope, 7)
+
+    assert resolved.stable_key() == scope.stable_key()
+    assert resolved.runtime_target["pod_name"] == "orders-1"
+    assert resolved.runtime_target[proof_key] == "orders"
 
     too_many = {
         "scope_type": "incident",

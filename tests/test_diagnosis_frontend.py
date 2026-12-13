@@ -173,14 +173,48 @@ class TestDiagnosisCenterIndexEmbedding:
     def _read_app_ui(self):
         return (JS_DIR / 'app-ui.js').read_text(encoding='utf-8')
 
-    def test_index_sidebar_removes_legacy_diagnosis_navigation(self):
-        """主侧栏不再暴露旧诊断中心的四个子入口"""
+    def test_index_sidebar_exposes_global_diagnosis_center(self):
+        """主侧栏提供「诊断中心」分组作为全局入口，四个子区与 highlightActiveNav 映射一致"""
         content = self._read_index()
-        assert 'data-side-group="diagnosis"' not in content
-        assert "navigateToDiagnosis('quick')" not in content
-        assert "navigateToDiagnosis('scenario')" not in content
-        assert "navigateToDiagnosis('agent')" not in content
-        assert "navigateToDiagnosis('history')" not in content
+        group = content[content.index('data-side-group="diagnosis"'):]
+        group = group[:group.index('</div>\n    </div>')]
+        assert '诊断中心' in group
+        for tab, call in (
+            ('diagnosis-ai', "navigateToDiagnosis('agent')"),
+            ('diagnosis-cap', "navigateToDiagnosis('quick')"),
+            ('diagnosis-scenario', "navigateToDiagnosis('scenario')"),
+            ('diagnosis-history', "navigateToDiagnosis('history')"),
+        ):
+            assert f'data-nav-tab="{tab}"' in group, tab
+            assert call in group, call
+        app_ui = self._read_app_ui()
+        navigate = app_ui[app_ui.index('function navigateToDiagnosis'):app_ui.index('function openIntelligentDiagnosis')]
+        for tab in ('diagnosis-ai', 'diagnosis-cap', 'diagnosis-scenario', 'diagnosis-history'):
+            assert f"'{tab}'" in navigate, tab
+
+    def test_global_diagnosis_does_not_reuse_pod_workspace_chrome(self):
+        content = self._read_index()
+        app_ui = self._read_app_ui()
+        meta = re.search(
+            r"'diagnosis-cap':\s*\{[^}]*showConnBar:\s*(true|false)",
+            app_ui,
+        )
+        assert meta and meta.group(1) == 'false'
+        switch = re.search(
+            r'function switchTab\(n\)\s*\{(?P<body>.*?)\n\}',
+            app_ui,
+            re.DOTALL,
+        )
+        assert switch
+        workspace_tabs = re.search(
+            r'var isWorkspaceTab\s*=\s*\[(?P<tabs>[^\]]+)\]',
+            switch.group('body'),
+        )
+        assert workspace_tabs
+        assert 'diagnosis-cap' not in workspace_tabs.group('tabs')
+        assert content.count('id="panel-diagnosis-cap"') == 1
+        for section in ('agent', 'quick', 'scenario', 'history'):
+            assert f'id="dc-panel-{section}"' in content
 
     def test_index_uses_shared_agent_workbench_mount(self):
         """主页面内嵌版使用 shared controller 挂载点"""

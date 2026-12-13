@@ -97,6 +97,21 @@ def test_resolve_artifact_by_index(tool_row, artifact_file):
     assert sha == _sha_of(artifact_file)
 
 
+def test_resolve_artifact_index_preserves_original_json_positions(tmp_path):
+    local = tmp_path / 'tool.bin'
+    local.write_bytes(b'tool')
+    row = {'artifacts_json': json.dumps([
+        None,
+        {'id': 'a1', 'system': 'linux-x64', 'file_path': str(local)},
+    ])}
+
+    artifact, path, sha = ToolDistributionGateway().resolve_artifact(row, 1)
+
+    assert artifact['id'] == 'a1'
+    assert path == local
+    assert sha == _sha_of(local)
+
+
 def test_resolve_artifact_by_system_fallback(tool_row, artifact_file):
     g = ToolDistributionGateway()
     artifact, path, sha = g.resolve_artifact(tool_row, None, 'linux-x64')
@@ -307,39 +322,133 @@ class _EnvRunner:
         return self.rc, self.out, ''
 
 
-def test_probe_pod_env_parses_x86_64_glibc():
+@pytest.mark.parametrize(
+    ('arch_output', 'libc_output', 'want_arch', 'want_libc', 'want_system'),
+    [
+        ('x86_64', 'ldd (GNU libc) 2.31', 'x86_64', 'glibc', 'linux-x64'),
+        ('amd64', 'ldd (Ubuntu GLIBC 2.35-0ubuntu3.4) 2.35', 'x86_64', 'glibc', 'linux-x64'),
+        ('aarch64', 'ldd (GNU libc) 2.28', 'aarch64', 'glibc', 'linux-arm64'),
+        ('arm64', 'ldd (Debian GLIBC 2.36-9+deb12u10) 2.36', 'aarch64', 'glibc', 'linux-arm64'),
+        ('x86_64', 'musl libc (x86_64)\nVersion 1.2.4', 'x86_64', 'musl', 'linux-musl'),
+        ('aarch64', 'musl libc (aarch64)\nVersion 1.2.4', 'aarch64', 'musl', 'linux-arm64-musl'),
+        ('arm64', 'musl libc (aarch64)\nVersion 1.2.4', 'aarch64', 'musl', 'linux-arm64-musl'),
+    ],
+)
+def test_probe_pod_env_parses_supported_architecture_and_libc(
+    arch_output, libc_output, want_arch, want_libc, want_system,
+):
     g = ToolDistributionGateway()
     out = (
-        'x86_64\n---\nglibc 2.31\n---\n'
+        f'{arch_output}\n---\n{libc_output}\n---\n'
         '/dev/sda1 102400 1024 101376 2% /tmp\n'
     )
+
     env = g.probe_pod_env(_EnvRunner(out), 'ns', 'p1', '')
 
-    assert env['arch'] == 'x86_64'
-    assert env['libc'] == 'glibc'
-    assert env['detected_system'] == 'linux-x64'
+    assert env['arch'] == want_arch
+    assert env['libc'] == want_libc
+    assert env['detected_system'] == want_system
     assert env['tmp_avail_kb'] == 101376
+    assert env['status'] == 'ok'
+    assert env['reason'] == ''
 
 
-def test_probe_pod_env_parses_arm64_musl():
+@pytest.mark.parametrize(
+    ('out', 'rc', 'want_status', 'want_reason'),
+    [
+        ('x86_64\n---\nglibc 2.31\n---\n/dev/sda1 100 1 99 1% /tmp\n', 1, 'failed', 'probe_exec_failed'),
+        ('', 0, 'failed', 'probe_empty_output'),
+        ('x86_64\n---\nglibc 2.31\n', 0, 'failed', 'invalid_probe_output'),
+        ('x86_64\n---\nldd: not found\n---\n/dev/sda1 100 1 99 1% /tmp\n', 0, 'unknown', 'libc_unrecognized'),
+        ('x86_64\n---\nnot a dynamic executable\n---\n/dev/sda1 100 1 99 1% /tmp\n', 0, 'unknown', 'libc_unrecognized'),
+        ('x86_64\n---\nldd: glibc not found\n---\n/dev/sda1 100 1 99 1% /tmp\n', 0, 'unknown', 'libc_unrecognized'),
+        ('x86_64\n---\nmusl libc not found\n---\n/dev/sda1 100 1 99 1% /tmp\n', 0, 'unknown', 'libc_unrecognized'),
+        ('x86_64\n---\nglibc 2.31\nmusl libc 1.2.4\n---\n/dev/sda1 100 1 99 1% /tmp\n', 0, 'unknown', 'libc_conflict'),
+        ('ppc64le\n---\nglibc 2.31\n---\n/dev/sda1 100 1 99 1% /tmp\n', 0, 'unknown', 'arch_unsupported'),
+    ],
+)
+def test_probe_pod_env_never_guesses_libc_or_system(
+    out, rc, want_status, want_reason,
+):
     g = ToolDistributionGateway()
-    out = (
-        'aarch64\n---\nmusl libc (aarch64)\nVersion 1.2.4\n---\n'
-        '/dev/sda1 102400 1024 101376 2% /tmp\n'
-    )
-    env = g.probe_pod_env(_EnvRunner(out), 'ns', 'p1', '')
 
-    assert env['arch'] == 'aarch64'
-    assert env['libc'] == 'musl'
-    assert env['detected_system'] == 'linux-arm64-musl'
-    assert env['tmp_avail_kb'] == 101376
+    env = g.probe_pod_env(_EnvRunner(out, rc=rc), 'ns', 'p1', '')
+
+    assert env['status'] == want_status
+    assert env['reason'] == want_reason
+    assert env['detected_system'] == ''
+    if want_reason.startswith('libc_'):
+        assert env['libc'] == 'unknown'
+        assert env['arch'] in ('x86_64', 'ppc64le')
 
 
-def test_probe_pod_env_unavailable_returns_defaults():
+def test_probe_pod_env_runner_exception_is_unknown_not_glibc():
+    class _BrokenRunner:
+        def exec_pod(self, *args, **kwargs):
+            raise TimeoutError('exec timed out')
+
+    env = ToolDistributionGateway().probe_pod_env(_BrokenRunner(), 'ns', 'p1', '')
+
+    assert env['libc'] == 'unknown'
+    assert env['detected_system'] == ''
+    assert env['status'] == 'failed'
+    assert env['reason'] == 'probe_exception'
+
+
+def test_resolve_artifact_does_not_guess_platform_when_detection_unknown(tool_row):
     g = ToolDistributionGateway()
-    env = g.probe_pod_env(_EnvRunner('', rc=1), 'ns', 'p1', '')
 
-    assert env == {'arch': '', 'libc': 'glibc', 'detected_system': '', 'tmp_avail_kb': None}
+    artifact, path, sha = g.resolve_artifact(tool_row, detected_system='unknown')
+
+    assert artifact is None
+    assert path is None
+    assert sha == ''
+
+
+def test_resolve_artifact_musl_detection_does_not_fall_back_to_glibc(tool_row):
+    g = ToolDistributionGateway()
+
+    artifact, path, sha = g.resolve_artifact(tool_row, detected_system='linux-musl')
+
+    assert artifact is None
+    assert path is None
+    assert sha == ''
+
+
+def test_resolve_artifact_detection_prefers_exact_then_universal(tmp_path):
+    g = ToolDistributionGateway()
+    universal = tmp_path / 'universal.bin'
+    universal.write_bytes(b'universal')
+    row = {
+        'artifacts_json': json.dumps([
+            {'id': 'glibc', 'system': 'linux-arm64', 'file_path': str(universal)},
+            {'id': 'universal', 'system': 'universal', 'file_path': str(universal)},
+        ]),
+    }
+
+    artifact, path, sha = g.resolve_artifact(row, detected_system='linux-x64')
+
+    assert artifact['id'] == 'universal'
+    assert path == universal
+    assert sha == _sha_of(universal)
+
+
+def test_resolve_artifact_unknown_detection_allows_only_universal(tmp_path):
+    g = ToolDistributionGateway()
+    universal = tmp_path / 'universal.bin'
+    universal.write_bytes(b'universal')
+    row = {
+        'artifacts_json': json.dumps([
+            {'id': 'glibc', 'system': 'linux-x64', 'file_path': str(universal)},
+            {'id': 'universal', 'system': 'universal', 'file_path': str(universal)},
+        ]),
+    }
+
+    artifact, path, sha = g.resolve_artifact(row, detected_system='')
+
+    assert artifact['id'] == 'universal'
+    assert path == universal
+    assert sha == _sha_of(universal)
 
 
 def test_ensure_single_blocks_when_tmp_space_is_insufficient(tmp_path, monkeypatch):
@@ -369,6 +478,170 @@ def test_ensure_single_blocks_when_tmp_space_is_insufficient(tmp_path, monkeypat
     assert result['status'] == 'failed'
     assert result['pod_check_status'] == 'disk_insufficient'
     assert '/tmp 可用空间不足' in result['error_message']
+
+
+class _AutoDistributionRunner:
+    """执行真实网关分发步骤，仅把 kubectl/Pod 文件系统替换为内存桩。"""
+
+    def __init__(self, probe_out, probe_rc=0):
+        self.probe_out = probe_out
+        self.probe_rc = probe_rc
+        self.copied = {}
+        self.calls = []
+
+    def exec_pod(self, ns, pod, container, cmd, timeout=30):
+        self.calls.append(('exec', cmd))
+        if 'uname -m' in cmd:
+            return self.probe_rc, self.probe_out, ''
+        if 'sha256sum' in cmd:
+            for pod_path, sha in self.copied.items():
+                if pod_path in cmd:
+                    return 0, f'-rw-r--r-- 1 root 20 tool\n{sha}  {pod_path}', ''
+            return 1, '', ''
+        return 0, '', ''
+
+    def cp_to_pod(self, ns, pod, container, local_path, pod_path, timeout=180):
+        self.calls.append(('cp', local_path, pod_path))
+        self.copied[pod_path] = _sha_of(pathlib.Path(local_path))
+        return 0, '', ''
+
+
+@pytest.mark.parametrize(
+    ('probe_out', 'probe_rc', 'want_reason'),
+    [
+        ('x86_64\n---\nldd: not found\n---\n/dev/sda1 100 1 99 1% /tmp\n', 0, 'libc_unrecognized'),
+        ('x86_64\n---\nglibc 2.31\nmusl libc 1.2.4\n---\n/dev/sda1 100 1 99 1% /tmp\n', 0, 'libc_conflict'),
+        ('', 1, 'probe_exec_failed'),
+    ],
+)
+@pytest.mark.parametrize('artifact_system', ['', 'linux-x64'])
+def test_ensure_single_unknown_environment_never_distributes_glibc(
+    tmp_path, monkeypatch, probe_out, probe_rc, want_reason, artifact_system,
+):
+    g = ToolDistributionGateway()
+    local = tmp_path / 'tool-x64.bin'
+    local.write_bytes(b'x64-glibc')
+    row = {
+        'id': 7,
+        'name': 'demo',
+        'tool_type': 'generic',
+        'artifacts_json': json.dumps([
+            {'id': 0, 'system': 'linux-x64', 'file_path': str(local)},
+        ]),
+    }
+    runner = _AutoDistributionRunner(probe_out, probe_rc)
+    monkeypatch.setattr(g, '_runner', lambda cluster: runner)
+    monkeypatch.setattr(g, '_execute_distribution', lambda *a, **k: pytest.fail('不得分发'))
+
+    result = g.ensure_single(
+        tool_row=row, cluster='c1', namespace='ns', pod='p1',
+        artifact_system=artifact_system, install_path='/tmp/arthas/tool.bin',
+    )
+
+    assert result['status'] == 'failed'
+    assert result['pod_check_status'] == want_reason
+    assert result['probe_status'] in ('unknown', 'failed')
+    assert result['probe_reason'] == want_reason
+    assert not any(call[0] == 'cp' for call in runner.calls)
+
+
+def test_ensure_single_rejects_explicit_artifact_for_other_architecture(tmp_path, monkeypatch):
+    g = ToolDistributionGateway()
+    local = tmp_path / 'tool-x64.bin'
+    local.write_bytes(b'x64-glibc')
+    row = {
+        'id': 7,
+        'name': 'demo',
+        'tool_type': 'generic',
+        'artifacts_json': json.dumps([
+            {'id': 0, 'system': 'linux-x64', 'file_path': str(local)},
+        ]),
+    }
+    runner = _AutoDistributionRunner(
+        'aarch64\n---\nmusl libc (aarch64)\nVersion 1.2.4\n---\n'
+        '/dev/sda1 102400 1024 101376 2% /tmp\n'
+    )
+    monkeypatch.setattr(g, '_runner', lambda cluster: runner)
+    monkeypatch.setattr(g, '_execute_distribution', lambda *a, **k: pytest.fail('不得分发'))
+
+    result = g.ensure_single(
+        tool_row=row, cluster='c1', namespace='ns', pod='p1',
+        artifact_system='linux-x64', install_path='/tmp/arthas/tool.bin',
+    )
+
+    assert result['status'] == 'failed'
+    assert result['pod_check_status'] == 'artifact_system_mismatch'
+    assert 'linux-arm64-musl' in result['error_message']
+    assert not any(call[0] == 'cp' for call in runner.calls)
+
+
+@pytest.mark.parametrize(
+    ('probe_out', 'want_system'),
+    [
+        ('x86_64\n---\nldd (GNU libc) 2.31\n---\n/dev/sda1 102400 1024 101376 2% /tmp\n', 'linux-x64'),
+        ('arm64\n---\nldd (GNU libc) 2.36\n---\n/dev/sda1 102400 1024 101376 2% /tmp\n', 'linux-arm64'),
+        ('aarch64\n---\nmusl libc (aarch64)\nVersion 1.2.4\n---\n/dev/sda1 102400 1024 101376 2% /tmp\n', 'linux-arm64-musl'),
+    ],
+)
+@pytest.mark.parametrize('explicit_system', [False, True])
+def test_ensure_single_selects_matching_glibc_or_musl_artifact(
+    tmp_path, monkeypatch, probe_out, want_system, explicit_system,
+):
+    g = ToolDistributionGateway()
+    artifacts = []
+    for index, system in enumerate(('linux-x64', 'linux-arm64', 'linux-arm64-musl')):
+        local = tmp_path / f'tool-{index}.bin'
+        local.write_bytes(system.encode())
+        artifacts.append({'id': index, 'system': system, 'file_path': str(local)})
+    row = {'id': 7, 'name': 'demo', 'tool_type': 'generic', 'artifacts_json': json.dumps(artifacts)}
+    runner = _AutoDistributionRunner(probe_out)
+    monkeypatch.setattr(g, '_runner', lambda cluster: runner)
+    fake_db = pytest.importorskip('unittest.mock').MagicMock()
+    fake_db.fetch_one.return_value = None
+    fake_db.insert.return_value = 1
+    monkeypatch.setattr(gw_mod, 'db', fake_db)
+    monkeypatch.setattr(gw_mod.AuditService, 'log_tool_package_distributed', staticmethod(lambda *a, **k: None))
+
+    result = g.ensure_single(
+        tool_row=row, cluster='c1', namespace='ns', pod='p1',
+        artifact_system=want_system if explicit_system else '',
+        install_path=f'/tmp/arthas/{want_system}.bin',
+    )
+
+    assert result['status'] == 'success'
+    copied = [call for call in runner.calls if call[0] == 'cp']
+    assert len(copied) == 1
+    assert copied[0][1] == str(tmp_path / f"tool-{('linux-x64', 'linux-arm64', 'linux-arm64-musl').index(want_system)}.bin")
+    assert result['sha256_match'] is True
+
+
+def test_ensure_single_unknown_environment_can_use_explicit_universal_artifact(tmp_path, monkeypatch):
+    g = ToolDistributionGateway()
+    local = tmp_path / 'universal.bin'
+    local.write_bytes(b'universal')
+    row = {
+        'id': 7,
+        'name': 'demo',
+        'tool_type': 'generic',
+        'artifacts_json': json.dumps([
+            {'id': 0, 'system': 'universal', 'file_path': str(local)},
+        ]),
+    }
+    runner = _AutoDistributionRunner('x86_64\n---\nldd: not found\n---\n/dev/sda1 100 1 99 1% /tmp\n')
+    monkeypatch.setattr(g, '_runner', lambda cluster: runner)
+    fake_db = pytest.importorskip('unittest.mock').MagicMock()
+    fake_db.fetch_one.return_value = None
+    fake_db.insert.return_value = 1
+    monkeypatch.setattr(gw_mod, 'db', fake_db)
+    monkeypatch.setattr(gw_mod.AuditService, 'log_tool_package_distributed', staticmethod(lambda *a, **k: None))
+
+    result = g.ensure_single(
+        tool_row=row, cluster='c1', namespace='ns', pod='p1',
+        artifact_system='universal', install_path='/tmp/arthas/universal.bin',
+    )
+
+    assert result['status'] == 'success'
+    assert any(call[0] == 'cp' and call[1] == str(local) for call in runner.calls)
 
 
 def test_inspect_verify_live_detects_drift_and_missing(monkeypatch):

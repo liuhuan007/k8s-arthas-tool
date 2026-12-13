@@ -37,6 +37,7 @@ _CANCELLED_STATUSES = {"cancelled", "canceled"}
 _TASK_SUCCESS_STATUSES = {"success", "succeeded", "completed"}
 _TASK_FAILURE_STATUSES = {"failed", "error"}
 _TASK_CANCELLED_STATUSES = {"cancelled"}
+_TASK_DEGRADED_STATUSES = {"partial", "unavailable"}
 _UNSAFE_INPUT_MARKERS = {
     "command",
     "commands",
@@ -424,6 +425,8 @@ def _task_run_status(value: Any) -> str:
         return "cancelled"
     if status == "timeout":
         return "timeout"
+    if status in _TASK_DEGRADED_STATUSES:
+        return status
     raise ValueError("task run status must be a known terminal status")
 
 

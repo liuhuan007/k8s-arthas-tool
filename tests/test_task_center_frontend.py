@@ -22,13 +22,29 @@ def test_task_center_create_button_uses_global_event_handler():
 
 def test_connection_workspace_agent_is_the_primary_workbench():
     assert '智能诊断工作台' in INDEX
-    assert 'data-side-group="diagnosis"' not in INDEX
     assert 'js/components/page-shell.js' in INDEX
     assert 'diagnosis-agent-entry' in PAGE_SHELL
     assert 'diagnosis-agent-drawer' in PAGE_SHELL
     assert "ConnectionWorkspace.switchTab('agent')" in APP_UI
-    assert '<div class="dc-panel active" id="dc-panel-agent"' in INDEX
+    assert re.search(
+        r'<div class="dc-panel" id="dc-panel-agent"[^>]*data-section="agent"',
+        INDEX,
+    )
     assert '<div class="dc-panel active" id="dc-panel-agent"' in DIAGNOSIS_CENTER
+
+
+def test_sidebar_exposes_the_global_diagnosis_center_group():
+    group = INDEX[INDEX.index('data-side-group="diagnosis"'):]
+    group = group[:group.index('</div>\n    </div>')]
+    for tab, call in (
+        ('diagnosis-ai', "navigateToDiagnosis('agent')"),
+        ('diagnosis-cap', "navigateToDiagnosis('quick')"),
+        ('diagnosis-scenario', "navigateToDiagnosis('scenario')"),
+        ('diagnosis-history', "navigateToDiagnosis('history')"),
+    ):
+        assert f'data-nav-tab="{tab}"' in group, tab
+        assert call in group, call
+    assert '诊断中心' in group
 
 
 def test_diagnosis_center_explains_existing_capability_reuse_and_task_loop():

@@ -1,8 +1,87 @@
-from typing import Any, Callable, Dict, Iterable, Optional
+from typing import Any, Callable, Dict, Iterable, Mapping, Optional
 
 from models.db import db
 
 from .contracts import DiagnosisScope
+
+
+def runtime_target_matches_scope(scope: DiagnosisScope, target: Any) -> bool:
+    """Validate a resolver-produced target: it must carry its identity and selector provenance."""
+    if not isinstance(target, Mapping):
+        return False
+    if _target_disagrees_with_scope(scope, target, require_identity=True) is not None:
+        return False
+    effective = _effective_target(target)
+    pod_name = str(effective.get("pod_name") or "").strip()
+    if scope.scope_type not in {"service", "workload"} or not pod_name:
+        return True
+    if not str(effective.get("label_selector") or "").strip():
+        return False
+    if scope.scope_type == "service":
+        return (
+            effective.get("resolved_from_service") is True
+            and effective.get("resolved_service_name") == scope.service_name
+            and effective.get("service_name") == scope.service_name
+        )
+    return (
+        effective.get("resolved_from_workload") is True
+        and effective.get("resolved_workload_name") == scope.workload_name
+        and effective.get("workload_kind") == scope.workload_kind
+        and effective.get("workload_name") == scope.workload_name
+    )
+
+
+def runtime_target_bound_to_scope(scope: DiagnosisScope, target: Any) -> bool:
+    """Check that a recorded target agrees with the stable scope, without requiring resolver provenance.
+
+    Persisted evidence snapshots only keep identity fields, so they can never carry
+    selector provenance, and sparse snapshots inherit identity from the session scope.
+    A field that is absent is therefore not a conflict; a field that disagrees is.
+    """
+    return _target_disagrees_with_scope(scope, target, require_identity=False) is None
+
+
+def _effective_target(target: Mapping[str, Any]) -> Dict[str, Any]:
+    effective = dict(target)
+    runtime = target.get("runtime_target")
+    if isinstance(runtime, Mapping):
+        effective.update(runtime)
+    return effective
+
+
+def _target_disagrees_with_scope(
+    scope: DiagnosisScope,
+    target: Any,
+    *,
+    require_identity: bool,
+) -> Optional[str]:
+    if not isinstance(target, Mapping):
+        return "not_a_mapping"
+    effective = _effective_target(target)
+    scope_data = scope.to_dict()
+    stable_fields = (
+        "cluster_name", "namespace", "service_name", "workload_kind",
+        "workload_name", "pod_name", "pod_uid", "container_name", "node_name",
+    )
+    for field in stable_fields:
+        expected = scope_data.get(field)
+        if expected in (None, ""):
+            continue
+        recorded = effective.get(field)
+        if recorded in (None, ""):
+            if require_identity:
+                return field
+            continue
+        if recorded != expected:
+            return field
+    if effective.get("scope_type") not in (None, "", scope.scope_type):
+        return "scope_type"
+    pod_name = str(effective.get("pod_name") or "").strip()
+    if scope.scope_type not in {"service", "workload"}:
+        return None
+    if not pod_name and str(effective.get("status") or "") == "resolved":
+        return "pod_name"
+    return None
 
 
 _AVAILABLE_STATES = frozenset(
@@ -83,13 +162,22 @@ class ScopeResolver:
         else:
             result = self._k8s_resolver(scope, user_id)
         if isinstance(result, DiagnosisScope):
-            return dict(result.runtime_target)
-        if isinstance(result, dict):
-            return dict(result)
-        return {
-            "status": "unresolved",
-            "reason": "k8s resolver returned no runtime target",
-        }
+            if result.stable_key() != scope.stable_key():
+                return {
+                    "status": "unresolved",
+                    "reason": "k8s resolver changed the stable scope",
+                }
+            target = dict(result.runtime_target)
+        elif isinstance(result, dict):
+            target = dict(result)
+        else:
+            target = {}
+        if not runtime_target_matches_scope(scope, target):
+            return {
+                "status": "unresolved",
+                "reason": "k8s resolver target is not bound to the stable scope",
+            }
+        return target
 
     def _resolve_pod_target(self, scope: DiagnosisScope, user_id: int) -> Dict[str, Any]:
         preferred_connection_id = str(scope.runtime_target.get("connection_id") or "")

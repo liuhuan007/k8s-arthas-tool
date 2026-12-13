@@ -20,6 +20,7 @@ from .contracts import (
 from .correlation_analyzer import CorrelationAnalyzer
 from .evidence_collector import EvidenceCollector
 from .session_store import AgentSessionStore, get_agent_session_store
+from .scope_resolver import runtime_target_bound_to_scope
 
 
 _CORRELATION_STATEMENT_KEYS = {
@@ -59,7 +60,7 @@ _EXTERNAL_ANALYSIS_KEYS = {
 }
 _REPORTABLE_EVIDENCE_EVENT_TYPES = {"evidence", "failed", "error"}
 _SUCCESS_EVENT_STATUSES = {"success", "completed"}
-_FAILED_EVENT_STATUSES = {"failed", "error"}
+_FAILED_EVENT_STATUSES = {"failed", "error", "timeout", "unavailable", "partial"}
 _NON_REPORTABLE_EVENT_STATUSES = {"cancelled", "running", "pending", "unknown"}
 _FORBIDDEN_TEXT_MARKERS = (
     "stdout",
@@ -300,6 +301,8 @@ def load_evidence(
     plan_event: Mapping[str, Any],
     plan: DiagnosisPlan,
     session_id: str,
+    *,
+    scope: DiagnosisScope,
 ) -> list[Evidence]:
     plan_sequence = int(plan_event.get("sequence_no") or 0)
     steps_by_pair = {}
@@ -374,7 +377,11 @@ def load_evidence(
                 and item.status == "observed"
                 and item.evidence_type not in CPU_EVIDENCE_TYPES
             )
-            if item.status != expected_evidence_status and not compatible_observation:
+            compatible_failure = (
+                expected_evidence_status == "failed"
+                and item.status in _FAILED_EVENT_STATUSES
+            )
+            if item.status != expected_evidence_status and not compatible_observation and not compatible_failure:
                 raise ReportContextError("corrupt_evidence_status")
             if payload_status_present:
                 canonical_payload_status = _canonical_evidence_status(
@@ -393,6 +400,8 @@ def load_evidence(
             if step is None or item.action_id != event_action_id or item.plan_step_id != event_plan_step_id:
                 raise ReportContextError("corrupt_evidence_anchor")
             if item.scope_snapshot.get("scope_key") != plan.scope_key:
+                raise ReportContextError("corrupt_evidence_scope")
+            if not runtime_target_bound_to_scope(scope, item.target_snapshot):
                 raise ReportContextError("corrupt_evidence_scope")
             if item.role_key != str(step.role_key) or item.hypothesis_id != str(step.hypothesis_id):
                 raise ReportContextError("corrupt_evidence_anchor")
@@ -554,6 +563,8 @@ def _persisted_correlation(
     plan: DiagnosisPlan,
     evidence: list[Evidence],
     hypotheses: list[dict[str, Any]],
+    *,
+    scope: DiagnosisScope,
 ) -> CorrelationResult | None:
     plan_sequence = int(plan_event.get("sequence_no") or 0)
     evidence_ids = {item.evidence_id for item in evidence}
@@ -570,8 +581,19 @@ def _persisted_correlation(
         if str(payload.get("scope_key") or "").strip() != plan.scope_key:
             raise ReportContextError("corrupt_correlation_anchor")
         persisted_ids = payload.get("evidence_ids")
-        if not isinstance(persisted_ids, list) or persisted_ids != sorted(evidence_ids):
+        if not isinstance(persisted_ids, list):
             raise ReportContextError("corrupt_correlation_anchor")
+        if persisted_ids != sorted(evidence_ids):
+            correlation_sequence = int(event.get("sequence_no") or 0)
+            prior_events = [
+                item for item in events
+                if int(item.get("sequence_no") or 0) < correlation_sequence
+            ]
+            prior_evidence = load_evidence(prior_events, plan_event, plan, plan.session_id, scope=scope)
+            if persisted_ids != sorted(item.evidence_id for item in prior_evidence):
+                raise ReportContextError("corrupt_correlation_anchor")
+            # New evidence legitimately makes an otherwise valid persisted correlation stale.
+            return None
         hypothesis_ids = {str(item.get("hypothesis_id") or "") for item in hypotheses if isinstance(item, dict)}
         facts_payload = payload.get("facts")
         inferences_payload = payload.get("inferences")
@@ -612,12 +634,13 @@ class ReportContextLoader:
 
     def load(self, session_id: str, user_id: int) -> ReportContext:
         session, events, plan_event, plan = load_current_plan(self.session_store, session_id, user_id)
+        current_scope = DiagnosisScope.from_dict(session["scope"])
         hypotheses = load_hypotheses(plan_event, plan)
-        evidence = load_evidence(events, plan_event, plan, session_id)
+        evidence = load_evidence(events, plan_event, plan, session_id, scope=DiagnosisScope.from_dict(session["scope"]))
         history_events = _events_before_plan(self.session_store, session_id, user_id, int(plan_event.get("sequence_no") or 0))
         role_results = load_role_results(history_events + [plan_event], plan_event)
         external_analyses = load_external_analyses(events, plan_event, evidence)
-        correlation = _persisted_correlation(events, plan_event, plan, evidence, hypotheses)
+        correlation = _persisted_correlation(events, plan_event, plan, evidence, hypotheses, scope=current_scope)
         if correlation is None:
             correlation = self.correlation_analyzer.analyze(
                 {"scope_key": plan.scope_key},

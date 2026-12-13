@@ -227,11 +227,16 @@ def test_workbench_layout_puts_the_process_first_and_collapses_secondary_panels(
         const root = new FakeNode('div');
         workbench.__test.renderAgent(root);
         const app = walk(root, node => classes(node).includes('diagnosis-agent-workbench'))[0];
-        const order = app.children.map(node => classes(node)[0] || '');
+        const shell = walk(app, node => classes(node).includes('diagnosis-agent-shell'))[0];
+        const body = walk(app, node => classes(node).includes('diagnosis-agent-body'))[0];
+        const sidebar = walk(app, node => classes(node).includes('diagnosis-agent-sessions'))[0];
+        if (!shell || !body || !sidebar) throw new Error('workbench must render the sidebar shell with a sessions column and a diagnosis body');
+        if (walk(sidebar, node => classes(node).includes('diagnosis-agent-layout')).length) throw new Error('the diagnosis process must not render inside the sessions sidebar');
+        const order = body.children.map(node => classes(node)[0] || '');
         const progressIndex = order.indexOf('diagnosis-agent-task-progress');
         const composerIndex = order.indexOf('diagnosis-agent-composer');
         const layoutIndex = order.indexOf('diagnosis-agent-layout');
-        if ([progressIndex, composerIndex, layoutIndex].some(index => index < 0)) throw new Error('progress, composer, and layout must be direct children of the workbench: ' + order.join(','));
+        if ([progressIndex, composerIndex, layoutIndex].some(index => index < 0)) throw new Error('progress, composer, and layout must be direct children of the diagnosis body: ' + order.join(','));
         if (!(progressIndex < composerIndex && composerIndex < layoutIndex)) throw new Error('progress must sit directly above the composer and the process column');
         const scopeNode = walk(app, node => classes(node).includes('diagnosis-agent-scope'))[0];
         if (!scopeNode || scopeNode.tagName !== 'DETAILS') throw new Error('scope must stay a collapsible details element');
@@ -242,8 +247,18 @@ def test_workbench_layout_puts_the_process_first_and_collapses_secondary_panels(
         const title = walk(header, node => classes(node).includes('diagnosis-agent-title'))[0];
         if (!title.getAttribute('title')) throw new Error('condensed header must keep the subtitle as a title tooltip');
         const actions = walk(header, node => classes(node).includes('diagnosis-agent-header-actions'))[0];
-        const headerButtons = walk(actions, node => node.tagName === 'BUTTON').map(node => node.textContent);
-        if (headerButtons.join('|') !== '历史会话|新建诊断') throw new Error('header actions must stay to history + new diagnosis');
+        const headerButtons = walk(actions, node => node.tagName === 'BUTTON');
+        if (headerButtons.length !== 2) throw new Error('header actions must stay to the sidebar toggle + new diagnosis: ' + headerButtons.map(node => node.textContent).join('|'));
+        const historyToggle = headerButtons[0];
+        if (!classes(historyToggle).includes('diagnosis-agent-history-toggle') || historyToggle.getAttribute('aria-controls') !== 'diagnosis-agent-sessions-list' || historyToggle.getAttribute('aria-expanded') !== 'true') throw new Error('header history action must be the expanded sessions sidebar toggle');
+        if (!classes(headerButtons[1]).includes('diagnosis-agent-new-diagnosis') || headerButtons[1].textContent !== '新建诊断') throw new Error('header second action must stay new diagnosis');
+        workbench.state.sessionsCollapsed = true;
+        const collapsedRoot = new FakeNode('div');
+        workbench.__test.renderAgent(collapsedRoot);
+        const collapsedHeader = walk(collapsedRoot, node => classes(node).includes('diagnosis-agent-workbench-header'))[0];
+        const collapsedToggle = walk(collapsedHeader, node => classes(node).includes('diagnosis-agent-history-toggle'))[0];
+        if (collapsedToggle.getAttribute('aria-expanded') !== 'false' || collapsedToggle.textContent !== '展开会话栏') throw new Error('collapsed sidebar must flip the header toggle to the expand state');
+        workbench.state.sessionsCollapsed = false;
 
         // A bound (stable) scope collapses the form to a single summary row.
         workbench.__test.reset({ scope });
@@ -307,6 +322,61 @@ def test_stepper_layout_and_feedback_styles_are_token_driven_and_motion_safe():
     assert "animation-duration: .01ms !important" in reduced
     assert "diagnosis-agent-toast" in reduced
     assert "diagnosis-agent-dialog-backdrop" in reduced
+
+
+def test_reconciliation_retry_sends_explicit_human_acknowledgement_and_renders_real_action_contract():
+    run_contract(
+        r'''
+        (async () => {
+        const fs = require('fs');
+        const vm = require('vm');
+        let posted = [];
+        class FakeNode {
+          constructor(tagName) { this.tagName = String(tagName || '').toUpperCase(); this.children = []; this.attributes = {}; this.handlers = {}; this.className = ''; this.disabled = false; this._text = ''; }
+          get textContent() { return this._text + this.children.map(child => child.textContent || '').join(''); }
+          set textContent(value) { this._text = String(value); this.children = []; }
+          appendChild(child) { this.children.push(child); return child; }
+          replaceChildren(...children) { this.children = children; }
+          setAttribute(name, value) { this.attributes[name] = String(value); }
+          getAttribute(name) { return Object.prototype.hasOwnProperty.call(this.attributes, name) ? this.attributes[name] : null; }
+          addEventListener(name, handler) { this.handlers[name] = handler; }
+          focus() {}
+          remove() {}
+        }
+        const classes = node => String(node.className || '').split(/\s+/).filter(Boolean);
+        const walk = (node, predicate, found = []) => { if (predicate(node)) found.push(node); (node.children || []).forEach(child => walk(child, predicate, found)); return found; };
+        global.window = { setTimeout: () => 0, clearTimeout: () => {}, location: { search: '', hash: '' } };
+        global.document = { addEventListener: () => {}, getElementById: () => null, createElement: tag => new FakeNode(tag), activeElement: null, body: new FakeNode('body') };
+        global.localStorage = { setItem: () => {}, getItem: () => null, removeItem: () => {} };
+        global.fetch = async (url, options) => {
+          if (url.endsWith('/run')) posted.push(JSON.parse(options.body));
+          return { ok: true, status: 200, json: async () => ({ run: { state: 'need_confirmation' }, events: [] }) };
+        };
+        vm.runInThisContext(fs.readFileSync('static/js/components/agent-chat.js', 'utf8'));
+        const workbench = window.DiagnosisAgentWorkbench;
+        workbench.__test.reset({ scope: { scope_type: 'service', cluster_name: 'prod', namespace: 'orders', service_name: 'orders' } });
+        workbench.state.sessionId = 'session-1';
+        workbench.__test.addEvent({ sequence_no: 1, type: 'need_action', action_id: 'act-1', payload: {
+          reason_code: 'action_claim_reconciliation_required',
+          action_required: { type: 'reconcile_task_center_run' }
+        } });
+        workbench.state.plan = { steps: [{ action_id: 'act-1', risk_level: 'low' }] };
+        const root = new FakeNode('div');
+        workbench.__test.renderPlan(root);
+        if (!root.textContent.includes('人工核对')) throw new Error('reconciliation action was not rendered from payload.action_required');
+        const review = walk(root, node => node.tagName === 'BUTTON' && node.textContent === '人工核对 Task Center 是否已启动')[0];
+        if (!review) throw new Error('reconciliation review entry is missing');
+        await review.handlers.click();
+        if (posted.length) throw new Error('opening the review dialog must not retry automatically');
+        const dialog = walk(document.body, node => node.tagName === 'BUTTON' && node.textContent === '已核对未启动，重试执行')[0];
+        if (!dialog) throw new Error('explicit human acknowledgement retry button is missing');
+        await dialog.handlers.click();
+        const run = posted.find(item => item.trigger === 'retry_failed');
+        if (!run || JSON.stringify(run.reconciliation) !== JSON.stringify({ action_id: 'act-1', outcome: 'not_started' })) throw new Error('retry did not send the governed reconciliation acknowledgement');
+        if (posted.some(item => item.reconciliation && item.reconciliation.outcome !== 'not_started')) throw new Error('unsafe reconciliation outcome was sent');
+        })().catch(error => { throw error; });
+        '''
+    )
 
 
 def test_body_level_dialog_buttons_keep_their_accent_surface_outside_the_workbench():

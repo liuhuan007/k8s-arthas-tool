@@ -820,8 +820,19 @@ class AgentSessionStore:
                     (item for item in reversed(events) if item.get("type") == "plan"),
                     None,
                 )
+                replan_key = str((event.payload or {}).get("replan_key") or "")
                 if existing_plan is not None:
-                    return {"status": "existing_plan", "event": existing_plan}
+                    payload = existing_plan.get("payload") or {}
+                    plan_data = payload.get("plan") if isinstance(payload, dict) else None
+                    metadata = plan_data.get("metadata") if isinstance(plan_data, dict) else None
+                    if (
+                        replan_key
+                        and isinstance(metadata, dict)
+                        and metadata.get("replan_key") == replan_key
+                    ):
+                        return {"status": "existing_plan", "event": existing_plan}
+                    if not replan_key:
+                        return {"status": "existing_plan", "event": existing_plan}
                 latest_start = next(
                     (item for item in reversed(events) if item.get("type") == "plan_start"),
                     None,
@@ -881,6 +892,82 @@ class AgentSessionStore:
         stored = event.to_dict()
         stored["id"] = event_id
         return {"status": "claimed", "event": stored}
+
+    def bind_recovery_verification(
+        self,
+        session_id: str,
+        user_id: int,
+        *,
+        remediation_action_id: str,
+        verification_action_id: str,
+        remediation_run_id: str,
+        verification_run_id: str,
+    ) -> Dict[str, Any]:
+        """Atomically and idempotently cross-link authoritative recovery runs."""
+        if not remediation_run_id or not verification_run_id:
+            raise ValueError("recovery run ids are required")
+        with self._sequence_lock:
+            with self._db.connection() as connection:
+                connection.execute("BEGIN IMMEDIATE")
+                owner = connection.execute(
+                    "SELECT user_id FROM agent_sessions WHERE id = ? AND user_id = ?",
+                    (session_id, user_id),
+                ).fetchone()
+                if not owner:
+                    raise PermissionError("session not found or not owned by user")
+                rows = connection.execute(
+                    "SELECT * FROM agent_events WHERE session_id = ? ORDER BY sequence_no ASC",
+                    (session_id,),
+                ).fetchall()
+                events = [self._event_from_row(dict(row)) for row in rows]
+                remediation = next(
+                    (item for item in reversed(events)
+                     if item.get("action_id") == remediation_action_id
+                     and item.get("type") == "evidence"
+                     and str(item.get("run_id") or "") == remediation_run_id),
+                    None,
+                )
+                verification = next(
+                    (item for item in reversed(events)
+                     if item.get("action_id") == verification_action_id
+                     and item.get("type") == "evidence"
+                     and str(item.get("run_id") or "") == verification_run_id),
+                    None,
+                )
+                if remediation is None or verification is None:
+                    raise ValueError("recovery evidence events are missing")
+                remediation_payload = remediation.get("payload") or {}
+                verification_payload = verification.get("payload") or {}
+                if not remediation_payload.get("plan_id") or (
+                    remediation_payload.get("plan_id") != verification_payload.get("plan_id")
+                ):
+                    raise ValueError("recovery actions do not share a plan")
+                updates = (
+                    (remediation, "verification_run_id", verification_run_id),
+                    (verification, "remediation_run_id", remediation_run_id),
+                )
+                changed_at = datetime.now().isoformat()
+                for event, key, value in updates:
+                    event_id = str(event.get("id") or "")
+                    payload = dict(event.get("payload") or {})
+                    previous = str(payload.get(key) or "")
+                    if previous and previous != value:
+                        raise ValueError("recovery run link conflicts with persisted history")
+                    if previous == value:
+                        continue
+                    payload[key] = value
+                    connection.execute(
+                        "UPDATE agent_events SET payload_json = ? WHERE id = ?",
+                        (json.dumps(payload, ensure_ascii=False), event_id),
+                    )
+                connection.execute(
+                    "UPDATE agent_sessions SET updated_at = ? WHERE id = ?",
+                    (changed_at, session_id),
+                )
+        return {
+            "remediation_run_id": remediation_run_id,
+            "verification_run_id": verification_run_id,
+        }
 
     def claim_report_generation(
         self,

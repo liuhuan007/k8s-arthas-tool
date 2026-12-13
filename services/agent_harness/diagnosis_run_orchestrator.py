@@ -2,12 +2,13 @@ from __future__ import annotations
 
 from dataclasses import asdict, dataclass
 from datetime import datetime
-from typing import Any, Optional
+from typing import Any, Mapping, Optional
 
 from .contracts import AgentEvent, DiagnosisPlan
 from .diagnosis_planning_service import PlanGenerationInProgress
 from .memory_candidate_extractor import MemoryCandidateError
 from .report_context import ReportContextError, load_current_plan
+from .recovery_verification import RecoveryVerificationService, remediation_step, verification_step
 from .report_writer import (
     ReportConflictError,
     ReportDataCorruptError,
@@ -17,7 +18,10 @@ from .report_writer import (
 
 
 RUN_TRIGGERS = frozenset(
-    {"start", "resume", "retry_failed", "confirmation_granted", "task_run_updated"}
+    {
+        "start", "resume", "retry_failed", "confirmation_granted",
+        "task_run_updated", "supplemental_evidence",
+    }
 )
 TERMINAL_ACTION_EVENTS = frozenset(
     {"evidence", "deny", "need_action", "failed", "cancelled"}
@@ -33,16 +37,20 @@ class DiagnosisRunState:
     last_sequence_no: int = 0
     current_action_id: str = ""
     run_id: str = ""
+    remediation_run_id: str = ""
+    verification_run_id: str = ""
     reason_code: str = ""
     required_action: str = ""
     report_id: str = ""
     memory_candidate_ids: tuple[str, ...] = ()
     progressed: bool = False
     retryable: bool = True
+    gaps: tuple[dict[str, Any], ...] = ()
 
     def to_dict(self) -> dict[str, Any]:
         data = asdict(self)
         data["memory_candidate_ids"] = list(self.memory_candidate_ids)
+        data["gaps"] = [dict(item) for item in self.gaps]
         return data
 
 
@@ -61,6 +69,7 @@ class DiagnosisRunOrchestrator:
         self._action_executor = action_executor
         self._report_writer = report_writer
         self._memory_extractor = memory_extractor
+        self._recovery_verification = RecoveryVerificationService(session_store)
 
     def advance(
         self,
@@ -69,6 +78,7 @@ class DiagnosisRunOrchestrator:
         *,
         trigger: str = "start",
         selected_role_key: Optional[str] = None,
+        replan_evidence_ids: tuple[str, ...] = (),
     ) -> DiagnosisRunState:
         trigger_name = str(trigger or "").strip().lower()
         if trigger_name not in RUN_TRIGGERS:
@@ -98,14 +108,41 @@ class DiagnosisRunOrchestrator:
             initial_events,
         )
         try:
+            planning_kwargs: dict[str, Any] = {"selected_role_key": selected_role_key}
+            if replan_evidence_ids:
+                planning_kwargs["replan_evidence_ids"] = tuple(replan_evidence_ids)
             planning = self._planning_service.ensure_plan(
                 session_id,
                 int(user_id),
-                selected_role_key=selected_role_key,
+                **planning_kwargs,
             )
             plan = planning.plan
             if not isinstance(plan, DiagnosisPlan):
                 raise ValueError("planning service returned an invalid plan")
+            if not plan.steps:
+                return self._state(
+                    session_id,
+                    "invalidated",
+                    plan_id=plan.plan_id,
+                    last_sequence_no=initial_sequence,
+                    reason_code="empty_diagnosis_plan",
+                    retryable=False,
+                )
+            metadata = plan.metadata if isinstance(plan.metadata, Mapping) else {}
+            recovery_required = bool(metadata.get("recovery_verification_required")) or (
+                verification_step(plan) is not None
+            )
+            if recovery_required and remediation_step(plan) is None:
+                return self._state(
+                    session_id,
+                    "need_action",
+                    plan_id=plan.plan_id,
+                    last_sequence_no=initial_sequence,
+                    reason_code="remediation_capability_unavailable",
+                    required_action="register_remediation_capability",
+                    progressed=False,
+                    retryable=False,
+                )
             before_execution_events = self._current_events(session_id, int(user_id))
             before_execution_sequence = self._last_persisted_sequence(
                 session_id,
@@ -170,6 +207,21 @@ class DiagnosisRunOrchestrator:
             if action_events.get(step.action_id, {}).get("type") not in TERMINAL_ACTION_EVENTS
         ]
         if unresolved_steps:
+            if verification_step(persisted_plan) is not None and unresolved_steps[0].action_id == verification_step(persisted_plan).action_id:
+                _, reason = self._recovery_verification.ready(
+                    session_id, int(user_id), persisted_plan,
+                )
+                return self._state(
+                    session_id,
+                    "need_action",
+                    plan_id=persisted_plan.plan_id,
+                    last_sequence_no=self._last_sequence(events),
+                    current_action_id=unresolved_steps[0].action_id,
+                    reason_code=reason or "remediation_not_successful",
+                    required_action="complete_authorized_remediation",
+                    progressed=bool(getattr(planning, "created", False) or execution_progressed),
+                    retryable=False,
+                )
             return self._state(
                 session_id,
                 "executing",
@@ -186,6 +238,22 @@ class DiagnosisRunOrchestrator:
         ]
         gap_events = [item for item in terminal_events if self._is_gap_event(item)]
         evidence_events = [item for item in terminal_events if self._is_success_evidence(item)]
+        if recovery_required and (
+            gap_events or any(not self._is_success_evidence(item) for item in terminal_events)
+        ):
+            gap = gap_events[0] if gap_events else terminal_events[0]
+            return self._event_state(
+                session_id,
+                persisted_plan,
+                events,
+                gap,
+                "need_action",
+                progressed=bool(getattr(planning, "created", False) or execution_progressed),
+                required_action="resolve_recovery_gap",
+                reason_code=str((gap.get("payload") or {}).get("reason_code") or "recovery_not_verified"),
+                retryable=True,
+            )
+
         if gap_events and not evidence_events:
             gap = gap_events[0]
             retry_failed_action = gap.get("type") in {"failed", "evidence"}
@@ -201,6 +269,7 @@ class DiagnosisRunOrchestrator:
                     if retry_failed_action
                     else "resolve_diagnosis_gap"
                 ),
+                retryable=retry_failed_action,
             )
 
         report, report_created, report_status = self._ensure_report(
@@ -281,6 +350,8 @@ class DiagnosisRunOrchestrator:
             plan_id=persisted_plan.plan_id,
             last_sequence_no=self._last_sequence(refreshed_events),
             reason_code=reason_code,
+            remediation_run_id=str((terminal_events[-1].get("payload") or {}).get("remediation_run_id") or ""),
+            verification_run_id=str((terminal_events[-1].get("payload") or {}).get("verification_run_id") or ""),
             report_id=report_id,
             memory_candidate_ids=tuple(candidate_ids),
             progressed=bool(
@@ -290,6 +361,7 @@ class DiagnosisRunOrchestrator:
                 or memory_created
             ),
             retryable=bool(gap_events),
+            gaps=tuple(dict(item) for item in gap_events),
         )
 
     def _ensure_report(
@@ -304,12 +376,28 @@ class DiagnosisRunOrchestrator:
             result = getter(session_id, user_id)
             return result if isinstance(result, dict) else {}
 
+        def report_is_current(report: dict[str, Any]) -> bool:
+            checker = getattr(self._report_writer, "is_current", None)
+            return bool(checker(session_id, user_id, report)) if callable(checker) else True
+
         report_claim_sequence = 0
         claim_method = getattr(self._session_store, "claim_report_generation", None)
         try:
-            existing = self._report_writer.get_latest_generated(session_id, user_id)
-            if existing:
-                return existing, False, "completed"
+            status = current_status()
+            status_name = str(status.get("status") or "not_generated").lower()
+            if status_name == "generating":
+                if not self._report_status_is_stale(status):
+                    return status, False, "in_progress"
+                recover = getattr(self._report_writer, "recover_stale_generation", None)
+                if not callable(recover):
+                    return {}, False, "failed"
+                return recover(session_id, user_id), True, "completed"
+            if status_name == "corrupt":
+                return {}, False, "failed"
+            if status_name == "generated":
+                existing = self._report_writer.get_latest_generated(session_id, user_id)
+                if existing and report_is_current(existing):
+                    return existing, False, "completed"
             if callable(claim_method):
                 claim = claim_method(session_id, user_id)
                 claim_status = str(claim.get("status") or "")
@@ -329,21 +417,27 @@ class DiagnosisRunOrchestrator:
                 if not callable(recover):
                     return {}, False, "failed"
                 return recover(session_id, user_id), True, "completed"
-            if status_name == "failed":
+            if status_name == "corrupt":
+                return {}, False, "failed"
+            if status_name == "generated":
+                existing = self._report_writer.get_latest_generated(session_id, user_id)
+                if existing and report_is_current(existing):
+                    return existing, False, "completed"
+            if status_name == "failed" or status_name == "generated":
                 regenerate = getattr(self._report_writer, "regenerate", None)
                 if not callable(regenerate):
                     return {}, False, "failed"
                 return regenerate(session_id, user_id), True, "completed"
-            if status_name == "corrupt":
-                return {}, False, "failed"
             return self._report_writer.generate(session_id, user_id), True, "completed"
         except ReportConflictError:
-            existing = self._report_writer.get_latest_generated(session_id, user_id)
-            if existing:
-                return existing, False, "completed"
             status = current_status()
-            if str(status.get("status") or "").lower() == "generating":
+            status_name = str(status.get("status") or "").lower()
+            if status_name == "generating":
                 return status, False, "in_progress"
+            if status_name == "generated":
+                existing = self._report_writer.get_latest_generated(session_id, user_id)
+                if existing and report_is_current(existing):
+                    return existing, False, "completed"
             self._persist_report_failure(
                 session_id,
                 user_id,
@@ -605,6 +699,8 @@ class DiagnosisRunOrchestrator:
         *,
         progressed: bool,
         required_action: str,
+        reason_code: str = "",
+        retryable: bool = False,
     ) -> DiagnosisRunState:
         payload = event.get("payload") if isinstance(event.get("payload"), dict) else {}
         return self._state(
@@ -614,9 +710,12 @@ class DiagnosisRunOrchestrator:
             last_sequence_no=self._last_sequence(events),
             current_action_id=str(event.get("action_id") or ""),
             run_id=str(event.get("run_id") or payload.get("run_id") or ""),
-            reason_code=self._reason_code(event),
+            remediation_run_id=str(payload.get("remediation_run_id") or ""),
+            verification_run_id=str(payload.get("verification_run_id") or ""),
+            reason_code=reason_code or self._reason_code(event),
             required_action=required_action,
             progressed=progressed,
+            retryable=retryable,
         )
 
     @staticmethod
@@ -671,7 +770,7 @@ class DiagnosisRunOrchestrator:
 
     @staticmethod
     def _is_failed_status(event: dict[str, Any]) -> bool:
-        failed = {"failed", "cancelled", "corrupt", "error"}
+        failed = {"failed", "cancelled", "corrupt", "error", "timeout", "unavailable", "partial"}
         if str(event.get("status") or "").lower() in failed:
             return True
         payload = event.get("payload") if isinstance(event.get("payload"), dict) else {}

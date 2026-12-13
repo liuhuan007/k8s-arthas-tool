@@ -23,7 +23,7 @@ from flask_login import login_required, current_user
 from werkzeug.exceptions import BadRequest
 
 from models.db import _DbProxy
-from backend.agent.diagnosis_role_registry import get_default_diagnosis_role_registry
+from services.agent_harness import agent_runtime
 from services.agent_harness.contracts import (
     AgentEvent,
     CorrelationResult,
@@ -36,20 +36,16 @@ from services.agent_harness.contracts import (
 )
 from services.agent_harness.action_executor import ActionExecutor
 from services.agent_harness.diagnosis_planner import validate_capability_params
-from services.agent_harness.context_assembler import ContextAssembler
-from services.agent_harness.diagnosis_planner import DiagnosisPlanner
 from services.agent_harness.diagnostic_reporter import DeterministicDiagnosisReporter
-from services.agent_harness.agent_coordinator_factory import build_agent_coordinator
 from services.agent_harness.problem_analyzer import ProblemAnalyzer
 from services.agent_harness.scope_resolver import ScopeResolver
-from services.agent_harness.safety_gate import AgentEventConfirmationStore
 from services.agent_harness.session_store import get_agent_session_store
-from services.agent_harness.task_center_bridge import AgentTaskCenterBridge
 from services.agent_harness.capability_registry import get_default_capability_registry
 from services.agent_harness.correlation_analyzer import CorrelationAnalyzer
 from services.agent_harness.contracts import Evidence
 from services.agent_harness.evidence_collector import EvidenceCollector
 from services.agent_harness.report_context import (
+    ReportContextError,
     load_current_plan,
     load_evidence,
     load_hypotheses,
@@ -63,7 +59,6 @@ from services.agent_harness.report_writer import (
 )
 from services.agent_harness.case_promoter import CasePromotionError, CasePromoter
 from services.agent_harness.memory_candidate_extractor import MemoryCandidateError, MemoryCandidateExtractor
-from services.agent_harness.diagnosis_planning_service import DiagnosisPlanningService
 from services.agent_harness.diagnosis_run_orchestrator import DiagnosisRunOrchestrator, RUN_TRIGGERS
 
 log = logging.getLogger(__name__)
@@ -85,26 +80,30 @@ def _without_connection_id(value):
     return value
 
 
+def _public_event_dict(event: dict) -> dict:
+    return AgentEvent(
+        event.get("type", "message"),
+        ActionExecutor._redact_payload(event.get("payload", {})),
+        session_id=event.get("session_id", ""),
+        status=event.get("status", "pending"),
+        role_key=event.get("role_key", ""),
+        run_id=event.get("run_id", ""),
+        hypothesis_id=event.get("hypothesis_id", ""),
+        plan_step_id=event.get("plan_step_id", ""),
+        action_id=event.get("action_id", ""),
+        round_index=event.get("round_index", 0),
+        sequence_no=event.get("sequence_no", 0),
+        created_at=event.get("created_at") or "",
+    ).to_dict()
+
+
 def _resolve_agent_runtime_scope_target(scope: DiagnosisScope, user_id: int):
     """复用 MCP/Task Center 的 service/workload 到 Ready Pod 解析边界。"""
-    from api.mcp_proxy import resolve_runtime_scope_target
-
-    try:
-        return resolve_runtime_scope_target(scope, user_id)
-    except PermissionError:
-        raise
-    except Exception as exc:
-        return {
-            "status": "unresolved",
-            "reason": str(exc) or "runtime target cannot be resolved",
-        }
+    return agent_runtime.resolve_runtime_scope_target(scope, user_id)
 
 
 def _agent_scope_resolver() -> ScopeResolver:
-    return ScopeResolver(
-        database=db,
-        k8s_resolver=_resolve_agent_runtime_scope_target,
-    )
+    return agent_runtime.build_agent_scope_resolver(db)
 
 @agent_bp.route('/api/agent/send_message', methods=['POST'])
 @login_required
@@ -653,7 +652,65 @@ def advance_agent_diagnosis_run(session_id: str):
         }), 500
     payload = state.to_dict()
     success = state.state not in {"failed", "invalidated"}
-    return jsonify({"success": success, "run": payload}), 200 if success else 409
+    if not success:
+        return jsonify({"success": False, "run": payload}), 409
+
+    current_session = store.get_session(session_id, user_id=current_user.id)
+    if not current_session:
+        return jsonify({"success": False, "error": "session not found"}), 404
+    scope = DiagnosisScope.from_dict(current_session["scope"])
+    if payload.get("state") == "planning":
+        return jsonify(_without_connection_id({
+            "success": True,
+            "run": payload,
+            "plan": None,
+            "execution_events": [],
+            "pending_confirmation": None,
+            "scope": scope.to_dict(),
+        })), 200
+
+    try:
+        _, current_events, plan_event, current_plan = load_current_plan(
+            store,
+            session_id,
+            current_user.id,
+        )
+    except (LookupError, ValueError) as exc:
+        return jsonify({"success": False, "error": str(exc)}), 409
+    plan_sequence = int(plan_event.get("sequence_no") or 0)
+    post_plan_events = [
+        event
+        for event in current_events
+        if int(event.get("sequence_no") or 0) > plan_sequence
+    ]
+    latest_action_events = {
+        str(event.get("action_id") or ""): event
+        for event in post_plan_events
+        if event.get("action_id")
+    }
+    pending_confirmation = None
+    if payload.get("state") == "need_confirmation":
+        current_action_id = str(payload.get("current_action_id") or "")
+        waiting = latest_action_events.get(current_action_id)
+        if waiting and waiting.get("type") == "need_confirmation":
+            waiting_payload = waiting.get("payload") if isinstance(waiting.get("payload"), dict) else {}
+            pending_confirmation = {
+                "status": "needs_confirmation",
+                "action_id": waiting.get("action_id") or current_action_id,
+                "risk_level": str(waiting_payload.get("risk_level") or "medium"),
+                "reason": str(
+                    waiting_payload.get("reason")
+                    or "CPU sampling consumes target resources and creates an artifact"
+                ),
+            }
+    return jsonify(_without_connection_id({
+        "success": True,
+        "run": payload,
+        "plan": current_plan.to_dict(),
+        "execution_events": [_public_event_dict(event) for event in post_plan_events],
+        "pending_confirmation": pending_confirmation,
+        "scope": scope.to_dict(),
+    })), 200
 
 
 def _task9_current_plan(store, session_id: str, user_id: int):
@@ -672,8 +729,13 @@ def _task9_hypotheses(plan: DiagnosisPlan, events: list[dict]) -> list[dict]:
     return load_hypotheses(plan_event, plan)
 
 
-def _task9_evidence_from_events(events: list[dict], plan_event: dict, plan: DiagnosisPlan, session_id: str):
-    return load_evidence(events, plan_event, plan, session_id)
+def _task9_evidence_from_events(session, events: list[dict], plan_event: dict, plan: DiagnosisPlan, session_id: str):
+    from services.agent_harness.contracts import DiagnosisScope
+
+    return load_evidence(
+        events, plan_event, plan, session_id,
+        scope=DiagnosisScope.from_dict(session["scope"]),
+    )
 
 
 def _task9_filter_evidence(evidence: list[Evidence], request_args):
@@ -713,7 +775,7 @@ def _task9_filter_evidence(evidence: list[Evidence], request_args):
 
 def _task9_public_evidence_context(session_id: str, store, user_id: int, request_args):
     session, events, plan_event, plan = _task9_current_plan(store, session_id, user_id)
-    evidence = _task9_evidence_from_events(events, plan_event, plan, session_id)
+    evidence = _task9_evidence_from_events(session, events, plan_event, plan, session_id)
     evidence = _task9_filter_evidence(evidence, request_args)
     return session, plan, evidence
 
@@ -816,7 +878,7 @@ def correlate_agent_session(session_id: str):
     store = get_agent_session_store(database=db)
     try:
         session, events, plan_event, plan = _task9_current_plan(store, session_id, current_user.id)
-        evidence = _task9_evidence_from_events(events, plan_event, plan, session_id)
+        evidence = _task9_evidence_from_events(session, events, plan_event, plan, session_id)
         selector = {
             key: value
             for key, value in data.items()
@@ -1014,33 +1076,21 @@ def append_agent_memory_candidates(session_id: str):
 
 
 def _agent_planning_service(store):
-    return DiagnosisPlanningService(
-        session_store=store,
+    return agent_runtime.build_agent_planning_service(
+        store,
+        database=db,
         scope_resolver=_agent_scope_resolver(),
-        role_registry=get_default_diagnosis_role_registry(),
-        context_assembler_factory=ContextAssembler,
-        coordinator_factory=build_agent_coordinator,
-        capability_registry_factory=get_default_capability_registry,
-        planner_factory=DiagnosisPlanner,
     )
 
 
 def _task8_action_executor(store):
-    registry = get_default_capability_registry()
-    bridge = AgentTaskCenterBridge(
+    return agent_runtime.build_agent_action_executor(
+        store,
+        database=db,
+        scope_resolver=_agent_scope_resolver(),
         preflight_runner=_agent_task_preflight_runner,
         execution_runner=_agent_task_execution_runner,
-        capability_registry=registry,
-        confirmation_store=AgentEventConfirmationStore(
-            database=getattr(store, "_db", None),
-        ),
-    )
-    return ActionExecutor(
-        session_store=store,
-        scope_resolver=_agent_scope_resolver(),
-        capability_registry=registry,
-        safety_gate=getattr(bridge, "_safety_gate", None),
-        bridge=bridge,
+        capability_registry=get_default_capability_registry(),
     )
 
 
@@ -1224,96 +1274,36 @@ def execute_agent_session_action(session_id: str):
 
 
 def _agent_task_preflight_runner(draft: dict, user_id: int) -> dict:
-    try:
-        task = _build_task_center_task_from_agent_draft(draft, user_id=user_id)
-    except ValueError as exc:
-        return {
-            "can_run": False,
-            "status": "invalid",
-            "message": str(exc),
-        }
-
-    from api import task_center
-    with task_center.governed_agent_execution():
-        return task_center._preflight_task_definition(task, user_id)
+    return agent_runtime.agent_task_preflight_runner(
+        draft,
+        user_id,
+        draft_builder=_build_task_center_task_from_agent_draft,
+    )
 
 
 def _agent_task_execution_runner(draft: dict, user_id: int, execution_mode: str) -> dict:
-    from api import task_center
-    task = _build_task_center_task_from_agent_draft(draft, user_id=user_id)
-    with task_center.governed_agent_execution():
-        return task_center._execute_task_definition(task, user_id, execution_mode)
+    return agent_runtime.agent_task_execution_runner(
+        draft,
+        user_id,
+        execution_mode,
+        draft_builder=_build_task_center_task_from_agent_draft,
+    )
 
 
 def _build_task_center_task_from_agent_draft(draft: dict, user_id: int | None = None) -> dict:
-    from api import task_center
-
-    payload = _task_center_payload_from_agent_draft(draft)
-    task, error_response = task_center._build_task_definition_payload(
-        payload,
-        user_id=user_id,
-    )
-    if error_response:
-        raise ValueError(_task_center_error_message(error_response))
-    return task
+    return agent_runtime.build_task_center_task_from_agent_draft(draft, user_id=user_id)
 
 
 def _task_center_payload_from_agent_draft(draft: dict) -> dict:
-    params = _parse_json_object(draft.get("params_json"))
-    target = _parse_json_object(draft.get("target_json"))
-    explicit_target = draft.get("target") if isinstance(draft.get("target"), dict) else {}
-    if explicit_target:
-        target.update(explicit_target)
-
-    source_snapshot = draft.get("source_snapshot")
-    if not isinstance(source_snapshot, dict):
-        source_snapshot = params.get("source_snapshot") if isinstance(params.get("source_snapshot"), dict) else {}
-    tool_params = draft.get("tool_params")
-    if not isinstance(tool_params, dict):
-        tool_params = params.get("tool_params") if isinstance(params.get("tool_params"), dict) else {}
-    if not tool_params and isinstance(draft.get("params"), dict):
-        tool_params = dict(draft["params"])
-
-    execution_mode = draft.get("execution_mode") or (
-        "pod" if any(target.get(key) for key in ("cluster_name", "namespace", "pod_name", "service_name")) else "node"
-    )
-
-    return {
-        "name": draft.get("name") or "Agent task action",
-        "execution_mode": execution_mode,
-        "runtime": draft.get("runtime") or "shell",
-        "script_body": draft.get("script_body") or "",
-        "template_id": draft.get("template_id") or params.get("template_id"),
-        "execution_source": draft.get("execution_source") or params.get("execution_source") or "inline_script",
-        "tool_package_id": draft.get("tool_package_id") or params.get("tool_package_id"),
-        "capability_id": draft.get("capability_id") or params.get("capability_id"),
-        "source_snapshot": source_snapshot,
-        "source_revision_digest": draft.get("source_revision_digest") or params.get("source_revision_digest"),
-        "tool_params": tool_params,
-        "params": params,
-        "target": target,
-        "timeout_seconds": draft.get("timeout_seconds") or params.get("timeout_seconds"),
-    }
+    return agent_runtime.task_center_payload_from_agent_draft(draft)
 
 
 def _parse_json_object(value):
-    if isinstance(value, dict):
-        return dict(value)
-    if not value:
-        return {}
-    try:
-        parsed = json.loads(value)
-    except (TypeError, json.JSONDecodeError):
-        return {}
-    return parsed if isinstance(parsed, dict) else {}
+    return agent_runtime.parse_json_object(value)
 
 
 def _task_center_error_message(error_response) -> str:
-    response = error_response[0] if isinstance(error_response, tuple) else error_response
-    if hasattr(response, "get_json"):
-        payload = response.get_json(silent=True) or {}
-        return payload.get("error") or payload.get("message") or "任务中心草稿无效"
-    return "任务中心草稿无效"
+    return agent_runtime.task_center_error_message(error_response)
 
 
 @agent_bp.route('/api/agent/sessions/<session_id>/events', methods=['GET'])
