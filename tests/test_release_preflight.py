@@ -139,11 +139,15 @@ def _fingerprint_drifted_database(tmp_path: Path, name: str) -> Database:
     """Install a fresh DB then tamper only with the recorded fingerprint."""
     database = Database.for_path(tmp_path / name)
     database.initialize()  # os.environ ADMIN_PASSWORD is set by conftest.
-    with sqlite3.connect(database.path) as connection:
+    connection = sqlite3.connect(database.path)
+    try:
         connection.execute(
             "UPDATE schema_metadata SET schema_fingerprint = ? WHERE singleton_id = 1",
             ("0" * 64,),
         )
+        connection.commit()
+    finally:
+        connection.close()
     return database
 
 
