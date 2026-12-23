@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import json
 import re
 import subprocess
@@ -36,7 +37,16 @@ def _normalize_line(line: str) -> tuple[str, str, str] | None:
     return path.replace("\\", "/"), code, message
 
 
+def _flake8_available() -> bool:
+    return importlib.util.find_spec("flake8") is not None
+
+
 def _collect(args: list[str], paths: list[str]) -> Counter:
+    if not _flake8_available():
+        raise SystemExit(
+            "flake8 is not installed; the lint gate cannot run. "
+            "Install requirements-test.txt. A gate that cannot run must not report OK."
+        )
     command = [sys.executable, "-m", "flake8", *args, *paths]
     result = subprocess.run(command, cwd=ROOT, capture_output=True, text=True, encoding="utf-8")
     counter: Counter = Counter()
@@ -90,6 +100,13 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     baseline = _load(target)
+    if baseline and not current:
+        # flake8 produced nothing against a non-empty baseline: it almost
+        # certainly did not run. Never treat that as "no new violations".
+        raise SystemExit(
+            "flake8 reported no violations but the baseline is non-empty; "
+            "refusing to pass. Check that flake8 ran on the right paths."
+        )
     added = _new_violations(current, baseline)
     if added:
         print(f"NEW lint violations ({sum(added.values())}):")

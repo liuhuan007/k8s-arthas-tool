@@ -112,6 +112,7 @@ release-gate:
 	$(MAKE) test-builtin
 	DOCKER_PORT=$(RELEASE_GATE_DOCKER_PORT) $(MAKE) docker-smoke-builtin
 	$(MAKE) e2e-browser
+	$(MAKE) cov
 	git diff --check
 
 loadtest:

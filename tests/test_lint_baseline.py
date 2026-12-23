@@ -61,16 +61,21 @@ class TestNewViolations:
         assert lint_baseline._new_violations(current, baseline) == {}
 
 
+@pytest.fixture
+def fake_tree(tmp_path, monkeypatch):
+    pkg = tmp_path / "api"
+    pkg.mkdir()
+    (pkg / "clean.py").write_text("import os\n", encoding="utf-8")
+    (pkg / "dirty.py").write_text("import os\nimport sys  \n", encoding="utf-8")
+    monkeypatch.setattr(lint_baseline, "FLAKE8_ARGS", ["--select=F401,W291"])
+    monkeypatch.setattr(lint_baseline, "LINT_PATHS", [str(pkg)])
+    return tmp_path
+
+
 class TestCli:
     @pytest.fixture
-    def fake_tree(self, tmp_path, monkeypatch):
-        pkg = tmp_path / "api"
-        pkg.mkdir()
-        (pkg / "clean.py").write_text("import os\n", encoding="utf-8")
-        (pkg / "dirty.py").write_text("import os\nimport sys  \n", encoding="utf-8")
-        monkeypatch.setattr(lint_baseline, "FLAKE8_ARGS", ["--select=F401,W291"])
-        monkeypatch.setattr(lint_baseline, "LINT_PATHS", [str(pkg)])
-        return tmp_path
+    def fake_tree(self, fake_tree):
+        return fake_tree
 
     def test_check_passes_when_nothing_new(self, fake_tree, capsys):
         baseline_path = fake_tree / "baseline.json"
@@ -103,3 +108,36 @@ class TestCli:
     def test_cli_entrypoint_runs(self, fake_tree):
         result = _run("--update-baseline", str(fake_tree / "b.json"))
         assert result.returncode == 0, result.stderr
+
+
+class TestFailClosed:
+    """A gate that cannot run must fail, never report OK."""
+
+    def test_missing_flake8_fails_instead_of_passing(self, fake_tree, monkeypatch):
+        baseline_path = fake_tree / "baseline.json"
+        assert lint_baseline.main(["--update-baseline", str(baseline_path)]) == 0
+        monkeypatch.setattr(lint_baseline, "_flake8_available", lambda: False)
+
+        with pytest.raises(SystemExit) as exc:
+            lint_baseline.main(["--baseline", str(baseline_path)])
+
+        assert "flake8 is not installed" in str(exc.value)
+
+    def test_empty_current_against_nonempty_baseline_fails(self, fake_tree, monkeypatch):
+        baseline_path = fake_tree / "baseline.json"
+        assert lint_baseline.main(["--update-baseline", str(baseline_path)]) == 0
+        monkeypatch.setattr(lint_baseline, "_collect", lambda args, paths: lint_baseline.Counter())
+
+        with pytest.raises(SystemExit) as exc:
+            lint_baseline.main(["--baseline", str(baseline_path)])
+
+        assert "baseline is non-empty" in str(exc.value)
+
+    def test_empty_current_against_empty_baseline_is_ok(self, fake_tree, monkeypatch):
+        (fake_tree / "api" / "clean.py").write_text("x = 1\n", encoding="utf-8")
+        (fake_tree / "api" / "dirty.py").write_text("x = 2\n", encoding="utf-8")
+        baseline_path = fake_tree / "baseline.json"
+        assert lint_baseline.main(["--update-baseline", str(baseline_path)]) == 0
+        monkeypatch.setattr(lint_baseline, "_collect", lambda args, paths: lint_baseline.Counter())
+
+        assert lint_baseline.main(["--baseline", str(baseline_path)]) == 0

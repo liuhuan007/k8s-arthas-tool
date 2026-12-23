@@ -18,9 +18,9 @@ def _read(path: Path) -> str:
 
 def test_lockfile_exists_and_pins_every_direct_dependency():
     assert LOCK.exists(), "requirements-lock.txt must exist for reproducible image builds"
-    lock_lines = [l.strip() for l in _read(LOCK).splitlines() if l.strip() and not l.startswith("#")]
-    pinned = {_dep_name(l) for l in lock_lines if "==" in l}
-    unpinned = [l for l in lock_lines if "==" not in l]
+    lock_lines = [line.strip() for line in _read(LOCK).splitlines() if line.strip() and not line.startswith("#")]
+    pinned = {_dep_name(line) for line in lock_lines if "==" in line}
+    unpinned = [line for line in lock_lines if "==" not in line]
     assert not unpinned, f"lockfile entries must be exact pins (==): {unpinned}"
 
     declared = []
@@ -35,7 +35,7 @@ def test_lockfile_exists_and_pins_every_direct_dependency():
 def test_dockerfile_installs_from_the_lockfile_not_the_loose_requirements():
     dockerfile = _read(DOCKERFILE)
     assert "requirements-lock.txt" in dockerfile, "image build must copy the lockfile"
-    install_lines = [l for l in dockerfile.splitlines() if "pip install" in l]
+    install_lines = [line for line in dockerfile.splitlines() if "pip install" in line]
     assert install_lines, "expected a pip install step"
     for line in install_lines:
         assert "requirements.txt" not in line or "requirements-lock.txt" in line, (

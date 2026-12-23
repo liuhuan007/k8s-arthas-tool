@@ -57,3 +57,29 @@ class TestFloorCheck:
     def test_missing_floor_file_errors_clearly(self, tmp_path, monkeypatch):
         monkeypatch.setattr(cf, "FLOOR_FILE", tmp_path / "nope.json")
         assert cf._load_floor() == {}
+
+
+class TestFailClosed:
+    """The coverage gate must not pass when the test suite itself failed."""
+
+    @pytest.fixture
+    def floor(self, tmp_path, monkeypatch):
+        target = tmp_path / "config" / "coverage-floor.json"
+        target.parent.mkdir()
+        target.write_text(json.dumps({"floors": {"api": 50.0}}), encoding="utf-8")
+        monkeypatch.setattr(cf, "FLOOR_FILE", target)
+
+    def test_failing_test_suite_is_not_treated_as_passing(self, floor, monkeypatch, capsys):
+        monkeypatch.setattr(cf, "_run_cov", lambda scopes: {"api": 55.0})
+        monkeypatch.setattr(cf, "_suite_failed", lambda: True)
+
+        with pytest.raises(SystemExit) as exc:
+            cf.main(["--check", "--scope", "api"])
+
+        assert "test suite failed" in str(exc.value).lower()
+
+    def test_scope_not_in_floor_does_not_crash(self, floor, monkeypatch):
+        monkeypatch.setattr(cf, "_run_cov", lambda scopes: {"models": 70.0})
+        monkeypatch.setattr(cf, "_suite_failed", lambda: False)
+
+        assert cf.main(["--check", "--scope", "models"]) == 0

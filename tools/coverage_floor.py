@@ -20,6 +20,11 @@ ROOT = Path(__file__).resolve().parents[1]
 FLOOR_FILE = ROOT / "config" / "coverage-floor.json"
 DEFAULT_SCOPES = ["services/agent_harness", "services/evidence_parsers", "api", "models"]
 TOLERANCE = 0.5
+_SUITE_FAILED = False
+
+
+def _suite_failed() -> bool:
+    return _SUITE_FAILED
 
 
 def _aggregate(scopes: list[str], data: dict) -> dict[str, float]:
@@ -41,6 +46,7 @@ def _aggregate(scopes: list[str], data: dict) -> dict[str, float]:
 
 
 def _run_cov(scopes: list[str]) -> dict[str, float]:
+    global _SUITE_FAILED
     (ROOT / "tmp").mkdir(exist_ok=True)
     command = [
         sys.executable, "-m", "pytest", "tests/", "-q", "-p", "no:cacheprovider",
@@ -48,6 +54,7 @@ def _run_cov(scopes: list[str]) -> dict[str, float]:
         "--cov-report=json:tmp/coverage.json",
     ]
     result = subprocess.run(command, cwd=ROOT)
+    _SUITE_FAILED = result.returncode != 0
     if result.returncode not in (0, 1):
         raise SystemExit(f"pytest exited {result.returncode}")
     data = json.loads((ROOT / "tmp" / "coverage.json").read_text(encoding="utf-8"))
@@ -66,6 +73,10 @@ def _below_floor(current: dict[str, float], floors: dict[str, float]) -> dict[st
         for scope in current
         if scope in floors and current[scope] < floors[scope] - TOLERANCE
     }
+
+
+def _floor_scopes(floors: dict[str, float]) -> set[str]:
+    return set(floors)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -99,6 +110,10 @@ def main(argv: list[str] | None = None) -> int:
         print(f"floor written: {FLOOR_FILE}")
         return 0
 
+    if _suite_failed():
+        raise SystemExit(
+            "the test suite failed; coverage numbers from a failing run are not a valid gate result"
+        )
     below = _below_floor(current, floors)
     if below:
         print("coverage BELOW floor:")
