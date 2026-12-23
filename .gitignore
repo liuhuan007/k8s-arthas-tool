@@ -69,8 +69,8 @@ tmp/
 tmp_*
 # pytest basetemp falls back to CWD when TEMP/TMP are POSIX paths under Git Bash
 /pytest-of-*/
-# bare tempfile.mkdtemp() leftovers dropped into the repo root by tests (tmp + 8 random [a-z0-9_])
-/tmp[0-9a-z_][0-9a-z_][0-9a-z_][0-9a-z_][0-9a-z_][0-9a-z_][0-9a-z_][0-9a-z_]/
+# bare tempfile leftovers at the repo root (tmp + 8 random [a-z0-9_]), dirs or empty files
+/tmp[0-9a-z_][0-9a-z_][0-9a-z_][0-9a-z_][0-9a-z_][0-9a-z_][0-9a-z_][0-9a-z_]
 data/config/ldap.json
 # runtime diagnosis report output (per-session markdown), same class as data/profiler/
 data/reports/
