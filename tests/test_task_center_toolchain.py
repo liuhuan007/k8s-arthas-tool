@@ -2,14 +2,11 @@ import hashlib
 import json
 import pathlib
 import re
-import sys
 import tarfile
 from types import SimpleNamespace
 
 import pytest
 from flask import Flask
-
-sys.path.insert(0, r'e:/tmp/k8s-arthas-tool')
 
 from api import task_center
 from services import task_execution_gateway as execution_gateway
@@ -1028,27 +1025,27 @@ def test_windows_shell_command_converts_script_path_for_wsl_bash(monkeypatch):
 
     command = task_center._build_command(
         'shell',
-        pathlib.PureWindowsPath(r'E:\tmp\k8s-arthas-tool\data\task_runs\run-123\script.sh'),
+        pathlib.PureWindowsPath(r'D:\workspace\runs\run-123\script.sh'),
     )
 
     assert command == [
         r'C:\Windows\System32\bash.exe',
-        '/mnt/e/tmp/k8s-arthas-tool/data/task_runs/run-123/script.sh',
+        '/mnt/d/workspace/runs/run-123/script.sh',
     ]
 
 
 def test_windows_shell_output_dir_uses_bash_compatible_path():
     wsl_path = task_center._windows_path_for_bash(
         r'C:\Windows\System32\bash.exe',
-        pathlib.PureWindowsPath(r'E:\tmp\k8s-arthas-tool\data\task_runs\run-123\artifacts'),
+        pathlib.PureWindowsPath(r'D:\workspace\runs\run-123\artifacts'),
     )
     git_bash_path = task_center._windows_path_for_bash(
         r'C:\Program Files\Git\bin\bash.exe',
-        pathlib.PureWindowsPath(r'E:\tmp\k8s-arthas-tool\data\task_runs\run-123\artifacts'),
+        pathlib.PureWindowsPath(r'D:\workspace\runs\run-123\artifacts'),
     )
 
-    assert wsl_path == '/mnt/e/tmp/k8s-arthas-tool/data/task_runs/run-123/artifacts'
-    assert git_bash_path == 'E:/tmp/k8s-arthas-tool/data/task_runs/run-123/artifacts'
+    assert wsl_path == '/mnt/d/workspace/runs/run-123/artifacts'
+    assert git_bash_path == 'D:/workspace/runs/run-123/artifacts'
 
 
 def test_task_result_payload_keeps_artifact_refs(monkeypatch, tmp_path):

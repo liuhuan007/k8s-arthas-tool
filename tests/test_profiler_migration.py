@@ -11,9 +11,6 @@
 """
 import json
 import pathlib
-import sys
-
-sys.path.insert(0, r'e:/tmp/k8s-arthas-tool')
 
 from services.run_log_store import RunLogStore
 

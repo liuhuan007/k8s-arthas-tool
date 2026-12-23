@@ -5,12 +5,18 @@ import textwrap
 
 
 ROOT = Path(__file__).resolve().parents[1]
-NODE = Path(shutil.which("node") or r"C:\Users\Administrator\.cache\codex-runtimes\codex-primary-runtime\dependencies\node\bin\node.exe")
+NODE = shutil.which("node")
+
+if NODE is None:
+    raise RuntimeError(
+        "node is required to execute frontend contract scripts; "
+        "install node or make it available on PATH"
+    )
 
 
 def run_contract(script):
     result = subprocess.run(
-        [str(NODE), "-e", textwrap.dedent(script)],
+        [NODE, "-e", textwrap.dedent(script)],
         cwd=ROOT,
         capture_output=True,
         text=True,
