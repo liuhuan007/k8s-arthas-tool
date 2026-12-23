@@ -13,6 +13,39 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 
 _AGENT_SCOPE_SKIP_REASON_PREFIX = "AgentScope optional dependency is not installed"
+_SESSION_SCRATCH: pathlib.Path | None = None
+
+
+def _redirect_tempfile_to_scratch():
+    """Give this pytest session a private temp root under the gitignored tmp/.
+
+    Under Git Bash, TEMP/TMP are POSIX paths (``/tmp``) that Windows Python
+    rejects, so ``tempfile.gettempdir()`` falls back to the CWD and any bare
+    ``mkdtemp()`` (ours or a dependency's) leaks ``tmp????????`` into the repo
+    root. A fixed ``--basetemp`` is not an option either: concurrent pytest
+    runs would delete each other's directories. A per-session unique root
+    fixes both, and propagates to subprocesses via TEMP/TMP.
+
+    Must run at import time: pytest resolves ``tmp_path``'s basetemp from
+    ``gettempdir()`` before ``pytest_configure`` fires.
+    """
+    global _SESSION_SCRATCH
+    if _SESSION_SCRATCH is not None:
+        return _SESSION_SCRATCH
+    if os.environ.get("PYTEST_NO_SCRATCH_REDIRECT") == "1":
+        # Leak probes (tests/test_no_mkdtemp_leak.py) must observe the real
+        # fallback behaviour, so they opt out of the redirection.
+        return None
+    scratch_root = pathlib.Path(__file__).resolve().parents[1] / "tmp" / "pytest-scratch"
+    scratch_root.mkdir(parents=True, exist_ok=True)
+    _SESSION_SCRATCH = pathlib.Path(tempfile.mkdtemp(prefix="session-", dir=scratch_root))
+    for key in ("TEMP", "TMP", "TMPDIR"):
+        os.environ[key] = str(_SESSION_SCRATCH)
+    tempfile.tempdir = str(_SESSION_SCRATCH)
+    return _SESSION_SCRATCH
+
+
+_redirect_tempfile_to_scratch()
 
 
 def pytest_configure(config):
@@ -20,6 +53,16 @@ def pytest_configure(config):
         "markers",
         "agentscope_runtime: requires the authenticated optional AgentScope runtime",
     )
+
+
+def pytest_sessionfinish(session, exitstatus):
+    """Remove this session's scratch root; keep artifacts only on failure."""
+    if _SESSION_SCRATCH is None:
+        return
+    if exitstatus == 0:
+        import shutil
+
+        shutil.rmtree(_SESSION_SCRATCH, ignore_errors=True)
 
 
 def pytest_collection_modifyitems(config, items):

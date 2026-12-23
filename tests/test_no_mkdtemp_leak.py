@@ -35,6 +35,9 @@ def test_fixture_does_not_leak_mkdtemp_into_cwd(path):
         "PYTHONUTF8": "1",
         # Force gettempdir() to fall back to the CWD so a bare mkdtemp()
         # would be visible as a tmp???????? directory at the repo root.
+        # The opt-out keeps conftest's per-session scratch redirect from
+        # hiding the leak this probe exists to detect.
+        "PYTEST_NO_SCRATCH_REDIRECT": "1",
         "TEMP": str(REPO_ROOT),
         "TMP": str(REPO_ROOT),
         "TMPDIR": str(REPO_ROOT),
