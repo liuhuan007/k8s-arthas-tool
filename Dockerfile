@@ -3,15 +3,20 @@ FROM python:3.11-slim
 WORKDIR /app
 
 ARG INSTALL_AGENTSCOPE=false
+# Pinned so image builds are reproducible; bump deliberately and re-run release gates.
+ARG KUBECTL_VERSION=v1.36.3
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates curl \
-    && curl -fsSLo /usr/local/bin/kubectl "https://dl.k8s.io/release/$(curl -fsSL https://dl.k8s.io/release/stable.txt)/bin/linux/amd64/kubectl" \
+    && curl -fsSLo /usr/local/bin/kubectl "https://dl.k8s.io/release/${KUBECTL_VERSION}/bin/linux/amd64/kubectl" \
+    && curl -fsSLo /tmp/kubectl.sha512 "https://dl.k8s.io/release/${KUBECTL_VERSION}/bin/linux/amd64/kubectl.sha512" \
+    && echo "$(cat /tmp/kubectl.sha512)  /usr/local/bin/kubectl" | sha512sum -c - \
+    && rm -f /tmp/kubectl.sha512 \
     && chmod 0755 /usr/local/bin/kubectl \
     && rm -rf /var/lib/apt/lists/*
 
-COPY requirements.txt requirements-agentscope.txt ./
-RUN python -m pip install --no-cache-dir -r requirements.txt \
+COPY requirements-lock.txt requirements-agentscope.txt ./
+RUN python -m pip install --no-cache-dir -r requirements-lock.txt \
     && if [ "$INSTALL_AGENTSCOPE" = "true" ]; then \
          python -m pip install --no-cache-dir -r requirements-agentscope.txt; \
        fi

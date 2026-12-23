@@ -1,0 +1,12 @@
+# Exact pins for reproducible image and CI builds.
+# Generated from the versions that passed the full regression on 2026-12-23.
+# Keep requirements.txt as the loose compatibility declaration; build from this file.
+flask==3.1.3
+flask-cors==6.0.2
+flask-sock==0.7.0
+flask-login==0.6.3
+bcrypt==5.0.0
+cryptography==49.0.0
+ldap3==2.9.1
+mcp==1.27.2
+PyYAML==6.0.3

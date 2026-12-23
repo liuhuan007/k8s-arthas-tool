@@ -5,10 +5,14 @@ DOCKER_PORT ?= 5005
 DOCKER_SMOKE_TIMEOUT ?= 90
 DOCKER_BUILTIN_CONTAINER ?= arthas-phase65-builtin-smoke
 DOCKER_AGENTSCOPE_CONTAINER ?= arthas-phase65-agentscope-smoke
+# Inside release-gate the host server already owns DOCKER_PORT for browser E2E,
+# so the smoke container is published on a separate port.
+RELEASE_GATE_DOCKER_PORT ?= 5010
 
 .PHONY: install test lint run preflight test-builtin test-agentscope \
 	test-release-contracts docker docker-run docker-smoke-builtin \
-	docker-smoke-agentscope e2e-cpu-real release-gate loadtest
+	docker-smoke-agentscope e2e-cpu-real release-gate loadtest lint-baseline-update cov \
+	e2e-browser-install e2e-browser
 
 install:
 	$(PYTHON) -m pip install -r requirements.txt
@@ -32,7 +36,18 @@ test-release-contracts:
 	$(PYTEST) tests/test_docs_architecture_contract.py tests/test_release_manifest_contract.py tests/test_database_authority_schema.py tests/test_database_reset_tool.py tests/test_server_startup.py tests/test_release_preflight.py tests/test_cpu_release_e2e_contract.py -q
 
 lint:
-	flake8 --max-line-length=120 --ignore=E501,W503,E402,W504 models/db.py models/schema.py services/startup_preflight.py tools tests
+	$(PYTHON) tools/lint_baseline.py --baseline config/lint-baseline.json
+
+# Re-baseline after paying down existing violations (never to silence new ones).
+lint-baseline-update:
+	$(PYTHON) tools/lint_baseline.py --update-baseline config/lint-baseline.json
+
+# Coverage floor for the governed diagnosis core. The number comes from
+# config/coverage-floor.json (the measured baseline); raise it as tests are
+# added, never lower it to make a build pass.
+COV_SCOPE ?= services/agent_harness,services/evidence_parsers,api,models
+cov:
+	$(PYTHON) tools/coverage_floor.py --check --scope $(COV_SCOPE)
 
 run:
 	$(PYTHON) server.py
@@ -91,9 +106,23 @@ e2e-cpu-real:
 release-gate:
 	$(PYTHON) tools/check_python_runtime.py
 	$(PYTHON) tools/check_docs_integrity.py --root docs --fail-on-broken-links --fail-on-active-duplicates
+	$(MAKE) lint
 	$(MAKE) test-release-contracts
 	$(PYTEST) tests/test_agent_cpu_auto_execution.py tests/test_cpu_profiler_confirmation.py tests/test_cpu_task34_vertical_integration.py tests/test_cpu_evidence_report_memory.py tests/test_cpu_high_diagnosis_closed_loop.py -q
+	$(MAKE) test-builtin
+	DOCKER_PORT=$(RELEASE_GATE_DOCKER_PORT) $(MAKE) docker-smoke-builtin
+	$(MAKE) e2e-browser
 	git diff --check
 
 loadtest:
 	locust -f tests/load/locustfile.py --config tests/load/locust.conf
+
+# Browser regression (Playwright). Requires a running server at BASE_URL and
+# TEST_USER/TEST_PASS in the environment; there are no default credentials.
+# Set E2E_BROWSER_CHANNEL=chrome to use an installed browser instead of
+# Playwright's bundled Chromium.
+e2e-browser-install:
+	cd e2e-test && npm ci && npx playwright install --with-deps chromium
+
+e2e-browser:
+	cd e2e-test && npm ci && npx playwright test

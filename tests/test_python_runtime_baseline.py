@@ -56,7 +56,7 @@ def test_python_runtime_check_cli_accepts_the_current_python():
 def test_dockerfile_always_installs_base_and_conditionally_installs_agentscope():
     docker = read_project_file("Dockerfile")
     pip_install_block = re.search(
-        r"RUN python -m pip install --no-cache-dir -r requirements\.txt \\\n+(?P<conditional>.*?\n\s*fi)",
+        r"RUN python -m pip install --no-cache-dir -r requirements-lock\.txt \\\n+(?P<conditional>.*?\n\s*fi)",
         docker,
         re.DOTALL,
     )
@@ -73,7 +73,9 @@ def test_dockerfile_always_installs_base_and_conditionally_installs_agentscope()
         re.DOTALL,
     )
 
-    assert run_block.index("pip install --no-cache-dir -r requirements.txt") < run_block.index(
+    # The image builds from the pinned lockfile, never the loose requirements.
+    assert "pip install --no-cache-dir -r requirements.txt" not in docker
+    assert run_block.index("pip install --no-cache-dir -r requirements-lock.txt") < run_block.index(
         'if [ "$INSTALL_AGENTSCOPE" = "true" ]'
     )
     assert true_branch is not None

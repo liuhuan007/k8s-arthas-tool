@@ -3,6 +3,8 @@
 # 隐藏文件/目录（以 . 开头），保留 .gitignore 本身
 .*
 !.gitignore
+# CI workflows must be versioned; everything else dot-prefixed stays ignored.
+!.github/
 .agent/
 .agents/
 !static/demo/codex-app-mcp/.agents/
@@ -65,11 +67,18 @@ cookie.txt
 # session temp artifacts (unified under tmp/)
 tmp/
 tmp_*
+# pytest basetemp falls back to CWD when TEMP/TMP are POSIX paths under Git Bash
+/pytest-of-*/
 # bare tempfile.mkdtemp() leftovers dropped into the repo root by tests (tmp + 8 random [a-z0-9_])
 /tmp[0-9a-z_][0-9a-z_][0-9a-z_][0-9a-z_][0-9a-z_][0-9a-z_][0-9a-z_][0-9a-z_]/
 data/config/ldap.json
 # runtime diagnosis report output (per-session markdown), same class as data/profiler/
 data/reports/
+# browser E2E: installed deps, fresh run artifacts, and storage state (may hold a session)
+e2e-test/node_modules/
+e2e-test/test-results/
+e2e-test/playwright-report/
+e2e-test/.auth/
 # Qoder chat exports
 *.qoder-chat.zip
 
