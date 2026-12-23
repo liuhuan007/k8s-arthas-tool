@@ -1,0 +1,1559 @@
+{
+  "entries": [
+    {
+      "key": [
+        "tests/cleanup_connections_redundant_fields.py",
+        "W293",
+        "blank line contains whitespace"
+      ],
+      "count": 10
+    },
+    {
+      "key": [
+        "tests/cleanup_localstorage.py",
+        "W293",
+        "blank line contains whitespace"
+      ],
+      "count": 5
+    },
+    {
+      "key": [
+        "tests/cleanup_localstorage.py",
+        "W391",
+        "blank line at end of file"
+      ],
+      "count": 1
+    },
+    {
+      "key": [
+        "tests/cli/test_cli_adapter.py",
+        "F401",
+        "'backend.cli.error_mapper.MappedError' imported but unused"
+      ],
+      "count": 1
+    },
+    {
+      "key": [
+        "tests/cli/test_cli_integration.py",
+        "F401",
+        "'backend.cli.ArthasAdapter' imported but unused"
+      ],
+      "count": 1
+    },
+    {
+      "key": [
+        "tests/cli/test_cli_integration.py",
+        "F401",
+        "'pytest' imported but unused"
+      ],
+      "count": 1
+    },
+    {
+      "key": [
+        "tests/cli/test_command_registry.py",
+        "F401",
+        "'pytest' imported but unused"
+      ],
+      "count": 1
+    },
+    {
+      "key": [
+        "tests/cli/test_kubectl_adapter.py",
+        "F401",
+        "'pytest' imported but unused"
+      ],
+      "count": 1
+    },
+    {
+      "key": [
+        "tests/cli/test_kubectl_adapter.py",
+        "F401",
+        "'unittest.mock.MagicMock' imported but unused"
+      ],
+      "count": 1
+    },
+    {
+      "key": [
+        "tests/cli/test_structured_output.py",
+        "F401",
+        "'pytest' imported but unused"
+      ],
+      "count": 1
+    },
+    {
+      "key": [
+        "tests/conftest.py",
+        "E722",
+        "do not use bare 'except'"
+      ],
+      "count": 1
+    },
+    {
+      "key": [
+        "tests/conftest.py",
+        "F401",
+        "'json' imported but unused"
+      ],
+      "count": 1
+    },
+    {
+      "key": [
+        "tests/conftest.py",
+        "F401",
+        "'unittest.mock.patch' imported but unused"
+      ],
+      "count": 1
+    },
+    {
+      "key": [
+        "tests/conftest.py",
+        "W293",
+        "blank line contains whitespace"
+      ],
+      "count": 20
+    },
+    {
+      "key": [
+        "tests/load/locustfile.py",
+        "F401",
+        "'locust.events' imported but unused"
+      ],
+      "count": 1
+    },
+    {
+      "key": [
+        "tests/test_agent_harness_send_message_route.py",
+        "F401",
+        "'flask.Response' imported but unused"
+      ],
+      "count": 1
+    },
+    {
+      "key": [
+        "tests/test_agent_harness_send_message_route.py",
+        "F401",
+        "'flask.jsonify' imported but unused"
+      ],
+      "count": 1
+    },
+    {
+      "key": [
+        "tests/test_agent_plan_api.py",
+        "E131",
+        "continuation line unaligned for hanging indent"
+      ],
+      "count": 1
+    },
+    {
+      "key": [
+        "tests/test_agent_plan_api.py",
+        "E731",
+        "do not assign a lambda expression, use a def"
+      ],
+      "count": 1
+    },
+    {
+      "key": [
+        "tests/test_agent_plan_api.py",
+        "F401",
+        "'models.db as child_db_module' imported but unused"
+      ],
+      "count": 2
+    },
+    {
+      "key": [
+        "tests/test_agent_task_center_bridge.py",
+        "E123",
+        "closing bracket does not match indentation of opening bracket's line"
+      ],
+      "count": 1
+    },
+    {
+      "key": [
+        "tests/test_agent_task_center_bridge.py",
+        "E131",
+        "continuation line unaligned for hanging indent"
+      ],
+      "count": 1
+    },
+    {
+      "key": [
+        "tests/test_agent_task_center_bridge.py",
+        "F811",
+        "redefinition of unused 'wrapped_execution_runner' from line 84"
+      ],
+      "count": 1
+    },
+    {
+      "key": [
+        "tests/test_alert_api.py",
+        "E302",
+        "expected 2 blank lines, found 1"
+      ],
+      "count": 1
+    },
+    {
+      "key": [
+        "tests/test_alert_api.py",
+        "F401",
+        "'unittest.mock.MagicMock' imported but unused"
+      ],
+      "count": 1
+    },
+    {
+      "key": [
+        "tests/test_anomaly_detection.py",
+        "F401",
+        "'datetime.timedelta' imported but unused"
+      ],
+      "count": 1
+    },
+    {
+      "key": [
+        "tests/test_anomaly_detection.py",
+        "F401",
+        "'json' imported but unused"
+      ],
+      "count": 1
+    },
+    {
+      "key": [
+        "tests/test_anomaly_detection.py",
+        "F401",
+        "'tempfile' imported but unused"
+      ],
+      "count": 1
+    },
+    {
+      "key": [
+        "tests/test_anomaly_detection.py",
+        "F401",
+        "'threading' imported but unused"
+      ],
+      "count": 1
+    },
+    {
+      "key": [
+        "tests/test_anomaly_detection.py",
+        "F401",
+        "'unittest.mock.MagicMock' imported but unused"
+      ],
+      "count": 1
+    },
+    {
+      "key": [
+        "tests/test_anomaly_detection.py",
+        "F401",
+        "'unittest.mock.patch' imported but unused"
+      ],
+      "count": 1
+    },
+    {
+      "key": [
+        "tests/test_anomaly_detector_workload_merge.py",
+        "F401",
+        "'services.agent_harness.proactive_signal_service' imported but unused"
+      ],
+      "count": 1
+    },
+    {
+      "key": [
+        "tests/test_anomaly_detector_workload_merge.py",
+        "F541",
+        "f-string is missing placeholders"
+      ],
+      "count": 4
+    },
+    {
+      "key": [
+        "tests/test_arthas_executor.py",
+        "W293",
+        "blank line contains whitespace"
+      ],
+      "count": 31
+    },
+    {
+      "key": [
+        "tests/test_audit_coverage_contract.py",
+        "F401",
+        "'os' imported but unused"
+      ],
+      "count": 1
+    },
+    {
+      "key": [
+        "tests/test_batch_aggregation.py",
+        "F401",
+        "'services.batch_contracts.new_idempotency_key' imported but unused"
+      ],
+      "count": 1
+    },
+    {
+      "key": [
+        "tests/test_batch_aggregation.py",
+        "F401",
+        "'services.batch_contracts.read_batch_semantics' imported but unused"
+      ],
+      "count": 1
+    },
+    {
+      "key": [
+        "tests/test_batch_e2e.py",
+        "F401",
+        "'services.batch_contracts.json_loads' imported but unused"
+      ],
+      "count": 1
+    },
+    {
+      "key": [
+        "tests/test_batch_orchestrator.py",
+        "F401",
+        "'backend.core.kubectl.KubectlExecutor' imported but unused"
+      ],
+      "count": 1
+    },
+    {
+      "key": [
+        "tests/test_batch_orchestrator.py",
+        "F401",
+        "'concurrent.futures.ThreadPoolExecutor' imported but unused"
+      ],
+      "count": 1
+    },
+    {
+      "key": [
+        "tests/test_batch_orchestrator.py",
+        "F401",
+        "'services.batch_contracts.aggregation_input_hash' imported but unused"
+      ],
+      "count": 1
+    },
+    {
+      "key": [
+        "tests/test_batch_orchestrator.py",
+        "F401",
+        "'services.batch_contracts.json_loads' imported but unused"
+      ],
+      "count": 1
+    },
+    {
+      "key": [
+        "tests/test_batch_orchestrator.py",
+        "F401",
+        "'services.batch_orchestrator.BatchOrchestrator as BO' imported but unused"
+      ],
+      "count": 1
+    },
+    {
+      "key": [
+        "tests/test_batch_orchestrator.py",
+        "F401",
+        "'services.batch_orchestrator.BatchRegistry' imported but unused"
+      ],
+      "count": 1
+    },
+    {
+      "key": [
+        "tests/test_batch_orchestrator.py",
+        "F841",
+        "local variable 'codes' is assigned to but never used"
+      ],
+      "count": 1
+    },
+    {
+      "key": [
+        "tests/test_batch_schema_no_ddl.py",
+        "F401",
+        "'json' imported but unused"
+      ],
+      "count": 1
+    },
+    {
+      "key": [
+        "tests/test_capability_registry.py",
+        "E126",
+        "continuation line over-indented for hanging indent"
+      ],
+      "count": 1
+    },
+    {
+      "key": [
+        "tests/test_capability_registry.py",
+        "E131",
+        "continuation line unaligned for hanging indent"
+      ],
+      "count": 1
+    },
+    {
+      "key": [
+        "tests/test_cleanup_service.py",
+        "E128",
+        "continuation line under-indented for visual indent"
+      ],
+      "count": 1
+    },
+    {
+      "key": [
+        "tests/test_cleanup_service.py",
+        "W291",
+        "trailing whitespace"
+      ],
+      "count": 2
+    },
+    {
+      "key": [
+        "tests/test_cleanup_ui_refresh.py",
+        "E128",
+        "continuation line under-indented for visual indent"
+      ],
+      "count": 8
+    },
+    {
+      "key": [
+        "tests/test_cleanup_ui_refresh.py",
+        "W291",
+        "trailing whitespace"
+      ],
+      "count": 1
+    },
+    {
+      "key": [
+        "tests/test_cleanup_ui_refresh.py",
+        "W293",
+        "blank line contains whitespace"
+      ],
+      "count": 8
+    },
+    {
+      "key": [
+        "tests/test_connection_center_enhancements.py",
+        "E126",
+        "continuation line over-indented for hanging indent"
+      ],
+      "count": 1
+    },
+    {
+      "key": [
+        "tests/test_connection_center_enhancements.py",
+        "F401",
+        "'json' imported but unused"
+      ],
+      "count": 1
+    },
+    {
+      "key": [
+        "tests/test_connection_center_enhancements.py",
+        "F401",
+        "'unittest.mock.PropertyMock' imported but unused"
+      ],
+      "count": 1
+    },
+    {
+      "key": [
+        "tests/test_connection_center_enhancements.py",
+        "F401",
+        "'unittest.mock.patch' imported but unused"
+      ],
+      "count": 1
+    },
+    {
+      "key": [
+        "tests/test_connection_center_enhancements.py",
+        "F841",
+        "local variable 'is_admin' is assigned to but never used"
+      ],
+      "count": 1
+    },
+    {
+      "key": [
+        "tests/test_connection_center_enhancements.py",
+        "F841",
+        "local variable 'now_str' is assigned to but never used"
+      ],
+      "count": 1
+    },
+    {
+      "key": [
+        "tests/test_connection_cleanup_and_sync.py",
+        "E128",
+        "continuation line under-indented for visual indent"
+      ],
+      "count": 9
+    },
+    {
+      "key": [
+        "tests/test_connection_cleanup_and_sync.py",
+        "W293",
+        "blank line contains whitespace"
+      ],
+      "count": 10
+    },
+    {
+      "key": [
+        "tests/test_connection_data_empty_fields_fix.py",
+        "E128",
+        "continuation line under-indented for visual indent"
+      ],
+      "count": 9
+    },
+    {
+      "key": [
+        "tests/test_connection_data_empty_fields_fix.py",
+        "W293",
+        "blank line contains whitespace"
+      ],
+      "count": 6
+    },
+    {
+      "key": [
+        "tests/test_connection_health_and_isolation.py",
+        "E128",
+        "continuation line under-indented for visual indent"
+      ],
+      "count": 10
+    },
+    {
+      "key": [
+        "tests/test_connection_health_and_isolation.py",
+        "W293",
+        "blank line contains whitespace"
+      ],
+      "count": 18
+    },
+    {
+      "key": [
+        "tests/test_connection_history_load_priority.py",
+        "E128",
+        "continuation line under-indented for visual indent"
+      ],
+      "count": 9
+    },
+    {
+      "key": [
+        "tests/test_connection_history_load_priority.py",
+        "W293",
+        "blank line contains whitespace"
+      ],
+      "count": 11
+    },
+    {
+      "key": [
+        "tests/test_connection_page_markup.py",
+        "W292",
+        "no newline at end of file"
+      ],
+      "count": 1
+    },
+    {
+      "key": [
+        "tests/test_connection_page_routes.py",
+        "W292",
+        "no newline at end of file"
+      ],
+      "count": 1
+    },
+    {
+      "key": [
+        "tests/test_connection_refresh_persistence.py",
+        "E128",
+        "continuation line under-indented for visual indent"
+      ],
+      "count": 6
+    },
+    {
+      "key": [
+        "tests/test_connection_refresh_persistence.py",
+        "W293",
+        "blank line contains whitespace"
+      ],
+      "count": 4
+    },
+    {
+      "key": [
+        "tests/test_connection_state_manager.py",
+        "F401",
+        "'os' imported but unused"
+      ],
+      "count": 1
+    },
+    {
+      "key": [
+        "tests/test_connection_state_manager.py",
+        "F401",
+        "'sqlite3' imported but unused"
+      ],
+      "count": 1
+    },
+    {
+      "key": [
+        "tests/test_connection_state_manager.py",
+        "F401",
+        "'time' imported but unused"
+      ],
+      "count": 1
+    },
+    {
+      "key": [
+        "tests/test_connection_state_persistence.py",
+        "E128",
+        "continuation line under-indented for visual indent"
+      ],
+      "count": 9
+    },
+    {
+      "key": [
+        "tests/test_connection_state_persistence.py",
+        "W293",
+        "blank line contains whitespace"
+      ],
+      "count": 11
+    },
+    {
+      "key": [
+        "tests/test_connections_fields_completeness.py",
+        "E128",
+        "continuation line under-indented for visual indent"
+      ],
+      "count": 6
+    },
+    {
+      "key": [
+        "tests/test_connections_fields_completeness.py",
+        "W291",
+        "trailing whitespace"
+      ],
+      "count": 2
+    },
+    {
+      "key": [
+        "tests/test_connections_fields_completeness.py",
+        "W293",
+        "blank line contains whitespace"
+      ],
+      "count": 21
+    },
+    {
+      "key": [
+        "tests/test_container_name_field_mapping.py",
+        "E128",
+        "continuation line under-indented for visual indent"
+      ],
+      "count": 5
+    },
+    {
+      "key": [
+        "tests/test_container_name_field_mapping.py",
+        "W293",
+        "blank line contains whitespace"
+      ],
+      "count": 13
+    },
+    {
+      "key": [
+        "tests/test_cpu_profiler_confirmation.py",
+        "E301",
+        "expected 1 blank line, found 0"
+      ],
+      "count": 1
+    },
+    {
+      "key": [
+        "tests/test_database_authority_schema.py",
+        "E302",
+        "expected 2 blank lines, found 0"
+      ],
+      "count": 1
+    },
+    {
+      "key": [
+        "tests/test_database_authority_schema.py",
+        "F401",
+        "'flask.Flask' imported but unused"
+      ],
+      "count": 1
+    },
+    {
+      "key": [
+        "tests/test_database_authority_schema.py",
+        "F401",
+        "'types.SimpleNamespace' imported but unused"
+      ],
+      "count": 1
+    },
+    {
+      "key": [
+        "tests/test_db_singletons_helper.py",
+        "F401",
+        "'tests.db_singletons.reset_db_singletons' imported but unused"
+      ],
+      "count": 1
+    },
+    {
+      "key": [
+        "tests/test_diagnosis.py",
+        "E303",
+        "too many blank lines (3)"
+      ],
+      "count": 1
+    },
+    {
+      "key": [
+        "tests/test_diagnosis.py",
+        "E305",
+        "expected 2 blank lines after class or function definition, found 3"
+      ],
+      "count": 1
+    },
+    {
+      "key": [
+        "tests/test_diagnosis.py",
+        "F401",
+        "'backend.core.arthas_executor._execution_store_lock' imported but unused"
+      ],
+      "count": 1
+    },
+    {
+      "key": [
+        "tests/test_diagnosis_core.py",
+        "W293",
+        "blank line contains whitespace"
+      ],
+      "count": 35
+    },
+    {
+      "key": [
+        "tests/test_diagnosis_frontend.py",
+        "E127",
+        "continuation line over-indented for visual indent"
+      ],
+      "count": 1
+    },
+    {
+      "key": [
+        "tests/test_diagnosis_frontend.py",
+        "F401",
+        "'json' imported but unused"
+      ],
+      "count": 1
+    },
+    {
+      "key": [
+        "tests/test_diagnosis_frontend.py",
+        "F401",
+        "'os' imported but unused"
+      ],
+      "count": 1
+    },
+    {
+      "key": [
+        "tests/test_diagnosis_frontend.py",
+        "F401",
+        "'sys' imported but unused"
+      ],
+      "count": 1
+    },
+    {
+      "key": [
+        "tests/test_diagnosis_frontend.py",
+        "F841",
+        "local variable 'center_content' is assigned to but never used"
+      ],
+      "count": 1
+    },
+    {
+      "key": [
+        "tests/test_diagnosis_integration.py",
+        "F401",
+        "'json' imported but unused"
+      ],
+      "count": 1
+    },
+    {
+      "key": [
+        "tests/test_diagnosis_integration.py",
+        "F401",
+        "'re' imported but unused"
+      ],
+      "count": 1
+    },
+    {
+      "key": [
+        "tests/test_diagnosis_integration.py",
+        "F401",
+        "'sys' imported but unused"
+      ],
+      "count": 1
+    },
+    {
+      "key": [
+        "tests/test_diagnosis_overview_frontend.py",
+        "E122",
+        "continuation line missing indentation or outdented"
+      ],
+      "count": 1
+    },
+    {
+      "key": [
+        "tests/test_diagnosis_report_versions.py",
+        "E302",
+        "expected 2 blank lines, found 1"
+      ],
+      "count": 1
+    },
+    {
+      "key": [
+        "tests/test_diagnosis_role_configs.py",
+        "E701",
+        "multiple statements on one line (colon)"
+      ],
+      "count": 5
+    },
+    {
+      "key": [
+        "tests/test_diagnosis_role_configs.py",
+        "E702",
+        "multiple statements on one line (semicolon)"
+      ],
+      "count": 12
+    },
+    {
+      "key": [
+        "tests/test_diagnosis_role_framework.py",
+        "E301",
+        "expected 1 blank line, found 0"
+      ],
+      "count": 1
+    },
+    {
+      "key": [
+        "tests/test_diagnosis_role_framework.py",
+        "E306",
+        "expected 1 blank line before a nested definition, found 0"
+      ],
+      "count": 1
+    },
+    {
+      "key": [
+        "tests/test_diagnosis_role_framework.py",
+        "E704",
+        "multiple statements on one line (def)"
+      ],
+      "count": 2
+    },
+    {
+      "key": [
+        "tests/test_diagnosis_workbench_interaction.py",
+        "F401",
+        "'pathlib.Path' imported but unused"
+      ],
+      "count": 1
+    },
+    {
+      "key": [
+        "tests/test_hotfix_arthas_api.py",
+        "E128",
+        "continuation line under-indented for visual indent"
+      ],
+      "count": 9
+    },
+    {
+      "key": [
+        "tests/test_hotfix_arthas_api.py",
+        "F401",
+        "'re' imported but unused"
+      ],
+      "count": 1
+    },
+    {
+      "key": [
+        "tests/test_hotfix_arthas_api.py",
+        "W293",
+        "blank line contains whitespace"
+      ],
+      "count": 7
+    },
+    {
+      "key": [
+        "tests/test_hotfix_blueprint_registration.py",
+        "W293",
+        "blank line contains whitespace"
+      ],
+      "count": 13
+    },
+    {
+      "key": [
+        "tests/test_hotfix_connection_behavior.py",
+        "F401",
+        "'types.SimpleNamespace' imported but unused"
+      ],
+      "count": 1
+    },
+    {
+      "key": [
+        "tests/test_hotfix_connection_id_fix.py",
+        "E128",
+        "continuation line under-indented for visual indent"
+      ],
+      "count": 1
+    },
+    {
+      "key": [
+        "tests/test_hotfix_connection_id_fix.py",
+        "W291",
+        "trailing whitespace"
+      ],
+      "count": 1
+    },
+    {
+      "key": [
+        "tests/test_hotfix_connection_id_fix.py",
+        "W293",
+        "blank line contains whitespace"
+      ],
+      "count": 10
+    },
+    {
+      "key": [
+        "tests/test_hotfix_panel_scroll.py",
+        "E128",
+        "continuation line under-indented for visual indent"
+      ],
+      "count": 10
+    },
+    {
+      "key": [
+        "tests/test_hotfix_panel_scroll.py",
+        "W293",
+        "blank line contains whitespace"
+      ],
+      "count": 11
+    },
+    {
+      "key": [
+        "tests/test_hotfix_save_button_visibility.py",
+        "E128",
+        "continuation line under-indented for visual indent"
+      ],
+      "count": 11
+    },
+    {
+      "key": [
+        "tests/test_hotfix_save_button_visibility.py",
+        "W293",
+        "blank line contains whitespace"
+      ],
+      "count": 13
+    },
+    {
+      "key": [
+        "tests/test_hotfix_save_edit.py",
+        "E128",
+        "continuation line under-indented for visual indent"
+      ],
+      "count": 13
+    },
+    {
+      "key": [
+        "tests/test_hotfix_save_edit.py",
+        "F401",
+        "'re' imported but unused"
+      ],
+      "count": 1
+    },
+    {
+      "key": [
+        "tests/test_hotfix_save_edit.py",
+        "W293",
+        "blank line contains whitespace"
+      ],
+      "count": 10
+    },
+    {
+      "key": [
+        "tests/test_hotfix_ui_fix.py",
+        "W293",
+        "blank line contains whitespace"
+      ],
+      "count": 4
+    },
+    {
+      "key": [
+        "tests/test_intelligent_diagnosis_workbench.py",
+        "E303",
+        "too many blank lines (2)"
+      ],
+      "count": 1
+    },
+    {
+      "key": [
+        "tests/test_intelligent_diagnosis_workbench.py",
+        "F841",
+        "local variable 'agent' is assigned to but never used"
+      ],
+      "count": 1
+    },
+    {
+      "key": [
+        "tests/test_jad_enables_compile.py",
+        "E128",
+        "continuation line under-indented for visual indent"
+      ],
+      "count": 6
+    },
+    {
+      "key": [
+        "tests/test_jad_enables_compile.py",
+        "F401",
+        "'re' imported but unused"
+      ],
+      "count": 1
+    },
+    {
+      "key": [
+        "tests/test_jad_enables_compile.py",
+        "W293",
+        "blank line contains whitespace"
+      ],
+      "count": 5
+    },
+    {
+      "key": [
+        "tests/test_jad_file_naming.py",
+        "E128",
+        "continuation line under-indented for visual indent"
+      ],
+      "count": 5
+    },
+    {
+      "key": [
+        "tests/test_jad_file_naming.py",
+        "F401",
+        "'re' imported but unused"
+      ],
+      "count": 1
+    },
+    {
+      "key": [
+        "tests/test_jad_file_naming.py",
+        "W293",
+        "blank line contains whitespace"
+      ],
+      "count": 7
+    },
+    {
+      "key": [
+        "tests/test_last_active_time_display.py",
+        "E128",
+        "continuation line under-indented for visual indent"
+      ],
+      "count": 13
+    },
+    {
+      "key": [
+        "tests/test_last_active_time_display.py",
+        "F401",
+        "'re' imported but unused"
+      ],
+      "count": 1
+    },
+    {
+      "key": [
+        "tests/test_last_active_time_display.py",
+        "W293",
+        "blank line contains whitespace"
+      ],
+      "count": 8
+    },
+    {
+      "key": [
+        "tests/test_mc_upload_fix.py",
+        "E128",
+        "continuation line under-indented for visual indent"
+      ],
+      "count": 15
+    },
+    {
+      "key": [
+        "tests/test_mc_upload_fix.py",
+        "W293",
+        "blank line contains whitespace"
+      ],
+      "count": 21
+    },
+    {
+      "key": [
+        "tests/test_mcp_profiler_confirmation.py",
+        "E303",
+        "too many blank lines (3)"
+      ],
+      "count": 1
+    },
+    {
+      "key": [
+        "tests/test_method_diagnosis_templates.py",
+        "E302",
+        "expected 2 blank lines, found 1"
+      ],
+      "count": 1
+    },
+    {
+      "key": [
+        "tests/test_method_diagnosis_templates.py",
+        "E305",
+        "expected 2 blank lines after class or function definition, found 1"
+      ],
+      "count": 1
+    },
+    {
+      "key": [
+        "tests/test_method_diagnosis_templates.py",
+        "E401",
+        "multiple imports on one line"
+      ],
+      "count": 1
+    },
+    {
+      "key": [
+        "tests/test_multi_conn_selector.py",
+        "F401",
+        "'re' imported but unused"
+      ],
+      "count": 1
+    },
+    {
+      "key": [
+        "tests/test_multi_conn_selector.py",
+        "W293",
+        "blank line contains whitespace"
+      ],
+      "count": 3
+    },
+    {
+      "key": [
+        "tests/test_no_duplicate_variables.py",
+        "E128",
+        "continuation line under-indented for visual indent"
+      ],
+      "count": 6
+    },
+    {
+      "key": [
+        "tests/test_no_duplicate_variables.py",
+        "W293",
+        "blank line contains whitespace"
+      ],
+      "count": 7
+    },
+    {
+      "key": [
+        "tests/test_page_init_from_database.py",
+        "E128",
+        "continuation line under-indented for visual indent"
+      ],
+      "count": 9
+    },
+    {
+      "key": [
+        "tests/test_page_init_from_database.py",
+        "W293",
+        "blank line contains whitespace"
+      ],
+      "count": 10
+    },
+    {
+      "key": [
+        "tests/test_phase5_services.py",
+        "F401",
+        "'api.connection_detail.connection_detail_bp' imported but unused"
+      ],
+      "count": 1
+    },
+    {
+      "key": [
+        "tests/test_phase5_services.py",
+        "F401",
+        "'datetime.timezone' imported but unused"
+      ],
+      "count": 1
+    },
+    {
+      "key": [
+        "tests/test_phase5_services.py",
+        "F401",
+        "'time' imported but unused"
+      ],
+      "count": 1
+    },
+    {
+      "key": [
+        "tests/test_phase5_services.py",
+        "F401",
+        "'unittest.mock.call' imported but unused"
+      ],
+      "count": 1
+    },
+    {
+      "key": [
+        "tests/test_phase5_services.py",
+        "F841",
+        "local variable 'svc' is assigned to but never used"
+      ],
+      "count": 2
+    },
+    {
+      "key": [
+        "tests/test_port_allocator.py",
+        "F401",
+        "'backend.core.port_allocator.PF_MAX_PORT' imported but unused"
+      ],
+      "count": 1
+    },
+    {
+      "key": [
+        "tests/test_proactive_replan_recovery.py",
+        "F401",
+        "'hashlib' imported but unused"
+      ],
+      "count": 1
+    },
+    {
+      "key": [
+        "tests/test_proactive_replan_recovery.py",
+        "F401",
+        "'services.agent_harness.report_context.load_current_plan' imported but unused"
+      ],
+      "count": 1
+    },
+    {
+      "key": [
+        "tests/test_proactive_signal_service.py",
+        "E731",
+        "do not assign a lambda expression, use a def"
+      ],
+      "count": 1
+    },
+    {
+      "key": [
+        "tests/test_proactive_task_center_execution.py",
+        "F401",
+        "'types.SimpleNamespace' imported but unused"
+      ],
+      "count": 1
+    },
+    {
+      "key": [
+        "tests/test_proactive_task_center_execution.py",
+        "F841",
+        "local variable 'scope' is assigned to but never used"
+      ],
+      "count": 1
+    },
+    {
+      "key": [
+        "tests/test_role_capability_binding.py",
+        "F841",
+        "local variable 'candidates' is assigned to but never used"
+      ],
+      "count": 1
+    },
+    {
+      "key": [
+        "tests/test_runtime_info_null_safety.py",
+        "E128",
+        "continuation line under-indented for visual indent"
+      ],
+      "count": 6
+    },
+    {
+      "key": [
+        "tests/test_runtime_info_null_safety.py",
+        "E226",
+        "missing whitespace around arithmetic operator"
+      ],
+      "count": 1
+    },
+    {
+      "key": [
+        "tests/test_runtime_info_null_safety.py",
+        "E302",
+        "expected 2 blank lines, found 1"
+      ],
+      "count": 1
+    },
+    {
+      "key": [
+        "tests/test_runtime_info_null_safety.py",
+        "E305",
+        "expected 2 blank lines after class or function definition, found 1"
+      ],
+      "count": 1
+    },
+    {
+      "key": [
+        "tests/test_runtime_info_null_safety.py",
+        "W293",
+        "blank line contains whitespace"
+      ],
+      "count": 7
+    },
+    {
+      "key": [
+        "tests/test_skill_registry.py",
+        "E722",
+        "do not use bare 'except'"
+      ],
+      "count": 1
+    },
+    {
+      "key": [
+        "tests/test_system_design_db_contract.py",
+        "F401",
+        "'os' imported but unused"
+      ],
+      "count": 1
+    },
+    {
+      "key": [
+        "tests/test_system_design_db_contract.py",
+        "F401",
+        "'sqlite3' imported but unused"
+      ],
+      "count": 1
+    },
+    {
+      "key": [
+        "tests/test_task_center_evidence_adapter.py",
+        "W391",
+        "blank line at end of file"
+      ],
+      "count": 1
+    },
+    {
+      "key": [
+        "tests/test_task_center_evidence_redrive_api.py",
+        "F401",
+        "'flask_login.login_user' imported but unused"
+      ],
+      "count": 1
+    },
+    {
+      "key": [
+        "tests/test_task_center_toolchain.py",
+        "F401",
+        "'services.task_execution_gateway as execution_gateway' imported but unused"
+      ],
+      "count": 1
+    },
+    {
+      "key": [
+        "tests/test_two_step_connection_expose.py",
+        "E128",
+        "continuation line under-indented for visual indent"
+      ],
+      "count": 10
+    },
+    {
+      "key": [
+        "tests/test_two_step_connection_expose.py",
+        "F401",
+        "'re' imported but unused"
+      ],
+      "count": 1
+    },
+    {
+      "key": [
+        "tests/test_two_step_connection_expose.py",
+        "W291",
+        "trailing whitespace"
+      ],
+      "count": 1
+    },
+    {
+      "key": [
+        "tests/test_two_step_connection_expose.py",
+        "W293",
+        "blank line contains whitespace"
+      ],
+      "count": 9
+    },
+    {
+      "key": [
+        "tests/test_two_step_connection_fixes.py",
+        "E128",
+        "continuation line under-indented for visual indent"
+      ],
+      "count": 16
+    },
+    {
+      "key": [
+        "tests/test_two_step_connection_fixes.py",
+        "F401",
+        "'re' imported but unused"
+      ],
+      "count": 1
+    },
+    {
+      "key": [
+        "tests/test_two_step_connection_fixes.py",
+        "W293",
+        "blank line contains whitespace"
+      ],
+      "count": 15
+    },
+    {
+      "key": [
+        "tests/test_two_step_state_separation.py",
+        "E128",
+        "continuation line under-indented for visual indent"
+      ],
+      "count": 10
+    },
+    {
+      "key": [
+        "tests/test_two_step_state_separation.py",
+        "F401",
+        "'re' imported but unused"
+      ],
+      "count": 1
+    },
+    {
+      "key": [
+        "tests/test_two_step_state_separation.py",
+        "W293",
+        "blank line contains whitespace"
+      ],
+      "count": 7
+    },
+    {
+      "key": [
+        "tools/demo_diagnosis_agent.py",
+        "E226",
+        "missing whitespace around arithmetic operator"
+      ],
+      "count": 8
+    },
+    {
+      "key": [
+        "tools/demo_diagnosis_agent.py",
+        "F401",
+        "'os' imported but unused"
+      ],
+      "count": 1
+    },
+    {
+      "key": [
+        "tools/demo_diagnosis_agent.py",
+        "W293",
+        "blank line contains whitespace"
+      ],
+      "count": 21
+    },
+    {
+      "key": [
+        "tools/test_agent_sdk.py",
+        "E226",
+        "missing whitespace around arithmetic operator"
+      ],
+      "count": 8
+    },
+    {
+      "key": [
+        "tools/test_agent_sdk.py",
+        "E302",
+        "expected 2 blank lines, found 1"
+      ],
+      "count": 1
+    },
+    {
+      "key": [
+        "tools/test_agent_sdk.py",
+        "F401",
+        "'claude_agent_sdk.SdkMcpTool' imported but unused"
+      ],
+      "count": 1
+    },
+    {
+      "key": [
+        "tools/test_agent_sdk.py",
+        "F401",
+        "'claude_agent_sdk.query' imported but unused"
+      ],
+      "count": 1
+    },
+    {
+      "key": [
+        "tools/test_agent_sdk.py",
+        "F401",
+        "'claude_agent_sdk.tool' imported but unused"
+      ],
+      "count": 1
+    },
+    {
+      "key": [
+        "tools/test_agent_sdk.py",
+        "F401",
+        "'codebuddy_agent_sdk.AssistantMessage' imported but unused"
+      ],
+      "count": 1
+    },
+    {
+      "key": [
+        "tools/test_agent_sdk.py",
+        "F401",
+        "'codebuddy_agent_sdk.TextBlock' imported but unused"
+      ],
+      "count": 1
+    },
+    {
+      "key": [
+        "tools/test_agent_sdk.py",
+        "F401",
+        "'codebuddy_agent_sdk.query' imported but unused"
+      ],
+      "count": 1
+    },
+    {
+      "key": [
+        "tools/test_agent_sdk.py",
+        "W293",
+        "blank line contains whitespace"
+      ],
+      "count": 17
+    },
+    {
+      "key": [
+        "tools/test_diagnosis_tools.py",
+        "E226",
+        "missing whitespace around arithmetic operator"
+      ],
+      "count": 10
+    },
+    {
+      "key": [
+        "tools/test_diagnosis_tools.py",
+        "F541",
+        "f-string is missing placeholders"
+      ],
+      "count": 3
+    },
+    {
+      "key": [
+        "tools/test_diagnosis_tools.py",
+        "W293",
+        "blank line contains whitespace"
+      ],
+      "count": 17
+    }
+  ],
+  "flake8_args": [
+    "--max-line-length=120",
+    "--ignore=E501,W503,E402,W504"
+  ],
+  "paths": [
+    "models/db.py",
+    "models/schema.py",
+    "services/startup_preflight.py",
+    "tools",
+    "tests"
+  ]
+}
