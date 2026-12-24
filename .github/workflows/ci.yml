@@ -160,12 +160,15 @@ jobs:
           python-version: '3.11'
       - name: Build and smoke builtin image
         run: make docker-smoke-builtin IMAGE=k8s-arthas-tool:phase65 DOCKER_PORT=5005
+      - name: Prepare SBOM output directory
+        run: mkdir -p sbom
       - name: Generate SBOM (SPDX)
         uses: anchore/sbom-action@v0
         with:
           image: k8s-arthas-tool:phase65
           format: spdx-json
           output-file: sbom/k8s-arthas-tool-phase65.spdx.json
+          upload-artifact: false
       - name: Scan image for fixable CRITICAL vulnerabilities
         run: |
           trivy image --exit-code 1 --severity CRITICAL --ignore-unfixed \
