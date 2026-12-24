@@ -164,11 +164,16 @@ jobs:
         run: mkdir -p sbom
       - name: Generate SBOM (SPDX)
         uses: anchore/sbom-action@v0
+        env:
+          # Surface syft's own stderr; the action otherwise reports only exit code 1.
+          SYFT_LOG_LEVEL: debug
+          ACTIONS_STEP_DEBUG: true
         with:
           image: k8s-arthas-tool:phase65
           format: spdx-json
           output-file: sbom/k8s-arthas-tool-phase65.spdx.json
           upload-artifact: false
+          upload-release-assets: false
       - name: Scan image for fixable CRITICAL vulnerabilities
         run: |
           trivy image --exit-code 1 --severity CRITICAL --ignore-unfixed \
