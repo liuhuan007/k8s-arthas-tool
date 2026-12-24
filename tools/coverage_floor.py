@@ -96,7 +96,9 @@ def main(argv: list[str] | None = None) -> int:
     mode.add_argument("--update-floor", action="store_true")
     parser.add_argument("--scope", action="append", help="repeatable; defaults to the governed core")
     options = parser.parse_args(argv)
-    scopes = options.scope or DEFAULT_SCOPES
+    # `make cov` passes COV_SCOPE as one comma-joined value; a single
+    # `--cov=a,b,c` would be treated by coverage as one non-existent module.
+    scopes = [s for value in (options.scope or DEFAULT_SCOPES) for s in value.split(",") if s]
 
     floors = _load_floor()
     if options.check and not floors:

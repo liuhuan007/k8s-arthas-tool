@@ -83,3 +83,23 @@ class TestFailClosed:
         monkeypatch.setattr(cf, "_suite_failed", lambda: False)
 
         assert cf.main(["--check", "--scope", "models"]) == 0
+
+    def test_comma_joined_scope_is_split_into_separate_scopes(self, floor, monkeypatch):
+        """`make cov` passes COV_SCOPE as one comma-joined --scope value.
+
+        If it is not split, pytest-cov receives `--cov=a,b,c` as a single
+        module name, collects nothing and the gate has no report to judge.
+        """
+        seen = {}
+
+        def _fake_run_cov(scopes):
+            seen["scopes"] = scopes
+            return {scope: 55.0 for scope in scopes}
+
+        monkeypatch.setattr(cf, "_run_cov", _fake_run_cov)
+        monkeypatch.setattr(cf, "_suite_failed", lambda: False)
+
+        code = cf.main(["--check", "--scope", "api,models"])
+
+        assert code == 0
+        assert seen["scopes"] == ["api", "models"]
