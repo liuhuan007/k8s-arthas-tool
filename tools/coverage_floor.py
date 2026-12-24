@@ -48,16 +48,25 @@ def _aggregate(scopes: list[str], data: dict) -> dict[str, float]:
 def _run_cov(scopes: list[str]) -> dict[str, float]:
     global _SUITE_FAILED
     (ROOT / "tmp").mkdir(exist_ok=True)
+    # Absolute path: pytest-cov resolves a relative report path against its own
+    # cwd, which is not guaranteed to equal ROOT on every runner. Read and write
+    # must agree byte for byte.
+    report = ROOT / "tmp" / "coverage.json"
     command = [
         sys.executable, "-m", "pytest", "tests/", "-q", "-p", "no:cacheprovider",
         *[f"--cov={scope}" for scope in scopes],
-        "--cov-report=json:tmp/coverage.json",
+        # as_posix(): a Windows drive colon in "json:E:\..." could be mis-split.
+        f"--cov-report=json:{report.as_posix()}",
     ]
     result = subprocess.run(command, cwd=ROOT)
     _SUITE_FAILED = result.returncode != 0
     if result.returncode not in (0, 1):
         raise SystemExit(f"pytest exited {result.returncode}")
-    data = json.loads((ROOT / "tmp" / "coverage.json").read_text(encoding="utf-8"))
+    if not report.exists():
+        raise SystemExit(
+            f"pytest-cov did not write {report}; refusing to judge coverage without a report"
+        )
+    data = json.loads(report.read_text(encoding="utf-8"))
     return _aggregate(scopes, data)
 
 
