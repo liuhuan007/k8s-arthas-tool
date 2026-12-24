@@ -160,25 +160,26 @@ jobs:
           python-version: '3.11'
       - name: Build and smoke builtin image
         run: make docker-smoke-builtin IMAGE=k8s-arthas-tool:phase65 DOCKER_PORT=5005
+      - name: Export image to an archive
+        # syft and trivy resolve images via stereoscope, which prefers containerd
+        # on current ubuntu runners and fails with "permission denied" on its
+        # socket; scanning an exported archive sidesteps the daemon entirely.
+        run: docker save k8s-arthas-tool:phase65-builtin -o /tmp/k8s-arthas-tool-phase65-builtin.tar
       - name: Prepare SBOM output directory
         run: mkdir -p sbom
       - name: Generate SBOM (SPDX)
         uses: anchore/sbom-action@v0
-        env:
-          # Surface syft's own stderr; the action otherwise reports only exit code 1.
-          SYFT_LOG_LEVEL: debug
-          ACTIONS_STEP_DEBUG: true
         with:
-          image: k8s-arthas-tool:phase65
+          image: docker-archive:/tmp/k8s-arthas-tool-phase65-builtin.tar
           format: spdx-json
           output-file: sbom/k8s-arthas-tool-phase65.spdx.json
           upload-artifact: false
           upload-release-assets: false
       - name: Scan image for fixable CRITICAL vulnerabilities
         run: |
-          trivy image --exit-code 1 --severity CRITICAL --ignore-unfixed \
-            --output trivy-report.json --format json k8s-arthas-tool:phase65 \
-            || { echo "::error::trivy found fixable CRITICAL vulnerabilities"; trivy image --severity CRITICAL --ignore-unfixed k8s-arthas-tool:phase65; exit 1; }
+          trivy image --exit-code 1 --severity CRITICAL --ignore-unfixed --input /tmp/k8s-arthas-tool-phase65-builtin.tar \
+            --output trivy-report.json --format json \
+            || { echo "::error::trivy found fixable CRITICAL vulnerabilities"; trivy image --severity CRITICAL --ignore-unfixed --input /tmp/k8s-arthas-tool-phase65-builtin.tar; exit 1; }
       - name: Validate Kubernetes manifest (client dry-run, no cluster)
         run: kubectl apply --dry-run=client -f deploy/k8s/phase65-single-instance.yaml
       - name: Upload SBOM and scan report

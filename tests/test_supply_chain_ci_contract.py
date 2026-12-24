@@ -14,7 +14,10 @@ def _jobs():
 
 def _step_texts(job_name):
     steps = _jobs()[job_name]["steps"]
-    return "\n".join(str(s.get("run", "")) + "\n" + str(s.get("uses", "")) for s in steps)
+    return "\n".join(
+        "\n".join([str(s.get("run", "")), str(s.get("uses", "")), str(s.get("with", ""))])
+        for s in steps
+    )
 
 
 def test_builtin_image_job_generates_sbom_and_scans_it():
@@ -22,8 +25,12 @@ def test_builtin_image_job_generates_sbom_and_scans_it():
     assert "anchore/sbom-action@v" in text, "SBOM must use the real anchore/sbom-action"
     assert "syft-action" not in text, "anchore/syft-action does not exist (404); it is sbom-action"
     assert "trivy" in text, "builtin image job must scan the image with trivy"
-    # The scan must name the exact image that was built and smoked.
-    assert "k8s-arthas-tool:phase65" in text
+    # Must scan the image the smoke target actually builds (IMAGE + "-builtin"),
+    # via an exported archive: stereoscope cannot read containerd on the runner.
+    assert "k8s-arthas-tool:phase65-builtin" in text
+    assert "docker save" in text
+    assert "docker-archive:" in text
+    assert "--input" in text
 
 
 def test_trivy_fails_on_critical_findings():
@@ -32,6 +39,7 @@ def test_trivy_fails_on_critical_findings():
     assert "--exit-code 1" in trivy_line, "trivy must fail the build, not just report"
     assert "--severity CRITICAL" in trivy_line, "at minimum CRITICAL must block"
     assert "--ignore-unfixed" in trivy_line, "only fixable findings should block"
+    assert "--input" in trivy_line, "trivy must scan the archive, not resolve via the daemon"
 
 
 def test_sbom_is_uploaded_as_an_artifact():
