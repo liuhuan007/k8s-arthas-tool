@@ -1,5 +1,4 @@
 """供应链收尾契约：CI 必须生成 SBOM、扫描镜像、校验 k8s 清单。"""
-import re
 from pathlib import Path
 
 import yaml
@@ -28,7 +27,7 @@ def test_builtin_image_job_generates_sbom_and_scans_it():
 
 def test_trivy_fails_on_critical_findings():
     text = _step_texts("docker-builtin")
-    trivy_line = next(l for l in text.splitlines() if "trivy image" in l)
+    trivy_line = next(line for line in text.splitlines() if "trivy image" in line)
     assert "--exit-code 1" in trivy_line, "trivy must fail the build, not just report"
     assert "--severity CRITICAL" in trivy_line, "at minimum CRITICAL must block"
     assert "--ignore-unfixed" in trivy_line, "only fixable findings should block"
