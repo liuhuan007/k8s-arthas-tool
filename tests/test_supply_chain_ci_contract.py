@@ -19,7 +19,8 @@ def _step_texts(job_name):
 
 def test_builtin_image_job_generates_sbom_and_scans_it():
     text = _step_texts("docker-builtin")
-    assert "syft" in text, "builtin image job must generate an SBOM with syft"
+    assert "anchore/sbom-action@v" in text, "SBOM must use the real anchore/sbom-action"
+    assert "syft-action" not in text, "anchore/syft-action does not exist (404); it is sbom-action"
     assert "trivy" in text, "builtin image job must scan the image with trivy"
     # The scan must name the exact image that was built and smoked.
     assert "k8s-arthas-tool:phase65" in text

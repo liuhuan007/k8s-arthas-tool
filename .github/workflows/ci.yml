@@ -161,7 +161,7 @@ jobs:
       - name: Build and smoke builtin image
         run: make docker-smoke-builtin IMAGE=k8s-arthas-tool:phase65 DOCKER_PORT=5005
       - name: Generate SBOM (SPDX)
-        uses: anchore/syft-action@v0
+        uses: anchore/sbom-action@v0
         with:
           image: k8s-arthas-tool:phase65
           format: spdx-json
