@@ -160,6 +160,28 @@ jobs:
           python-version: '3.11'
       - name: Build and smoke builtin image
         run: make docker-smoke-builtin IMAGE=k8s-arthas-tool:phase65 DOCKER_PORT=5005
+      - name: Generate SBOM (SPDX)
+        uses: anchore/syft-action@v0
+        with:
+          image: k8s-arthas-tool:phase65
+          format: spdx-json
+          output-file: sbom/k8s-arthas-tool-phase65.spdx.json
+      - name: Scan image for fixable CRITICAL vulnerabilities
+        run: |
+          trivy image --exit-code 1 --severity CRITICAL --ignore-unfixed \
+            --output trivy-report.json --format json k8s-arthas-tool:phase65 \
+            || { echo "::error::trivy found fixable CRITICAL vulnerabilities"; trivy image --severity CRITICAL --ignore-unfixed k8s-arthas-tool:phase65; exit 1; }
+      - name: Validate Kubernetes manifest (client dry-run, no cluster)
+        run: kubectl apply --dry-run=client -f deploy/k8s/phase65-single-instance.yaml
+      - name: Upload SBOM and scan report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: supply-chain-builtin
+          path: |
+            sbom/
+            trivy-report.json
+          if-no-files-found: warn
       - name: Print sanitized builtin container logs on failure
         if: failure()
         run: docker logs arthas-phase65-builtin-smoke 2>&1 | sed -E 's/(password|secret|token|authorization|cookie|connection_id)[^[:space:]]*/[REDACTED]/Ig' || true

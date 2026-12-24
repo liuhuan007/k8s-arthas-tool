@@ -1,0 +1,58 @@
+"""供应链收尾契约：CI 必须生成 SBOM、扫描镜像、校验 k8s 清单。"""
+import re
+from pathlib import Path
+
+import yaml
+
+ROOT = Path(__file__).resolve().parents[1]
+CI = ROOT / ".github" / "workflows" / "ci.yml"
+MANIFEST = ROOT / "deploy" / "k8s" / "phase65-single-instance.yaml"
+
+
+def _jobs():
+    return yaml.safe_load(CI.read_text(encoding="utf-8"))["jobs"]
+
+
+def _step_texts(job_name):
+    steps = _jobs()[job_name]["steps"]
+    return "\n".join(str(s.get("run", "")) + "\n" + str(s.get("uses", "")) for s in steps)
+
+
+def test_builtin_image_job_generates_sbom_and_scans_it():
+    text = _step_texts("docker-builtin")
+    assert "syft" in text, "builtin image job must generate an SBOM with syft"
+    assert "trivy" in text, "builtin image job must scan the image with trivy"
+    # The scan must name the exact image that was built and smoked.
+    assert "k8s-arthas-tool:phase65" in text
+
+
+def test_trivy_fails_on_critical_findings():
+    text = _step_texts("docker-builtin")
+    trivy_line = next(l for l in text.splitlines() if "trivy image" in l)
+    assert "--exit-code 1" in trivy_line, "trivy must fail the build, not just report"
+    assert "--severity CRITICAL" in trivy_line, "at minimum CRITICAL must block"
+    assert "--ignore-unfixed" in trivy_line, "only fixable findings should block"
+
+
+def test_sbom_is_uploaded_as_an_artifact():
+    job = _jobs()["docker-builtin"]
+    uploads = [s for s in job["steps"] if s.get("uses", "").startswith("actions/upload-artifact")]
+    assert uploads, "SBOM must be uploaded"
+    assert any("sbom" in str(s.get("with", {}).get("path", "")).lower() for s in uploads)
+
+
+def test_k8s_manifest_is_dry_run_in_ci():
+    text = _step_texts("docker-builtin")
+    assert "kubectl apply --dry-run=client" in text, "manifest must be validated with a client dry-run"
+    assert "deploy/k8s/phase65-single-instance.yaml" in text
+
+
+def test_manifest_passes_client_side_sanity():
+    docs = [d for d in yaml.safe_load_all(MANIFEST.read_text(encoding="utf-8")) if d]
+    kinds = [d["kind"] for d in docs]
+    assert kinds == ["PersistentVolumeClaim", "Deployment", "Service"]
+    deployment = next(d for d in docs if d["kind"] == "Deployment")
+    container = deployment["spec"]["template"]["spec"]["containers"][0]
+    assert container["image"] == "k8s-arthas-tool:phase65"
+    for key in ("readinessProbe", "livenessProbe"):
+        assert container[key]["httpGet"]["path"] == "/api/health"
