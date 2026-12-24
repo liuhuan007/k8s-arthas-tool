@@ -576,7 +576,7 @@ def test_completed_single_role_plan_matches_version_and_task_log_authority():
 
 def test_single_role_completion_audit_cites_exact_final_review_evidence():
     audit = read_document(
-        '.superpowers/sdd/agentscope-single-role-completion-audit.md'
+        'docs/release/agentscope-single-role-completion-audit.md'
     )
     exact_tests = (
         'test_missing_agentscope_distribution_imports_no_agentscope_submodule',

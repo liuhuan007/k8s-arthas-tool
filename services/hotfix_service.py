@@ -107,6 +107,11 @@ class HotfixService:
     def _validate_path_segment(cls, value: Any) -> bool:
         if not isinstance(value, str) or not value or value in {".", ".."}:
             return False
+        # ".. " and ". " are distinct from ".." on POSIX but are normalised to
+        # traversal by Windows and by some tooling. Reject by stripped value so
+        # the rule does not depend on the host filesystem.
+        if value.strip() in {".", ".."}:
+            return False
         if any(char in value for char in ("/", "\\", ":")):
             return False
         if cls._contains_control_characters(value):

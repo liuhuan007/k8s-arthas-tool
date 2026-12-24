@@ -28,7 +28,7 @@ jobs:
           node-version: '20'
           cache: npm
           cache-dependency-path: e2e-test/package-lock.json
-      - run: python -m pip install -r requirements.txt -r requirements-test.txt
+      - run: python -m pip install -r requirements-lock.txt -r requirements-test.txt
       - name: Start isolated server for browser gates
         run: |
           nohup python server.py --host 127.0.0.1 --port 5005 > /tmp/release-gate-server.log 2>&1 &
@@ -56,7 +56,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
-      - run: python -m pip install -r requirements.txt -r requirements-test.txt
+      - run: python -m pip install -r requirements-lock.txt -r requirements-test.txt
       - run: python tools/check_python_runtime.py
       - name: Run real CPU high release harness
         env:

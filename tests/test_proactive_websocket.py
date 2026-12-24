@@ -159,7 +159,15 @@ def _run_websocket_handler(monkeypatch, user_id, first_message):
     app.secret_key = "test-only"
     websocket_server.init_websocket(app)
     ws = ScriptedWebSocket([json.dumps(first_message), None])
-    monkeypatch.setattr(flask_sock, "Server", lambda environ, **options: ws)
+
+    # flask-sock 0.7 constructs `Server(environ, **opts)`; 1.0 calls the
+    # static `Server.accept(environ, **opts)`. Support both so the test does
+    # not depend on which release the environment resolved.
+    def _fake_server(environ, **options):
+        return ws
+
+    _fake_server.accept = _fake_server
+    monkeypatch.setattr(flask_sock, "Server", _fake_server)
     monkeypatch.setattr(websocket_server, "_ws_clients", {})
     monkeypatch.setattr(websocket_server, "_ws_lock", threading.Lock())
 
