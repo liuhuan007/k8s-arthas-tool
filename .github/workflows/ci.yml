@@ -175,13 +175,54 @@ jobs:
           output-file: sbom/k8s-arthas-tool-phase65.spdx.json
           upload-artifact: false
           upload-release-assets: false
-      - name: Scan image for fixable CRITICAL vulnerabilities
+      - name: Install pinned Trivy
+        shell: bash
         run: |
-          trivy image --exit-code 1 --severity CRITICAL --ignore-unfixed --input /tmp/k8s-arthas-tool-phase65-builtin.tar \
-            --output trivy-report.json --format json \
-            || { echo "::error::trivy found fixable CRITICAL vulnerabilities"; trivy image --severity CRITICAL --ignore-unfixed --input /tmp/k8s-arthas-tool-phase65-builtin.tar; exit 1; }
-      - name: Validate Kubernetes manifest (client dry-run, no cluster)
-        run: kubectl apply --dry-run=client -f deploy/k8s/phase65-single-instance.yaml
+          archive="$RUNNER_TEMP/trivy_0.77.0_Linux-64bit.tar.gz"
+          curl --fail --silent --show-error --location --retry 3 \
+            --output "$archive" https://github.com/aquasecurity/trivy/releases/download/v0.77.0/trivy_0.77.0_Linux-64bit.tar.gz
+          printf '%s  %s\n' 'c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6' "$archive" | sha256sum --check --strict
+          mkdir -p "$RUNNER_TEMP/trivy-bin"
+          tar -xzf "$archive" -C "$RUNNER_TEMP/trivy-bin" trivy
+          "$RUNNER_TEMP/trivy-bin/trivy" --version
+          echo "$RUNNER_TEMP/trivy-bin" >> "$GITHUB_PATH"
+      - name: Scan image for fixable CRITICAL vulnerabilities
+        shell: bash
+        run: |
+          trivy --version
+          scan_status=0
+          trivy image --exit-code 42 --severity CRITICAL --ignore-unfixed --input /tmp/k8s-arthas-tool-phase65-builtin.tar \
+            --output trivy-report.json --format json || scan_status=$?
+          case "$scan_status" in
+            0)
+              test -s trivy-report.json
+              ;;
+            42)
+              echo "::error::Trivy reported CRITICAL findings"
+              exit 42
+              ;;
+            *)
+              echo "::error::Trivy scan failed to execute successfully (exit $scan_status)"
+              exit "$scan_status"
+              ;;
+          esac
+      - name: Install pinned Kubeconform
+        shell: bash
+        run: |
+          archive="$RUNNER_TEMP/kubeconform-linux-amd64.tar.gz"
+          curl --fail --silent --show-error --location --retry 3 \
+            --output "$archive" https://github.com/yannh/kubeconform/releases/download/v0.8.0/kubeconform-linux-amd64.tar.gz
+          printf '%s  %s\n' '9bc2bffbf71f261128533edaf912153948b7ff238f9a531ae6d34466ec287883' "$archive" | sha256sum --check --strict
+          mkdir -p "$RUNNER_TEMP/kubeconform-bin"
+          tar -xzf "$archive" -C "$RUNNER_TEMP/kubeconform-bin" kubeconform
+          "$RUNNER_TEMP/kubeconform-bin/kubeconform" -v
+          echo "$RUNNER_TEMP/kubeconform-bin" >> "$GITHUB_PATH"
+      - name: Validate Kubernetes manifest (strict schema, no cluster)
+        shell: bash
+        run: |
+          kubeconform -strict -summary -kubernetes-version 1.36.3 \
+            -schema-location 'https://raw.githubusercontent.com/yannh/kubernetes-json-schema/d1c4696e4196b30341bd6831f1eaead0585ce936/{{.NormalizedKubernetesVersion}}-standalone{{.StrictSuffix}}/{{.ResourceKind}}{{.KindSuffix}}.json' \
+            deploy/k8s/phase65-single-instance.yaml
       - name: Upload SBOM and scan report
         if: always()
         uses: actions/upload-artifact@v4
