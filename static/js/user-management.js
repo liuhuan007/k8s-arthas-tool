@@ -59,7 +59,7 @@ function renderUserTable(users) {
     tbody.innerHTML = '';
 
     if (!users || users.length === 0) {
-        tbody.innerHTML = '<tr><td colspan="5" style="text-align:center;color:#6b7280;">暂无用户</td></tr>';
+        tbody.innerHTML = '<tr><td colspan="5" style="text-align:center;color:var(--tx3);">暂无用户</td></tr>';
         return;
     }
 

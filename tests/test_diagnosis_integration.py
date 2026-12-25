@@ -30,7 +30,6 @@ DIAGNOSIS_RENDERER_JS = (JS_COMPONENTS / 'diagnosis-renderer.js').read_text(enco
 DIAGNOSIS_CENTER_JS = (JS_COMPONENTS / 'diagnosis-center.js').read_text(encoding='utf-8')
 DIAGNOSIS_CONTEXT_JS = (JS_CORE / 'diagnosis-context.js').read_text(encoding='utf-8')
 API_JS = (STATIC / 'js' / 'core' / 'api.js').read_text(encoding='utf-8')
-AI_CHAT_JS = (STATIC / 'js' / 'ai-chat.js').read_text(encoding='utf-8')
 INDEX_HTML = (STATIC / 'index.html').read_text(encoding='utf-8')
 
 
@@ -49,9 +48,6 @@ class TestAPIContract:
         '/tasks/diagnosis/history': 'GET',
         '/tasks/runs/': 'GET',
         '/tasks/tool-packages': 'GET',
-        '/api/ai/chat': 'POST',
-        '/api/ai/config': 'GET',
-        '/api/ai/config': 'POST',  # 保存
     }
 
     def test_capabilities_list_api_path(self):
@@ -98,18 +94,6 @@ class TestAPIContract:
         """禁用能力应 DELETE /tasks/capabilities/{id}"""
         assert "safeDelete(`/tasks/capabilities/${capId}`" in DIAGNOSIS_JS
 
-    def test_ai_chat_api_path(self):
-        """AI 对话应 POST 到 /api/ai/chat"""
-        assert '/api/ai/chat' in AI_CHAT_JS
-
-    def test_ai_config_get_api_path(self):
-        """获取 AI 配置应 GET /api/ai/config"""
-        assert '/api/ai/config' in AI_CHAT_JS
-
-    def test_ai_providers_api_path(self):
-        """获取供应商列表应 GET /api/ai/providers"""
-        assert '/api/ai/providers' in AI_CHAT_JS
-
     def test_execute_request_body_structure(self):
         """执行请求应包含 capability_id, connection_id, params"""
         assert 'capability_id: capId' in DIAGNOSIS_JS
@@ -125,12 +109,6 @@ class TestAPIContract:
         ]
         for field in payload_fields:
             assert field in DIAGNOSIS_JS, f"缺失字段: {field}"
-
-    def test_ai_chat_request_structure(self):
-        """AI 对话请求应包含 messages, connection_id, stream"""
-        assert 'messages:' in AI_CHAT_JS
-        assert 'connection_id:' in AI_CHAT_JS
-        assert 'stream: true' in AI_CHAT_JS
 
     def test_history_request_includes_pagination(self):
         """历史请求应包含分页参数"""
@@ -156,12 +134,6 @@ class TestDOMBindingContract:
             'html': True,
             'js': [DIAGNOSIS_CENTER_JS],
             'usage': '场景方案能力卡片容器',
-            'js_pattern': 'dcCapabilityGrid-',
-        },
-        'dcCapabilityGrid-ai': {
-            'html': True,
-            'js': [DIAGNOSIS_CENTER_JS],
-            'usage': 'AI 诊断能力卡片容器',
             'js_pattern': 'dcCapabilityGrid-',
         },
         'diagFormContainer': {
@@ -208,76 +180,6 @@ class TestDOMBindingContract:
             'html': True,
             'js': [DIAGNOSIS_EXECUTION_JS],
             'usage': '执行指示器',
-        },
-        'aiMessages': {
-            'html': True,
-            'js': [AI_CHAT_JS],
-            'usage': 'AI 消息容器',
-        },
-        'aiInput': {
-            'html': True,
-            'js': [AI_CHAT_JS],
-            'usage': 'AI 输入框',
-        },
-        'aiSendBtn': {
-            'html': True,
-            'js': [AI_CHAT_JS],
-            'usage': 'AI 发送按钮',
-        },
-        'aiConnSelect': {
-            'html': True,
-            'js': [AI_CHAT_JS],
-            'usage': 'AI 连接选择',
-        },
-        'aiConnDot': {
-            'html': False,
-            'js': [AI_CHAT_JS],
-            'usage': 'AI 连接指示点',
-        },
-        'aiConnLabel': {
-            'html': False,
-            'js': [AI_CHAT_JS],
-            'usage': 'AI 连接标签',
-        },
-        'aiConnDropdown': {
-            'html': False,
-            'js': [AI_CHAT_JS],
-            'usage': 'AI 连接下拉',
-        },
-        'aiModal': {
-            'html': True,
-            'js': [AI_CHAT_JS],
-            'usage': 'AI 设置模态框',
-        },
-        'aiProvider': {
-            'html': True,
-            'js': [AI_CHAT_JS],
-            'usage': 'AI 供应商选择',
-        },
-        'aiBaseUrl': {
-            'html': False,
-            'js': [AI_CHAT_JS],
-            'usage': 'AI Base URL',
-        },
-        'aiModel': {
-            'html': False,
-            'js': [AI_CHAT_JS],
-            'usage': 'AI 模型输入',
-        },
-        'aiApiKey': {
-            'html': False,
-            'js': [AI_CHAT_JS],
-            'usage': 'AI API Key',
-        },
-        'aiSystemPrompt': {
-            'html': False,
-            'js': [AI_CHAT_JS],
-            'usage': 'AI 系统提示',
-        },
-        'aiModalErr': {
-            'html': False,
-            'js': [AI_CHAT_JS],
-            'usage': 'AI 设置错误',
         },
     }
 
@@ -408,23 +310,6 @@ class TestUserFlowIntegration:
         assert "safeDelete(`/tasks/capabilities/${capId}`" in DIAGNOSIS_JS
         # 4. 刷新
         assert 'renderCapabilityCards()' in DIAGNOSIS_JS
-
-    def test_flow_ai_chat(self):
-        """流程: AI 对话 → 配置 → 发送 → 流式接收"""
-        # 1. 检查配置
-        assert '_aiConfigured' in AI_CHAT_JS
-        # 2. 未配置时引导设置
-        assert 'aiOpenSettings()' in AI_CHAT_JS
-        # 3. 保存配置
-        assert 'saveAiConfig()' in AI_CHAT_JS or 'window.saveAiConfig' in AI_CHAT_JS
-        # 4. 发送消息
-        assert 'window.aiSend' in AI_CHAT_JS
-        # 5. 流式接收
-        assert "'content'" in AI_CHAT_JS
-        assert "'tool_start'" in AI_CHAT_JS
-        assert "'tool_result'" in AI_CHAT_JS
-        # 6. 渲染结果
-        assert 'aiUpdateMessage' in AI_CHAT_JS
 
     def test_flow_connection_filter(self):
         """流程: 连接状态变化 → 过滤能力 → 更新显示"""
@@ -744,14 +629,6 @@ class TestDataFormatConsistency:
         """历史响应应包含 history 数组"""
         assert 'data.history' in DIAGNOSIS_HISTORY_JS
 
-    def test_ai_config_response(self):
-        """AI 配置响应应包含 config 对象"""
-        assert 'd.config' in AI_CHAT_JS
-
-    def test_ai_chat_sse_format(self):
-        """AI 对话 SSE 应使用 data: 前缀"""
-        assert "line.startsWith('data: ')" in AI_CHAT_JS
-
     def test_result_format_success(self):
         """成功结果应包含 status 字段"""
         assert 'result.status' in DIAGNOSIS_RESULT_JS
@@ -783,7 +660,7 @@ class TestResponsiveAndCompatibility:
 
     def test_diagnosis_panel_is_hidden_by_default(self):
         """诊断面板默认隐藏"""
-        assert 'panel-diagnosis-cap" style="display:none"' in INDEX_HTML
+        assert 'id="panel-diagnosis-cap"' in INDEX_HTML
 
     def test_loading_overlay_uses_flex(self):
         """加载遮罩应使用 flex 布局"""
@@ -792,11 +669,6 @@ class TestResponsiveAndCompatibility:
     def test_scroll_into_view_for_results(self):
         """结果展示后应滚动"""
         assert 'scrollIntoView' in DIAGNOSIS_RESULT_JS
-
-    def test_textarea_auto_resize(self):
-        """AI 输入框应自动调整高度"""
-        assert 'aiAutoResize' in AI_CHAT_JS
-        assert 'scrollHeight' in AI_CHAT_JS
 
     def test_execution_indicator_hidden_by_default(self):
         """执行指示器默认隐藏"""
@@ -816,16 +688,6 @@ class TestResponsiveAndCompatibility:
         assert '_currentPage === 1' in DIAGNOSIS_HISTORY_JS
         assert 'disabled' in DIAGNOSIS_HISTORY_JS
 
-    def test_ai_send_button_disabled_during_streaming(self):
-        """流式传输中发送按钮应禁用"""
-        assert 'disabled = true' in AI_CHAT_JS
-        assert 'disabled = false' in AI_CHAT_JS
-
-    def test_ai_input_auto_height(self):
-        """AI 输入框应自动调整高度"""
-        assert 'auto' in AI_CHAT_JS
-        assert 'scrollHeight' in AI_CHAT_JS
-
 
 # ═══════════════════════════════════════════════════════════════════════════════
 # 安全集成测试
@@ -843,11 +705,13 @@ class TestSecurityIntegration:
             ('diagnosis-result.js', DIAGNOSIS_RESULT_JS),
             ('diagnosis-history.js', DIAGNOSIS_HISTORY_JS),
             ('diagnosis-renderer.js', DIAGNOSIS_RENDERER_JS),
-            ('ai-chat.js', AI_CHAT_JS),
         ]
         for name, source in components:
             assert 'escapeHtml' in source or 'esc(' in source, \
                 f"{name} 缺少 HTML 转义函数"
+
+        agent_chat = (JS_COMPONENTS / 'agent-chat.js').read_text(encoding='utf-8')
+        assert 'textContent' in agent_chat
 
     def test_admin_check_for_mutation_operations(self):
         """修改操作应检查管理员权限"""
@@ -875,7 +739,8 @@ class TestSecurityIntegration:
         """API 请求应包含 credentials"""
         assert "credentials: 'include'" in API_JS
         assert "credentials: 'include'" in DIAGNOSIS_CONTEXT_JS
-        assert "credentials: 'include'" in AI_CHAT_JS
+        agent_chat = (JS_COMPONENTS / 'agent-chat.js').read_text(encoding='utf-8')
+        assert "credentials: 'include'" in agent_chat
 
     def test_safe_request_functions(self):
         """应使用安全请求函数"""

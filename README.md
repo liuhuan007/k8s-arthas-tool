@@ -3,6 +3,8 @@
 > 针对 Kubernetes Pod 的一站式 Java 性能诊断平台。  
 > 基于 **Alibaba Arthas + async-profiler**，通过 `kubectl` 实现零侵入诊断，无需修改代码或重启服务。
 
+> **AI Agent 请先读 [`llms.txt`](llms.txt)**（运行中的实例同样提供 `GET /llms.txt`）。它是为 Agent 准备的入口索引：访问方式（MCP stdio / MCP-over-HTTP / REST）、受治理动作链、诊断能力面、当前 Agent 自主能力边界，以及权威文档地图。本 README 面向人类使用者。
+
 ---
 
 ## 目录

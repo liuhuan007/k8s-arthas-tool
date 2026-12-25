@@ -110,7 +110,7 @@ class TestDiagnosisCenterHtml:
         content = (STATIC_DIR / 'diagnosis-center.html').read_text(encoding='utf-8')
         assert 'dc-panel-quick' in content
         assert 'dc-panel-history' in content
-        assert 'dc-panel-ai' in content
+        assert 'dc-panel-agent' in content
 
     def test_html_has_search_input(self):
         """包含搜索输入框"""
@@ -140,17 +140,125 @@ class TestDiagnosisCenterHtml:
     def test_html_has_chat_input(self):
         """包含 Agent 对话输入"""
         content = (STATIC_DIR / 'diagnosis-center.html').read_text(encoding='utf-8')
-        assert 'dcChatInput' in content
+        assert 'dcAgentWorkbenchMount' in content
+        assert 'dcChatInput' not in content
 
     def test_html_has_chat_messages(self):
         """包含消息容器"""
         content = (STATIC_DIR / 'diagnosis-center.html').read_text(encoding='utf-8')
-        assert 'dcChatMessages' in content
+        assert 'dcChatMessages' not in content
 
-    def test_html_has_quick_actions(self):
-        """包含快捷问题按钮"""
+    def test_html_has_shared_agent_workbench_mount(self):
+        """诊断中心只保留 shared controller 挂载点"""
         content = (STATIC_DIR / 'diagnosis-center.html').read_text(encoding='utf-8')
-        assert 'dcAgentQuickAsk' in content
+        assert 'dc-panel-agent' in content
+        assert 'dcAgentWorkbenchMount' in content
+        assert 'data-section="agent"' in content
+        assert 'data-phase="0.5"' not in content
+
+    def test_html_keeps_advanced_diagnosis_sections(self):
+        """保留快捷、场景和历史高级回退"""
+        content = (STATIC_DIR / 'diagnosis-center.html').read_text(encoding='utf-8')
+        assert 'dc-panel-quick' in content
+        assert 'dc-panel-scenario' in content
+        assert 'dc-panel-history' in content
+
+
+class TestDiagnosisCenterIndexEmbedding:
+    """主页面内嵌诊断中心入口测试"""
+
+    def _read_index(self):
+        return (STATIC_DIR / 'index.html').read_text(encoding='utf-8')
+
+    def _read_app_ui(self):
+        return (JS_DIR / 'app-ui.js').read_text(encoding='utf-8')
+
+    def test_index_sidebar_exposes_global_diagnosis_center(self):
+        """主侧栏提供「诊断中心」分组作为全局入口，四个子区与 highlightActiveNav 映射一致"""
+        content = self._read_index()
+        group = content[content.index('data-side-group="diagnosis"'):]
+        group = group[:group.index('</div>\n    </div>')]
+        assert '诊断中心' in group
+        for tab, call in (
+            ('diagnosis-ai', "navigateToDiagnosis('agent')"),
+            ('diagnosis-cap', "navigateToDiagnosis('quick')"),
+            ('diagnosis-scenario', "navigateToDiagnosis('scenario')"),
+            ('diagnosis-history', "navigateToDiagnosis('history')"),
+        ):
+            assert f'data-nav-tab="{tab}"' in group, tab
+            assert call in group, call
+        app_ui = self._read_app_ui()
+        navigate = app_ui[app_ui.index('function navigateToDiagnosis'):app_ui.index('function openIntelligentDiagnosis')]
+        for tab in ('diagnosis-ai', 'diagnosis-cap', 'diagnosis-scenario', 'diagnosis-history'):
+            assert f"'{tab}'" in navigate, tab
+
+    def test_global_diagnosis_does_not_reuse_pod_workspace_chrome(self):
+        content = self._read_index()
+        app_ui = self._read_app_ui()
+        meta = re.search(
+            r"'diagnosis-cap':\s*\{[^}]*showConnBar:\s*(true|false)",
+            app_ui,
+        )
+        assert meta and meta.group(1) == 'false'
+        switch = re.search(
+            r'function switchTab\(n\)\s*\{(?P<body>.*?)\n\}',
+            app_ui,
+            re.DOTALL,
+        )
+        assert switch
+        workspace_tabs = re.search(
+            r'var isWorkspaceTab\s*=\s*\[(?P<tabs>[^\]]+)\]',
+            switch.group('body'),
+        )
+        assert workspace_tabs
+        assert 'diagnosis-cap' not in workspace_tabs.group('tabs')
+        assert content.count('id="panel-diagnosis-cap"') == 1
+        for section in ('agent', 'quick', 'scenario', 'history'):
+            assert f'id="dc-panel-{section}"' in content
+
+    def test_index_uses_shared_agent_workbench_mount(self):
+        """主页面内嵌版使用 shared controller 挂载点"""
+        content = self._read_index()
+        assert 'dcAgentWorkbenchMount' in content
+        assert 'dc-panel-agent' in content
+        assert 'agent-panel.js' not in content
+
+    def test_index_keeps_global_diagnosis_entry_available(self):
+        content = self._read_index()
+        page_shell = pathlib.Path(__file__).resolve().parents[1] / 'static' / 'js' / 'components' / 'page-shell.js'
+        shell_source = page_shell.read_text(encoding='utf-8')
+        assert 'js/components/page-shell.js' in content
+        assert 'diagnosis-agent-entry' in shell_source
+        assert 'diagnosis-agent-drawer' in shell_source
+        assert 'openDiagnosisDrawer' in shell_source
+
+    def test_app_ui_opens_focused_connection_agent_tab(self):
+        """有焦点连接时，智能诊断进入连接工作区的 Agent 标签"""
+        content = self._read_app_ui()
+        match = re.search(
+            r'function openIntelligentDiagnosis\(\)\s*\{(?P<body>.*?)\n\}',
+            content,
+            re.DOTALL,
+        )
+        assert match, 'openIntelligentDiagnosis() implementation not found'
+        body = match.group('body')
+        show_workspace = body.find('window.showWorkspace();')
+        switch_to_agent = body.find("ConnectionWorkspace.switchTab('agent');")
+        assert show_workspace >= 0, 'focused diagnosis must show the workspace first'
+        assert switch_to_agent >= 0, 'focused diagnosis must switch to the agent tab'
+        assert show_workspace < switch_to_agent, (
+            'workspace must be visible before switching to the agent tab'
+        )
+
+
+class TestDiagnosisCenterDemoEntry:
+    """Demo landing page entry for Phase 0.5 visualization."""
+
+    def test_demo_has_agent_workbench_entry(self):
+        content = (STATIC_DIR / 'demo.html').read_text(encoding='utf-8')
+        assert 'data-demo="intelligent-diagnosis-workbench"' in content
+        assert '/?tab=agent' in content
+        assert '智能诊断工作台' in content
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -626,85 +734,41 @@ class TestDiagnosisReportJs:
 
 
 class TestAgentChatJs:
-    """agent-chat.js 组件测试"""
+    """shared Diagnosis Agent Session controller tests"""
 
     def _read(self):
         return (COMPONENTS_DIR / 'agent-chat.js').read_text(encoding='utf-8')
 
-    def test_has_dc_agent_send(self):
-        """导出 dcAgentSend"""
+    def test_exports_shared_controller_entrypoints(self):
         content = self._read()
-        assert 'window.dcAgentSend' in content
+        assert 'window.openDiagnosisAgent' in content
+        assert 'window.renderDiagnosisAgentWorkbench' in content
+        assert 'window.DiagnosisAgentWorkbench' in content
 
-    def test_has_dc_agent_quick_ask(self):
-        """导出 dcAgentQuickAsk"""
+    def test_global_entry_uses_focused_connection_context(self):
         content = self._read()
-        assert 'window.dcAgentQuickAsk' in content
+        assert 'ConnectionWorkspace.getDiagnosisContext()' in content
 
-    def test_has_dc_agent_clear_chat(self):
-        """导出 dcAgentClearChat"""
+    def test_uses_session_api_not_legacy_stream(self):
         content = self._read()
-        assert 'window.dcAgentClearChat' in content
+        assert '/api/agent/sessions' in content
+        assert '/api/agent/send_message' not in content
+        assert '/events?after_sequence=' in content
+        assert 'getReader' in content
 
-    def test_has_dc_agent_stop(self):
-        """导出 dcAgentStop"""
+    def test_renders_typed_events_and_persisted_actions(self):
         content = self._read()
-        assert 'window.dcAgentStop' in content
+        for event_type in ('analysis', 'role_start', 'role_result', 'plan', 'need_confirmation', 'need_action', 'evidence', 'report', 'error'):
+            assert event_type in content
+        assert 'action_id' in content
 
-    def test_has_dc_agent_init(self):
-        """导出 dcAgentInit"""
+    def test_scope_and_owner_safe_session_preference(self):
         content = self._read()
-        assert 'window.dcAgentInit' in content
-
-    def test_has_streaming_support(self):
-        """支持流式响应"""
-        content = self._read()
-        assert 'getReader' in content or 'ReadableStream' in content or 'stream' in content
-
-    def test_has_abort_controller(self):
-        """支持请求取消"""
-        content = self._read()
-        assert 'AbortController' in content
-
-    def test_has_markdown_rendering(self):
-        """包含 Markdown 渲染"""
-        content = self._read()
-        assert '_renderMd' in content or 'renderMd' in content
-
-    def test_has_local_storage_persistence(self):
-        """对话历史持久化到 localStorage"""
-        content = self._read()
+        for scope_type in ('service', 'workload', 'pod', 'node', 'cluster', 'incident'):
+            assert scope_type in content
+        assert 'stable_scope' in content or 'stableScope' in content
         assert 'localStorage' in content
-
-    def test_has_storage_key(self):
-        """定义存储 key"""
-        content = self._read()
-        assert 'STORAGE_KEY' in content or '_STORAGE_KEY' in content
-
-    def test_has_message_add(self):
-        """包含消息添加方法"""
-        content = self._read()
-        assert '_addMessage' in content
-
-    def test_has_message_update(self):
-        """包含消息更新方法"""
-        content = self._read()
-        assert '_updateMessage' in content
-
-    def test_has_tool_start_handling(self):
-        """处理 tool_start 事件"""
-        content = self._read()
-        assert 'tool_start' in content
-
-    def test_has_tool_result_handling(self):
-        """处理 tool_result 事件"""
-        content = self._read()
-        assert 'tool_result' in content
-
-    def test_has_welcome_page(self):
-        """包含欢迎页"""
-        content = self._read()
-        assert 'dcChatWelcome' in content
+        assert 'session_id' in content
 
     def test_has_dom_content_loaded(self):
         """在 DOMContentLoaded 后初始化"""
@@ -792,6 +856,71 @@ class TestDiagnosisCss:
         """包含多步骤样式"""
         content = (STATIC_DIR / 'css' / 'components' / 'diagnosis.css').read_text(encoding='utf-8')
         assert '.multi-step-results' in content
+
+    def test_agent_workbench_surfaces_follow_theme_tokens(self):
+        """诊断工作台不在浅色主题保留硬编码深色面板"""
+        content = (STATIC_DIR / 'css' / 'components' / 'diagnosis.css').read_text(encoding='utf-8')
+        start = content.index('.diagnosis-agent-scope,')
+        end = content.index('\n}', start) + 2
+        surfaces = content[start:end]
+        assert 'var(--diagnosis-agent-panel-raised)' in surfaces
+        assert 'var(--diagnosis-agent-panel-muted)' in surfaces
+        assert 'rgba(15, 45, 79' not in surfaces
+        assert 'rgba(6, 20, 38' not in surfaces
+
+    def test_scope_uses_simple_responsive_layout_and_visible_field_structure(self):
+        """范围选择器不依赖多余外层网格并支持可见字段标签"""
+        content = (STATIC_DIR / 'css' / 'components' / 'diagnosis.css').read_text(encoding='utf-8')
+        start = content.index('.diagnosis-agent-scope {')
+        end = content.index('\n}', start)
+        scope = content[start:end]
+        assert 'grid-template-columns: 130px' not in scope
+        assert '.diagnosis-agent-scope-help' in content
+        assert '.diagnosis-agent-scope-field' in content
+        fields_start = content.index('.diagnosis-agent-scope-fields {')
+        fields_end = content.index('\n}', fields_start)
+        assert 'grid-column:' not in content[fields_start:fields_end]
+
+    def test_tablet_scope_keeps_summary_and_fields_in_one_column(self):
+        """平板断点不把折叠标题和表单拆到不同列"""
+        content = (STATIC_DIR / 'css' / 'components' / 'diagnosis.css').read_text(encoding='utf-8')
+        start = content.index('@media (max-width: 1024px)', content.index('.diagnosis-agent-workbench'))
+        end = content.index('@media (max-width: 768px)', start)
+        assert '.diagnosis-agent-scope {' not in content[start:end]
+
+    def test_main_app_declares_mobile_viewport(self):
+        """主应用按设备宽度渲染响应式诊断界面"""
+        content = (STATIC_DIR / 'index.html').read_text(encoding='utf-8')
+        assert '<meta name="viewport" content="width=device-width, initial-scale=1">' in content
+
+    def test_main_app_exposes_accessible_mobile_navigation(self):
+        """窄屏导航提供可访问的开关、目标与背景遮罩"""
+        content = (STATIC_DIR / 'index.html').read_text(encoding='utf-8')
+        assert 'id="mobileNavToggle"' in content
+        assert 'aria-controls="mainSidebar"' in content
+        assert 'aria-expanded="false"' in content
+        assert 'id="mainSidebar"' in content
+        assert 'id="mobileNavBackdrop"' in content
+
+    def test_mobile_shell_uses_offcanvas_sidebar_and_full_width_main(self):
+        """移动端侧栏不挤占诊断内容宽度"""
+        content = (STATIC_DIR / 'css' / 'app.css').read_text(encoding='utf-8')
+        assert '.mobile-nav-toggle' in content
+        start = content.index('@media (max-width: 768px)', content.index('.mobile-nav-toggle'))
+        mobile_shell = content[start:]
+        assert re.search(r'transform:\s*translateX\(-100%\)', mobile_shell)
+        assert 'body.mobile-nav-open .sidebar' in mobile_shell
+        assert re.search(r'\.main\s*\{[^}]*width:\s*100%', mobile_shell)
+        assert re.search(r'\.sidebar\s*\{[^}]*visibility:\s*hidden', mobile_shell)
+        assert re.search(r'body\.mobile-nav-open \.sidebar\s*\{[^}]*visibility:\s*visible', mobile_shell)
+
+    def test_light_theme_does_not_repaint_terminal_input_as_light_form_control(self):
+        """终端输入框保持透明背景和终端焦点语言"""
+        content = (STATIC_DIR / 'css' / 'app.css').read_text(encoding='utf-8')
+        assert 'html[data-ops-theme="devops"] input:not(.xterm-input)' in content
+        assert 'html[data-ops-theme="devops"] select:not(.xterm-input)' in content
+        assert 'html[data-ops-theme="devops"] textarea:not(.xterm-input)' in content
+        assert 'html[data-ops-theme="devops"] input:not(.xterm-input):focus' in content
 
     def test_diagnosis_css_has_responsive_rules(self):
         """包含响应式规则"""

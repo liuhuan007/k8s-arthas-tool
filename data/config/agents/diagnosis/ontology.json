@@ -1,0 +1,186 @@
+{
+  "schema_version": "1.0",
+  "entity_types": [
+    "scope",
+    "runtime_target",
+    "problem_statement",
+    "symptom",
+    "intent",
+    "constraint",
+    "hypothesis",
+    "evidence_type",
+    "capability",
+    "skill_asset",
+    "mcp_tool",
+    "platform_tool",
+    "evidence",
+    "diagnosis_case",
+    "semantic_memory",
+    "service_profile",
+    "short_term_memory",
+    "memory_candidate",
+    "diagnosis_report"
+  ],
+  "relation_types": [
+    "observed_on",
+    "resolved_to",
+    "requests",
+    "indicates",
+    "requires_evidence",
+    "can_use",
+    "provided_by",
+    "applies_to",
+    "supports",
+    "contradicts",
+    "derived_from",
+    "promoted_to",
+    "similar_to"
+  ],
+  "intents": [
+    {
+      "type": "evidence_collection",
+      "operation": "collect",
+      "requires_execution": true,
+      "confidence": 92,
+      "keywords": ["收集证据", "采集证据", "补充证据", "采样", "抓取证据", "collect evidence", "capture evidence"]
+    },
+    {
+      "type": "status_query",
+      "operation": "query",
+      "requires_execution": false,
+      "confidence": 90,
+      "keywords": ["当前状态", "现在状态", "执行到哪", "进度", "任务状态", "status", "progress"]
+    },
+    {
+      "type": "report_generation",
+      "operation": "report",
+      "requires_execution": false,
+      "confidence": 90,
+      "keywords": ["生成报告", "诊断报告", "出报告", "汇总报告", "generate report", "diagnosis report"]
+    },
+    {
+      "type": "remediation_advice",
+      "operation": "recommend",
+      "requires_execution": false,
+      "confidence": 88,
+      "keywords": ["优化建议", "给建议", "怎么优化", "如何修复", "改进建议", "recommendation", "how to optimize", "how to fix"]
+    },
+    {
+      "type": "root_cause_analysis",
+      "operation": "diagnose",
+      "requires_execution": true,
+      "confidence": 85,
+      "keywords": ["为什么", "原因", "根因", "定位", "分析", "诊断", "root cause", "why", "diagnose", "analyze"]
+    }
+  ],
+  "symptoms": [
+    {
+      "type": "cpu_high",
+      "domain": "jvm_performance",
+      "confidence": 85,
+      "keywords": ["cpu", "load average", "high load", "负载高", "负载升高", "cpu 高", "cpu 飙高", "cpu过高"],
+      "signals": ["cpu"],
+      "required_evidence": ["jvm_overview", "top_cpu_threads", "thread_stacks", "gc_summary", "cpu_profile"],
+      "hypotheses": [
+        {"hypothesis_id": "business_thread_hotspot", "title": "Business threads or methods are consuming CPU", "confidence": 70, "required_evidence": []},
+        {"hypothesis_id": "lock_spin_or_contention", "title": "Lock spinning or contention is consuming CPU", "confidence": 65, "required_evidence": []},
+        {"hypothesis_id": "gc_cpu_pressure", "title": "Garbage collection is creating CPU pressure", "confidence": 60, "required_evidence": []},
+        {"hypothesis_id": "traffic_or_queue_growth", "title": "Traffic or queue growth is increasing CPU demand", "confidence": 60, "required_evidence": []}
+      ],
+      "capability_refs": [
+        {"source": "mcp_tool", "reference_id": "jvm_dashboard", "evidence_expectation": "jvm_overview", "risk_level": "low"},
+        {"source": "mcp_tool", "reference_id": "thread_top", "evidence_expectation": "top_cpu_threads", "risk_level": "low"},
+        {"source": "mcp_tool", "reference_id": "thread_stack", "evidence_expectation": "thread_stacks", "risk_level": "low"},
+        {"source": "mcp_tool", "reference_id": "jvm_info", "evidence_expectation": "gc_summary", "risk_level": "low"},
+        {"source": "mcp_tool", "reference_id": "profiler_cpu", "evidence_expectation": "cpu_profile", "risk_level": "medium"}
+      ]
+    },
+    {
+      "type": "application_slow",
+      "domain": "application_performance",
+      "confidence": 80,
+      "keywords": ["slow", "latency", "response time", "响应慢", "延迟", "耗时"],
+      "signals": ["latency"],
+      "hypotheses": [{"hypothesis_id": "h1", "title": "Latency is concentrated in application or dependency calls", "confidence": 65, "required_evidence": ["trace", "watch"]}],
+      "capability_refs": [
+        {"source": "mcp_tool", "reference_id": "trace_method", "evidence_expectation": "trace", "risk_level": "medium"},
+        {"source": "mcp_tool", "reference_id": "profiler_cpu", "evidence_expectation": "cpu_profile", "risk_level": "medium"}
+      ]
+    },
+    {
+      "type": "memory_oom",
+      "domain": "jvm_memory",
+      "confidence": 78,
+      "keywords": ["memory", "oom", "heap", "内存", "内存泄漏"],
+      "signals": ["memory"],
+      "hypotheses": [{"hypothesis_id": "h1", "title": "Object growth or leakage is creating memory pressure", "confidence": 60, "required_evidence": ["jvm.memory", "heap.summary"]}],
+      "capability_refs": [
+        {"source": "mcp_tool", "reference_id": "memory_info", "evidence_expectation": "jvm.memory", "risk_level": "low"}
+      ]
+    },
+    {
+      "type": "gc_pressure",
+      "domain": "jvm_gc",
+      "confidence": 75,
+      "keywords": ["gc", "garbage collection", "垃圾回收", "停顿"],
+      "signals": ["gc"],
+      "hypotheses": [{"hypothesis_id": "h1", "title": "GC frequency or pause time is abnormal", "confidence": 60, "required_evidence": ["jvm.gc", "dashboard"]}],
+      "capability_refs": [
+        {"source": "mcp_tool", "reference_id": "jvm_info", "evidence_expectation": "jvm.gc", "risk_level": "low"}
+      ]
+    },
+    {
+      "type": "thread_deadlock",
+      "domain": "jvm_concurrency",
+      "confidence": 75,
+      "keywords": ["thread", "deadlock", "线程", "死锁", "阻塞"],
+      "signals": ["thread"],
+      "hypotheses": [{"hypothesis_id": "h1", "title": "Threads are blocked or deadlocked", "confidence": 60, "required_evidence": ["thread", "thread.deadlock"]}],
+      "capability_refs": [
+        {"source": "mcp_tool", "reference_id": "deadlock_detect", "evidence_expectation": "thread.deadlock", "risk_level": "low"},
+        {"source": "mcp_tool", "reference_id": "thread_stack", "evidence_expectation": "thread", "risk_level": "low"}
+      ]
+    },
+    {
+      "type": "log_error",
+      "domain": "log_analysis",
+      "confidence": 75,
+      "keywords": ["log", "exception", "error", "日志", "报错", "异常"],
+      "signals": ["logs"],
+      "hypotheses": [{"hypothesis_id": "h1", "title": "Application errors identify the failing component", "confidence": 60, "required_evidence": ["pod.logs", "error.summary"]}]
+    },
+    {
+      "type": "workload_unhealthy",
+      "domain": "kubernetes_workload",
+      "confidence": 80,
+      "keywords": ["pod", "kubernetes", "k8s", "crashloopbackoff", "imagepullbackoff", "evicted", "容器"],
+      "signals": ["k8s"],
+      "hypotheses": [{"hypothesis_id": "h1", "title": "Pod lifecycle or scheduling state is unhealthy", "confidence": 60, "required_evidence": ["pod.status", "pod.events"]}],
+      "capability_refs": [
+        {"source": "mcp_tool", "reference_id": "pod_status", "evidence_expectation": "pod.status", "risk_level": "low"},
+        {"source": "mcp_tool", "reference_id": "pod_metrics", "evidence_expectation": "pod.events", "risk_level": "low"}
+      ]
+    },
+    {
+      "type": "node_resource",
+      "domain": "system_resource",
+      "confidence": 75,
+      "keywords": ["node", "disk pressure", "system resource", "inode", "节点", "磁盘压力"],
+      "signals": ["node"],
+      "hypotheses": [{"hypothesis_id": "h1", "title": "Node resource pressure is degrading workloads", "confidence": 60, "required_evidence": ["node.metrics", "node.conditions"]}]
+    },
+    {
+      "type": "inspection",
+      "domain": "kubernetes_inspection",
+      "confidence": 72,
+      "keywords": ["cluster", "inspection", "health check", "集群", "巡检", "健康检查"],
+      "signals": ["cluster"],
+      "hypotheses": [{"hypothesis_id": "h1", "title": "Cluster health has one or more degraded resources", "confidence": 55, "required_evidence": ["cluster.resources", "cluster.events"]}]
+    }
+  ],
+  "fallback": {
+    "symptom": {"type": "unknown", "domain": "general_diagnosis", "confidence": 30, "signals": []},
+    "intent": {"type": "root_cause_analysis", "operation": "diagnose", "requires_execution": true, "confidence": 70},
+    "hypotheses": [{"hypothesis_id": "h1", "title": "Unknown symptom; collect a low-risk snapshot first", "confidence": 30, "required_evidence": ["jvm.dashboard", "pod.metrics"]}]
+  }
+}

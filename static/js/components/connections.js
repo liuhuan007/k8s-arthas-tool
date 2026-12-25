@@ -357,12 +357,13 @@ function confirmModal({ title = '确认', message = '', confirmText = '确认', 
     if (existing) existing.remove();
 
     const typeColors = {
-      default: '#4a90d9',
-      danger: '#e74c3c',
-      warning: '#f39c12',
-      info: '#3498db',
+      default: 'var(--a)',
+      danger: 'var(--err)',
+      warning: 'var(--warn)',
+      info: 'var(--a)',
     };
     const btnColor = typeColors[type] || typeColors.default;
+    const actionClass = type === 'danger' || type === 'warning' ? `conn-confirm-${type}` : 'conn-confirm-primary';
     const iconMap = {
       default: '❓',
       danger: '⚠️',
@@ -375,33 +376,33 @@ function confirmModal({ title = '确认', message = '', confirmText = '确认', 
     modal.id = 'conn-confirm-modal';
     modal.style.cssText = `
       position: fixed; top: 0; left: 0; width: 100%; height: 100%;
-      background: rgba(0,0,0,0.5); z-index: 10001;
+      background: var(--scrim); z-index: 10001;
       display: flex; align-items: center; justify-content: center;
       animation: fadeIn 0.15s ease;
     `;
     modal.innerHTML = `
       <div style="
-        background: #2a2a3e; border-radius: 12px; padding: 28px 32px;
-        max-width: 420px; width: 90%; box-shadow: 0 20px 60px rgba(0,0,0,0.5);
-        border: 1px solid rgba(255,255,255,0.1);
+        background: var(--card-bg); border-radius: 12px; padding: 28px 32px;
+        max-width: 420px; width: 90%; box-shadow: var(--shadow);
+        border: 1px solid var(--ln);
         animation: slideUp 0.2s ease;
       ">
         <div style="display: flex; align-items: center; gap: 12px; margin-bottom: 16px;">
           <span style="font-size: 24px;">${icon}</span>
-          <h3 style="margin: 0; color: #e8e8f0; font-size: 18px; font-weight: 600;">${escHtml(title)}</h3>
+          <h3 style="margin: 0; color: var(--tx); font-size: 18px; font-weight: 600;">${escHtml(title)}</h3>
         </div>
-        <p style="margin: 0 0 8px; color: #c0c0d0; font-size: 14px; line-height: 1.6;">${escHtml(message)}</p>
-        ${detail ? `<p style="margin: 0 0 20px; color: #888; font-size: 12px; line-height: 1.5;">${escHtml(detail)}</p>` : '<div style="margin-bottom: 20px;"></div>'}
+        <p style="margin: 0 0 8px; color: var(--tx2); font-size: 14px; line-height: 1.6;">${escHtml(message)}</p>
+        ${detail ? `<p style="margin: 0 0 20px; color: var(--tx3); font-size: 12px; line-height: 1.5;">${escHtml(detail)}</p>` : '<div style="margin-bottom: 20px;"></div>'}
         <div style="display: flex; justify-content: flex-end; gap: 10px;">
           <button id="confirm-cancel-btn" style="
-            padding: 8px 20px; border-radius: 6px; border: 1px solid rgba(255,255,255,0.15);
-            background: transparent; color: #c0c0d0; cursor: pointer; font-size: 14px;
-            transition: background 0.2s;
-          " onmouseover="this.style.background='rgba(255,255,255,0.05)'"
-             onmouseout="this.style.background='transparent'">${escHtml(cancelText)}</button>
-          <button id="confirm-ok-btn" style="
+            padding: 8px 20px; border-radius: 6px; border: 1px solid var(--ln);
+            background: transparent; color: var(--tx2); cursor: pointer; font-size: 14px;
+            transition: background 0.2s, border-color 0.2s, color 0.2s;
+          " onmouseover="this.style.background='var(--hover-bg)';this.style.borderColor='var(--a)';this.style.color='var(--a)'"
+             onmouseout="this.style.background='transparent';this.style.borderColor='var(--ln)';this.style.color='var(--tx2)'">${escHtml(cancelText)}</button>
+          <button id="confirm-ok-btn" class="${actionClass}" style="
             padding: 8px 20px; border-radius: 6px; border: none;
-            background: ${btnColor}; color: #fff; cursor: pointer; font-size: 14px; font-weight: 500;
+            background: ${btnColor}; color: var(--on-accent); cursor: pointer; font-size: 14px; font-weight: 500;
             transition: opacity 0.2s;
           " onmouseover="this.style.opacity='0.85'"
              onmouseout="this.style.opacity='1'">${escHtml(confirmText)}</button>

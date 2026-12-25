@@ -83,6 +83,9 @@ const WORKSPACE_DEEP_LINK_ALIAS = {
   'arthas-console': 'console',
   terminal: 'terminal',
   monitor: 'monitor',
+  agent: 'agent',
+  'intelligent-diagnosis': 'agent',
+  'diagnosis-agent': 'agent',
   filebrowser: 'files',
   files: 'files',
   hotfix: 'hotfix',
@@ -96,7 +99,7 @@ const WORKSPACE_DEEP_LINK_ALIAS = {
   alerts: 'alerts',
 };
 
-const WORKSPACE_MANAGED_TABS = ['monitor', 'sampling', 'console', 'terminal', 'files', 'history', 'hotfix', 'diag'];
+const WORKSPACE_MANAGED_TABS = ['monitor', 'agent', 'sampling', 'console', 'terminal', 'files', 'history', 'hotfix', 'diag'];
 
 function normalizeWorkspaceDeepLinkTab(rawTab) {
   const key = String(rawTab || '').trim().replace(/^#/, '').toLowerCase();
@@ -174,7 +177,32 @@ function setMainShellMode(mode) {
   if (!isWorkspace && window.ConnectionWorkspace && typeof ConnectionWorkspace.restoreLegacyPanel === 'function') {
     ConnectionWorkspace.restoreLegacyPanel();
   }
+  if (!isWorkspace && typeof refreshMainShellChrome === 'function') {
+    refreshMainShellChrome();
+  }
 }
+
+function setMobileNavOpen(open) {
+  document.body.classList.toggle('mobile-nav-open', Boolean(open));
+  var toggle = document.getElementById('mobileNavToggle');
+  if (toggle) {
+    toggle.setAttribute('aria-expanded', String(Boolean(open)));
+    toggle.setAttribute('aria-label', open ? '关闭主导航' : '打开主导航');
+  }
+}
+
+function toggleMobileNav() {
+  setMobileNavOpen(!document.body.classList.contains('mobile-nav-open'));
+}
+
+document.addEventListener('keydown', function (event) {
+  if (event.key === 'Escape') setMobileNavOpen(false);
+});
+document.addEventListener('click', function (event) {
+  if (event.target.closest && event.target.closest('.side-nav-item')) setMobileNavOpen(false);
+});
+window.setMobileNavOpen = setMobileNavOpen;
+window.toggleMobileNav = toggleMobileNav;
 
 function navigateTo(tabId) {
   if (typeof switchTab === 'function' && document.getElementById('panel-' + tabId)) {
@@ -282,15 +310,46 @@ function navigateToTaskCenter(panel) {
 
 // 诊断中心子面板导航（侧边栏导航模式）
 function navigateToDiagnosis(section) {
+  if (section === 'ai') section = 'agent';
+  var diagnosisAgentEntry = document.querySelector('.diagnosis-agent-entry');
+  if (diagnosisAgentEntry) diagnosisAgentEntry.setAttribute('data-active-section', section || 'quick');
   setMainShellMode('legacy');
   if (typeof switchTab === 'function' && document.getElementById('panel-diagnosis-cap')) {
     switchTab('diagnosis-cap');
   } else {
-    window.location.href = '/diagnosis-center';
+    window.location.href = '/diagnosis-center?section=' + encodeURIComponent(section || 'quick');
   }
   setTimeout(function () {
     if (typeof dcSwitchSection === 'function') dcSwitchSection(section);
+    var navTab = {
+      overview: 'diagnosis-overview',
+      quick: 'diagnosis-cap',
+      scenario: 'diagnosis-scenario',
+      agent: 'diagnosis-ai',
+      history: 'diagnosis-history'
+    }[section] || 'diagnosis-cap';
+    if (typeof highlightActiveNav === 'function') highlightActiveNav(navTab);
   }, 100);
+}
+
+function openIntelligentDiagnosis() {
+  var focusConnection = window.ConnectionStore && typeof ConnectionStore.getFocusConnection === 'function'
+    ? ConnectionStore.getFocusConnection()
+    : null;
+  if (focusConnection && window.ConnectionWorkspace && typeof ConnectionWorkspace.switchTab === 'function') {
+    if (typeof window.showWorkspace === 'function') {
+      window.showWorkspace();
+    } else {
+      setMainShellMode('workspace');
+    }
+    ConnectionWorkspace.switchTab('agent');
+    return;
+  }
+  if (typeof window.openDiagnosisAgent === 'function') window.openDiagnosisAgent();
+}
+
+function openLegacyAIDiagnosis() {
+  navigateToDiagnosis('ai');
 }
 
 // ── 侧边栏激活高亮（独立页面也用到） ────────────────────────────────────────
@@ -333,7 +392,7 @@ const PAGE_SCENE_META = {
   'cluster-management': { required: 'none', showConnBar: false },
   'alerts': { required: 'none', showConnBar: false },
   'hotfix': { required: 'arthas', showConnBar: true },
-  'diagnosis-cap': { required: 'none', showConnBar: true },
+  'diagnosis-cap': { required: 'none', showConnBar: false },
 };
 
 function updateConnectionBarVisibility(tab) {
@@ -344,6 +403,18 @@ function updateConnectionBarVisibility(tab) {
   const head = document.querySelector('#legacyPanels > .workspace-head');
   if (head) head.style.display = window.__hideConnStatusBar ? 'none' : '';
 }
+
+function refreshMainShellChrome() {
+  if (window.__mainShellMode !== 'legacy') return;
+  var tab = window.__currentLegacyTab || '';
+  if (!tab) {
+    var currentPanel = document.querySelector('#legacyPanels > .panels > .panel.on');
+    tab = currentPanel && currentPanel.id ? currentPanel.id.replace('panel-', '') : '';
+  }
+  if (tab) updateConnectionBarVisibility(tab);
+}
+
+window.refreshMainShellChrome = refreshMainShellChrome;
 
 function openTaskCenter() {
   switchTab('task-center');
@@ -363,17 +434,9 @@ function openMcpCenter() {
 }
 
 function syncFrameTheme(frame) {
-  if (!frame) return;
-  try {
-    const theme = (window.OpsTheme && OpsTheme.current && OpsTheme.current()) || localStorage.getItem('ops_ui_theme') || 'apm';
-    try {
-      if (frame.contentDocument && frame.contentDocument.documentElement) {
-        if (theme === 'devops') frame.contentDocument.documentElement.setAttribute('data-ops-theme', 'devops');
-        else frame.contentDocument.documentElement.removeAttribute('data-ops-theme');
-      }
-    } catch (_) {}
-    frame.contentWindow?.postMessage({ type: 'ops-ui-theme', theme }, window.location.origin);
-  } catch (e) {}
+  if (window.OpsTheme && typeof window.OpsTheme.syncFrame === 'function') {
+    window.OpsTheme.syncFrame(frame);
+  }
 }
 
 function bindFrameThemeSync(frame) {
@@ -1183,9 +1246,26 @@ function fmtNowTs() {
 }
 
 function formatProfilerLogTime(timestamp) {
-  const d = timestamp ? new Date(String(timestamp).replace(' ', 'T')) : new Date();
-  if (Number.isNaN(d.getTime())) return String(timestamp).slice(11, 19) || new Date().toLocaleTimeString('zh-CN', {hour12:false});
+  if (!timestamp) return new Date().toLocaleTimeString('zh-CN', {hour12:false});
+  const raw = String(timestamp).trim();
+  if (/^\d{2}:\d{2}:\d{2}$/.test(raw)) return raw;
+  const d = new Date(raw.replace(' ', 'T'));
+  if (Number.isNaN(d.getTime())) {
+    return raw.slice(11, 19) || new Date().toLocaleTimeString('zh-CN', {hour12:false});
+  }
   return d.toLocaleTimeString('zh-CN', {hour12:false});
+}
+
+function profilerElapsedSeconds(status) {
+  const serverElapsed = Number(status && status.elapsed_seconds);
+  if (Number.isFinite(serverElapsed) && serverElapsed >= 0) return serverElapsed;
+  const startedAt = status && status.sampling_started_at;
+  if (startedAt) {
+    const startedMs = new Date(String(startedAt).replace(' ', 'T')).getTime();
+    if (Number.isFinite(startedMs)) return Math.max(0, (Date.now() - startedMs) / 1000);
+  }
+  if (_pfStart) return Math.max(0, (Date.now() - _pfStart) / 1000);
+  return 0;
 }
 
 function profilerTargetPayload(t) {
@@ -1277,7 +1357,7 @@ function _initConnectionStore() {
   console.log('[app-ui] ConnectionStore synced');
 }
 
-// 同步模块内部状态到 window，供 ai-chat.js / 外部组件读取
+// 同步模块内部状态到 window，供诊断工作台组件读取
 function _mergeExternalConnectionState() {
   // ✅ 优先从 ConnectionStore 获取
   if (typeof ConnectionStore !== 'undefined') {
@@ -1474,7 +1554,7 @@ const WORKSPACE_META = {
   terminal: { kicker: 'Pod Terminal', title: '终端', sub: '通过 kubectl exec 进入目标 Pod，不依赖 Arthas' },
   monitor: { kicker: 'Pod Monitor', title: 'Pod 监控', sub: '查看 CPU、内存、网络、磁盘和事件等 Pod 级指标' },
   filebrowser: { kicker: 'File Browser', title: '文件下载', sub: '浏览和下载 Pod 内文件，不依赖 Arthas' },
-  ai: { kicker: 'AI Assistant', title: 'AI 助手', sub: '结合连接上下文进行诊断分析和命令建议' },
+  ai: { kicker: 'Intelligent Diagnosis', title: '智能诊断', sub: '诊断入口会自动跳转到统一智能诊断工作台' },
   'model-config': { kicker: 'Model Config', title: '模型配置', sub: '配置大模型供应商、Base URL、模型名称和系统提示词' },
   'mcp-center': { kicker: 'MCP Access', title: 'MCP 接入', sub: '管理 MCP Token 和客户端接入配置，按需加载配置详情' },
   diag: { kicker: 'Diagnosis', title: '性能诊断', sub: '按场景组织 JVM 与 Pod 诊断流程' },
@@ -1991,7 +2071,7 @@ function showArthasLogModal(logContent) {
     left: 0;
     width: 100%;
     height: 100%;
-    background: rgba(0, 0, 0, 0.85);
+    background: var(--scrim);
     display: flex;
     align-items: center;
     justify-content: center;
@@ -2000,24 +2080,25 @@ function showArthasLogModal(logContent) {
   
   const content = document.createElement('div');
   content.style.cssText = `
-    background: var(--bg-2);
-    border: 1px solid var(--br);
+    background: var(--bg2);
+    border: 1px solid var(--ln);
     border-radius: 8px;
     width: 80%;
     max-width: 900px;
     max-height: 80%;
     display: flex;
     flex-direction: column;
-    box-shadow: 0 8px 32px rgba(0, 0, 0, 0.6);
+    box-shadow: var(--shadow);
   `;
   
   content.innerHTML = `
-    <div style="padding: 16px; border-bottom: 1px solid var(--br); display: flex; justify-content: space-between; align-items: center;">
+    <div style="padding: 16px; border-bottom: 1px solid var(--ln); display: flex; justify-content: space-between; align-items: center;">
       <h3 style="margin: 0; color: var(--tx);">Arthas 启动日志</h3>
-      <button onclick="this.closest('div').parentElement.parentElement.remove()" style="background: none; border: none; color: var(--tx-2); cursor: pointer; font-size: 20px; padding: 4px 8px;">&times;</button>
+      <button onclick="this.closest('div').parentElement.parentElement.remove()" style="background: none; border: none; color: var(--tx2); cursor: pointer; font-size: 20px; padding: 4px 8px;">&times;</button>
     </div>
-    <pre style="flex: 1; overflow-y: auto; padding: 16px; margin: 0; background: var(--bg-3); color: var(--tx-2); font-family: monospace; font-size: 12px; white-space: pre-wrap; word-break: break-all;">${logContent}</pre>
+    <pre style="flex: 1; overflow-y: auto; padding: 16px; margin: 0; background: var(--bg); color: var(--tx2); font-family: monospace; font-size: 12px; white-space: pre-wrap; word-break: break-all;"></pre>
   `;
+  content.querySelector('pre').textContent = logContent;
   
   modal.appendChild(content);
   document.body.appendChild(modal);
@@ -2060,7 +2141,8 @@ function renderConnList() {
     // 运行时信息行（补充：从当前连接状态获取，以防旧缓存中缺失）
     let runtimeLine = '';
     if (rt) {
-      runtimeLine = `<div class="conn-runtime">${_rtIcon(rt.type)} ${rt.type}${rt.version ? ' ' + rt.version : ''}${c.java_pid ? ' · PID ' + c.java_pid : ''}</div>`;
+      const rtLabel = rt.type === 'unknown' ? '未知' : rt.type;
+      runtimeLine = `<div class="conn-runtime" title="${esc(rt.type)}${rt.version ? ' ' + esc(rt.version) : ''}">${_rtIcon(rt.type)} ${rtLabel}${rt.version ? ' ' + rt.version : ''}${c.java_pid ? ' · PID ' + c.java_pid : ''}</div>`;
     } else if (isActive && window._runtimeInfo) {
       // 旧连接缓存中无运行时，但从当前连接状态补充
       const ri = window._runtimeInfo;
@@ -2068,7 +2150,8 @@ function renderConnList() {
         const rt2type = ri.type || ri.runtime_type;
         const rt2ver = ri.version || ri.runtime_version || '';
         const rt2pid = ri.java_pid || '';
-        runtimeLine = `<div class="conn-runtime">${_rtIcon(rt2type)} ${rt2type}${rt2ver ? ' ' + rt2ver : ''}${rt2pid ? ' · PID ' + rt2pid : ''}</div>`;
+        const rt2Label = rt2type === 'unknown' ? '未知' : rt2type;
+        runtimeLine = `<div class="conn-runtime" title="${esc(rt2type)}${rt2ver ? ' ' + esc(rt2ver) : ''}">${_rtIcon(rt2type)} ${rt2Label}${rt2ver ? ' ' + rt2ver : ''}${rt2pid ? ' · PID ' + rt2pid : ''}</div>`;
       }
     }
 
@@ -2082,17 +2165,17 @@ function renderConnList() {
     let statusIcon = '', statusStyle = '', statusHint = '';
     if (h) {
       if (h.pod_exists === false) {
-        statusIcon = '⚠'; statusStyle = 'color:var(--a5)'; statusHint = 'Pod 不存在，建议删除';
+        statusIcon = '⚠'; statusStyle = 'color:var(--err)'; statusHint = 'Pod 不存在，建议删除';
       } else if (h.reason && h.reason.startsWith('pod_')) {
-        statusIcon = '◉'; statusStyle = 'color:#f59e0b'; statusHint = `Pod 状态: ${h.pod_phase || h.reason}`;
+        statusIcon = '◉'; statusStyle = 'color:var(--warn)'; statusHint = `Pod 状态: ${h.pod_phase || h.reason}`;
       } else if (h.alive === false && level === 'arthas') {
-        statusIcon = '◉'; statusStyle = 'color:#f59e0b'; statusHint = 'Arthas 已断开，Pod 连接可能仍可用';
+        statusIcon = '◉'; statusStyle = 'color:var(--warn)'; statusHint = 'Arthas 已断开，Pod 连接可能仍可用';
       } else if (h.alive === false) {
-        statusIcon = '◈'; statusStyle = 'color:#f59e0b'; statusHint = '连接已断开，点击可重连';
+        statusIcon = '◈'; statusStyle = 'color:var(--warn)'; statusHint = '连接已断开，点击可重连';
       } else if (h.pod_exists === true && h.alive !== false) {
-        statusIcon = '●'; statusStyle = 'color:var(--a3)'; statusHint = '连接正常';
+        statusIcon = '●'; statusStyle = 'color:var(--ok)'; statusHint = '连接正常';
       } else if (h.reason === 'cluster_unavailable') {
-        statusIcon = '⊘'; statusStyle = 'color:var(--a5)'; statusHint = '集群不可用';
+        statusIcon = '⊘'; statusStyle = 'color:var(--err)'; statusHint = '集群不可用';
       }
     }
 
@@ -3184,13 +3267,15 @@ async function _restoreActiveConnection(conn, savedLevel) {
 }
 
 function switchTab(n) {
+  if (n === 'ai' || n === 7) { navigateToDiagnosis('agent'); return; }
   const tabMap = {0:'connections', 1:'profiler', 2:'console', 3:'hotfix', 4:'terminal', 5:'monitor', 6:'filebrowser', 7:'ai', 8:'model-config', 9:'mcp-center', 10:'task-center', 11:'toolchain-center', 12:'history', 13:'diag', 14:'skill-management', 15:'cluster-management', 16:'user-management', 17:'audit-logs', 18:'alerts'};
   const tab = typeof n === 'number' ? tabMap[n] : n;
+  window.__currentLegacyTab = tab;
   const previousShellMode = window.__mainShellMode || 'workspace';
   setMainShellMode('legacy');
 
   var workspaceTabs = document.getElementById('workspaceTabs');
-  var isWorkspaceTab = ['connections','profiler','console','hotfix','ai','diag','diagnosis-cap','history'].includes(tab);
+  var isWorkspaceTab = ['connections','profiler','console','hotfix','ai','diag','history'].includes(tab);
   if (workspaceTabs) {
     workspaceTabs.style.display = isWorkspaceTab ? 'flex' : 'none';
   }
@@ -3230,6 +3315,13 @@ function switchTab(n) {
   // 清除任务中心子面板的高亮（不在 allTabs 中）
   if (tab !== 'task-center') {
     ['task-schedules', 'task-runs', 'task-scripts'].forEach(function (subTab) {
+      document.querySelectorAll('[data-nav-tab="' + subTab + '"]').forEach(function (el) {
+        el.classList.remove('on');
+      });
+    });
+  }
+  if (tab !== 'diagnosis-cap') {
+    ['diagnosis-scenario', 'diagnosis-ai', 'diagnosis-history'].forEach(function (subTab) {
       document.querySelectorAll('[data-nav-tab="' + subTab + '"]').forEach(function (el) {
         el.classList.remove('on');
       });
@@ -3656,8 +3748,8 @@ function showPidSelector(processes) {
   const modal = document.createElement('div');
   modal.id = 'pidSelectorModal';
   modal.innerHTML = `
-    <div style="position:fixed;top:0;left:0;right:0;bottom:0;background:rgba(0,0,0,0.6);z-index:9999;display:flex;align-items:center;justify-content:center;">
-      <div style="background:var(--bg2);border-radius:8px;padding:24px;min-width:400px;max-width:600px;box-shadow:0 4px 20px rgba(0,0,0,0.5);">
+    <div style="position:fixed;top:0;left:0;right:0;bottom:0;background:var(--scrim);z-index:9999;display:flex;align-items:center;justify-content:center;">
+      <div style="background:var(--bg2);border:1px solid var(--ln);border-radius:8px;padding:24px;min-width:400px;max-width:600px;box-shadow:var(--shadow);">
         <h3 style="margin:0 0 16px 0;color:var(--fg);">选择要连接的 Java 进程</h3>
         <p style="margin:0 0 12px 0;color:var(--muted);font-size:13px;">检测到多个 Java 进程，请选择 Arthas 要附加的目标进程：</p>
         <select id="pidSelect" style="width:100%;padding:10px;border-radius:4px;background:var(--bg);color:var(--fg);border:1px solid var(--border);font-size:14px;">
@@ -3665,7 +3757,7 @@ function showPidSelector(processes) {
         </select>
         <div style="margin-top:20px;display:flex;gap:12px;justify-content:flex-end;">
           <button id="pidCancelBtn" style="padding:8px 20px;border-radius:4px;border:1px solid var(--border);background:transparent;color:var(--fg);cursor:pointer;">取消</button>
-          <button id="pidConfirmBtn" style="padding:8px 20px;border-radius:4px;border:none;background:var(--accent);color:#fff;cursor:pointer;font-weight:500;">确认</button>
+          <button id="pidConfirmBtn" style="padding:8px 20px;border-radius:4px;border:none;background:var(--accent);color:var(--on-accent);cursor:pointer;font-weight:500;">确认</button>
         </div>
       </div>
     </div>
@@ -4987,6 +5079,13 @@ const RENDERERS = {
     if(r.action === 'forceGc' || r.forceGc) {
       return `<span style="color:#4ade80">✓ Force GC completed</span>`;
     }
+    if(r.value != null) {
+      return `<div class="r-sec-lbl">🛠 VMTool Result</div>` +
+        R.kv('Value', `<span style="color:#4ade80;word-break:break-all;font-family:var(--mono)">${esc(String(r.value))}</span>`);
+    }
+    if(r.message) {
+      return `<div style="color:#f87171;white-space:pre-wrap">✗ ${esc(r.message)}</div>`;
+    }
     const instances = r.instances || r.objects || r.result || [];
     if(!Array.isArray(instances)) return RENDERERS._fallback(r);
     let html = `<div style="color:#565f89;font-size:11px;margin-bottom:6px">${instances.length} instance(s)</div>`;
@@ -5118,6 +5217,14 @@ function renderRes(resp) {
     clog(`<pre class="o-code">${esc(JSON.stringify(resp, null, 2))}</pre>`, 'line');
     return;
   }
+  const statusErrors = results.filter(r =>
+    r && r.type === 'status' && r.statusCode != null && Number(r.statusCode) !== 0
+  );
+  if(statusErrors.length) {
+    const msg = statusErrors.map(r => r.message || r.error || `statusCode=${r.statusCode}`).join('\n');
+    clog('✗ ' + esc(msg), 'err');
+    return;
+  }
   // Collect ALL result HTML into one string → one clog call → one DOM insert
   const parts = [];
   for(const r of results) {
@@ -5128,6 +5235,10 @@ function renderRes(resp) {
     if(html) parts.push(html);
   }
   if(parts.length) clog(parts.join('<hr class="r-hr">'), 'line');
+  else {
+    const okStatus = results.find(r => r && r.type === 'status' && Number(r.statusCode) === 0);
+    if (okStatus) clog('✓ Command completed', 'ok');
+  }
 }
 
 // ── 性能分析 & Dump ───────────────────────────────────────────────────────────
@@ -5186,20 +5297,6 @@ function pfSetDur(s) {
   const nm = document.getElementById('pfDurNum');  if(nm) nm.value = s;
 }
 
-async function pfRequestApproval(target, type, duration) {
-  const response = await fetch(`${API}/profile/approval`, {
-    method: 'POST',
-    headers: {'Content-Type': 'application/json'},
-    credentials: 'include',
-    body: JSON.stringify({...profilerTargetPayload(target), type, duration}),
-  });
-  const data = await response.json();
-  if (!response.ok || !data.approval_token) {
-    throw new Error(data.error || data.message || '审批令牌申请失败');
-  }
-  return data.approval_token;
-}
-
 async function pfStart() {
   if(window.ConnectionGuard && !ConnectionGuard.guard('profiler')) {
     // ConnectionGuard 已经显示了引导面板，这里添加额外的 toast 提示
@@ -5220,15 +5317,6 @@ async function pfStart() {
 
   // ── async-profiler (profiler start/stop) ──────────────────────────────────
   _pfDur   = Math.max(30, parseInt(document.getElementById('pfDurNum')?.value || document.getElementById('pfDur')?.value) || 60);
-  if (_pfDur > 1800) { toast('采样时长不能超过 1800 秒', 'warn'); return; }
-  const requiresApproval = _pfDur > 120;
-  if (requiresApproval && !window.confirm(
-    `本次采样将持续 ${_pfDur} 秒，可能增加目标 JVM 负载。确认启动？`)) return;
-  let approvalToken = null;
-  if (requiresApproval) {
-    try { approvalToken = await pfRequestApproval(t, 'profiler', _pfDur); }
-    catch(e) { toast(e.message, 'error'); return; }
-  }
   _pfStart = Date.now();
   const event  = document.getElementById('pfEvent')?.value  || 'cpu';
   const fmt    = document.getElementById('pfFmt')?.value    || 'html';
@@ -5244,7 +5332,7 @@ async function pfStart() {
   try {
     const r = await fetch(`${API}/profile/start`, {
       method:'POST', headers:{'Content-Type':'application/json'},
-      body: JSON.stringify({...profilerTargetPayload(t), duration: _pfDur, format: fmt, event, approval_token: approvalToken}),
+      body: JSON.stringify({...profilerTargetPayload(t), duration: _pfDur, format: fmt, event}),
     });
     const d = await r.json(); 
     if(!r.ok) {
@@ -5276,15 +5364,6 @@ async function pfRunJfr(t) {
   // 注意: JFR 需要 JDK 11+，不同于 async-profiler 的 "profiler stop --format jfr"
   const name     = document.getElementById('jfrName')?.value.trim() || 'arthas-jfr';
   const dur      = Math.max(10, parseInt(document.getElementById('jfrDurNum')?.value) || 60);
-  if (dur > 1800) { toast('JFR 时长不能超过 1800 秒', 'warn'); return; }
-  const requiresApproval = dur > 120;
-  if (requiresApproval && !window.confirm(
-    `JFR 将持续录制 ${dur} 秒，可能增加目标 JVM 负载。确认启动？`)) return;
-  let approvalToken = null;
-  if (requiresApproval) {
-    try { approvalToken = await pfRequestApproval(t, 'jfr', dur); }
-    catch(e) { toast(e.message, 'error'); return; }
-  }
   const settings = document.getElementById('jfrSettings')?.value || 'default';
   const _jts    = fmtNowTs();
   const jfrFile  = `/tmp/jfr-${name}-${_jts}.jfr`;
@@ -5306,7 +5385,7 @@ async function pfRunJfr(t) {
       method:'POST', headers:{'Content-Type':'application/json'},
       body: JSON.stringify({...profilerTargetPayload(t), mode: 'jfr', jfr_name: name,
                             jfr_settings: settings, jfr_file: jfrFile,
-                            duration: dur, format: 'jfr', event: settings, approval_token: approvalToken}),
+                            duration: dur, format: 'jfr', event: settings}),
     });
     const d = await r.json(); 
     if(!r.ok) {
@@ -5333,13 +5412,6 @@ async function pfRunJfr(t) {
 async function pfRunDump(t) {
   // ── Dump: thread dump or heap dump ────────────────────────────────────────
   const dumpType = document.getElementById('dumpType')?.value || 'thread';
-  let approvalToken = null;
-  if (dumpType !== 'thread') {
-    if (!window.confirm(
-      'Heap Dump 会触发 JVM 停顿（STW），可能造成明显服务延迟。确认本次导出？')) return;
-    try { approvalToken = await pfRequestApproval(t, 'heapdump', 0); }
-    catch(e) { toast(e.message, 'error'); return; }
-  }
 
   // 更新任务信息面板
   _pfTaskInfo = { type: dumpType === 'thread' ? 'Thread Dump' : 'Heap Dump', event: '-', duration: '-', status: 'starting', progressPercent: 0 };
@@ -5391,7 +5463,7 @@ async function pfRunDump(t) {
       const r = await fetch(`${API}/profile/start`, {
         method:'POST', headers:{'Content-Type':'application/json'},
         body: JSON.stringify({...profilerTargetPayload(t), mode: 'heapdump', heap_file: file,
-                              heap_live: liveOnly, duration: 0, format: 'hprof', approval_token: approvalToken}),
+                              heap_live: liveOnly, duration: 0, format: 'hprof'}),
       });
       const d = await r.json(); 
       if(!r.ok) {
@@ -5744,26 +5816,27 @@ async function pfPoll() {
 
     // 只为当前连接输出日志和更新 UI
     if (sameProfilerConnection(_pfPollingForConn, _currentConnId || window._currentConnId)) {
-      // ── 后端 message 变化时输出新日志 ──
+      // ── 优先消费后端 workflow logs；无 logs 时回退到单条 message ──
       const curMsg = d.message || '';
-      if (curMsg && curMsg !== _pfLastMsg) {
+      const logs = Array.isArray(d.logs) ? d.logs : [];
+      const logsHaveCurMsg = !!curMsg && logs.some(l => l && l.message === curMsg);
+      if (curMsg && curMsg !== _pfLastMsg && !logsHaveCurMsg) {
         let lv = 'info';
         if (/失败|error|异常/i.test(curMsg)) lv = 'err';
         else if (/完成|success|done/i.test(curMsg)) lv = 'ok';
         else if (/warn|警告/i.test(curMsg)) lv = 'warn';
         await pfLog(curMsg, lv, d.updated_at);
-        _pfLastMsg = curMsg;
       }
+      if (curMsg) _pfLastMsg = curMsg;
 
-      // ── 后端 logs 数组（兼容旧格式） ──
-      for (const l of (d.logs||[]).slice(_pfLL)) {
-        if (l.message === curMsg) continue;
-        await pfLog(l.message, l.level, l.timestamp);
+      for (const l of logs.slice(_pfLL)) {
+        if (!l || !l.message) continue;
+        await pfLog(l.message, l.level || 'info', l.time || l.timestamp || d.updated_at);
       }
-      _pfLL = d.logs?.length||0;
+      _pfLL = logs.length;
 
-      const el = (Date.now()-_pfStart)/1000;
-      const totalDur = _pfDur || 30;
+      const el = profilerElapsedSeconds(d);
+      const totalDur = _pfDur || Number(d.duration) || 30;
       const serverProgress = Number.isFinite(Number(d.progress)) ? Math.max(0, Math.min(100, Number(d.progress))) : 0;
       const overtime = d.status === 'running' && totalDur > 0 && el > totalDur;
       const pct = d.status === 'completed' ? 100 : d.status === 'running' ? Math.min(95, serverProgress) : serverProgress;
@@ -5777,7 +5850,7 @@ async function pfPoll() {
         if (overtime) {
           if(pfLbl) { pfLbl.textContent = `后端仍在执行 (${Math.round(el)}s)`; pfLbl.style.color = 'var(--a3)'; }
         } else if (serverProgress > 0) {
-          if(pfLbl) { pfLbl.textContent = `后端进度 ${Math.round(serverProgress)}%`; pfLbl.style.color = 'var(--tx2)'; }
+          if(pfLbl) { pfLbl.textContent = `后端进度 ${Math.round(serverProgress)}% · 已采样 ${Math.round(el)}s`; pfLbl.style.color = 'var(--tx2)'; }
         } else {
           if(pfLbl) { pfLbl.textContent = `等待后端进度 (${Math.round(el)}s)`; pfLbl.style.color = 'var(--tx2)'; }
         }
@@ -5805,7 +5878,7 @@ async function pfPoll() {
         _pfTaskInfo.progress = `后端仍在执行 (${Math.round(el)}s)`;
         _pfTaskInfo.progressPercent = Math.round(pct);
       } else if (d.status === 'running' && serverProgress > 0) {
-        _pfTaskInfo.progress = `后端进度 ${Math.round(serverProgress)}%`;
+        _pfTaskInfo.progress = `后端进度 ${Math.round(serverProgress)}% · 已采样 ${Math.round(el)}s`;
         _pfTaskInfo.progressPercent = Math.round(pct);
       } else {
         _pfTaskInfo.progress = d.status === 'running' ? `等待后端进度 (${Math.round(el)}s)` : (d.status || '-');
@@ -5824,7 +5897,7 @@ async function pfPoll() {
           _pfTaskInfo.status = 'completed';
           _pfTaskInfo.outputFile = d.output_file;
           updatePfTaskInfo();
-          const dur = Math.round((Date.now() - _pfStart) / 1000);
+          const dur = Math.round(profilerElapsedSeconds(d) || ((_pfStart ? (Date.now() - _pfStart) : 0) / 1000));
           await pfLog(`✓ 采样完成（前端观察耗时 ${dur}s）`, 'ok', d.updated_at);
           if (d.output_file) {
             await pfLog(`📄 输出文件: ${d.output_file}`, 'info');
@@ -6015,7 +6088,7 @@ window._monitorPollingKey = window._monitorPollingKey || '';
 window._monitorPollingPayload = window._monitorPollingPayload || null;
 
 function renderMonitorMessage(message, type = 'info') {
-  const color = type === 'error' ? 'var(--a5)' : type === 'warn' ? 'var(--a4)' : 'var(--tx3)';
+  const color = type === 'error' ? 'var(--a5)' : type === 'warn' ? 'var(--warn)' : 'var(--tx3)';
   const html = `<div style="color:${color};padding:30px;text-align:center;line-height:1.8"><div style="font-size:14px;margin-bottom:8px">${esc(message)}</div><div style="font-size:11px;color:var(--tx3)">请在连接中心确认当前 Pod 连接后重试</div></div>`;
   ['pmp-ov','pmp-dk','pmp-pr','pmp-nw','pmp-ev','pmp-cf'].forEach(id => {
     const el = document.getElementById(id);
@@ -6389,7 +6462,7 @@ function renderEvents(snap) {
   const events = snap.events||[], el = document.getElementById('pmp-ev');
   const warns = events.filter(e=>e.type==='Warning').length;
   const bdg = document.getElementById('evBdg');
-  if(bdg) bdg.innerHTML = warns>0 ? `<span style="margin-left:4px;background:var(--a4);color:#0b0f18;border-radius:10px;padding:1px 6px;font-size:9px">${warns}</span>` : '';
+  if(bdg) bdg.innerHTML = warns>0 ? `<span style="margin-left:4px;background:var(--warn);color:var(--on-status);border-radius:10px;padding:1px 6px;font-size:9px">${warns}</span>` : '';
   if(!events.length) { el.innerHTML='<div style="color:var(--tx3);padding:30px;text-align:center">无事件记录</div>'; return; }
   const icons = {Warning:'⚠️',Normal:'✅',Error:'❌'};
   el.innerHTML = `<div class="ev-list">${events.map(e=>`<div class="ev-item ${e.type||'Normal'}">
@@ -6668,7 +6741,7 @@ async function fbListMon() {
   listEl.innerHTML = '<div style="color:var(--tx3);padding:20px;text-align:center">加载中...</div>';
   try {
     const d = await safePost(`${API}/pod/files`, {...t, path});
-    if (d.error) { listEl.innerHTML = `<div style="color:var(--red);padding:20px;text-align:center">✗ ${d.error}</div>`; return; }
+    if (d.error) { listEl.innerHTML = `<div style="color:var(--err);padding:20px;text-align:center">✗ ${d.error}</div>`; return; }
     const files = d.files || [];
     if (!files.length) { listEl.innerHTML = '<div style="color:var(--tx3);padding:20px;text-align:center">空目录</div>'; return; }
     // 添加上级目录链接
@@ -6695,7 +6768,7 @@ async function fbListMon() {
     listEl.innerHTML = html;
     document.getElementById('fbCurPathMon').textContent = path;
     document.getElementById('fbCountMon').textContent = ` (${files.length} 项)`;
-  } catch(e) { listEl.innerHTML = `<div style="color:var(--red);padding:20px;text-align:center">✗ ${e.message}</div>`; }
+  } catch(e) { listEl.innerHTML = `<div style="color:var(--err);padding:20px;text-align:center">✗ ${e.message}</div>`; }
 }
 function fbSelectMon(el, path, type) {
   _fbMonSelected = path;
@@ -6777,12 +6850,25 @@ async function fbPreviewMon() {
 }
 
 // ── Cluster management ─────────────────────────────────────────────────────────
+// C1（Q-06）：GET /api/clusters 的 kubeconfig 已脱敏为占位符。
+// 保留字段名（前端编辑/测试连接链路依赖其存在性，不能 undefined），
+// 但页面绝不渲染 kubeconfig 明文或路径；列表只读 id/name/context。
+const MASKED_KUBECONFIG_PLACEHOLDER = '***MASKED***';
+function isMaskedKubeconfig(value) {
+  return !value || String(value) === MASKED_KUBECONFIG_PLACEHOLDER
+      || String(value).indexOf('***') !== -1;
+}
+
 async function loadClusters() {
   try {
     const r = await fetch(`${API}/clusters`, { credentials: 'include' });
     if (r.status === 401) { window.location.replace('/login.html'); return; }
     const d = await r.json();
-    _clusters = d.clusters || d || [];
+    // C1 兼容：只消费白名单字段；kubeconfig 值仅作存在性判断，绝不用于渲染/回显
+    _clusters = (d.clusters || d || []).map(c => ({
+      id: c.id || '', name: c.name || '', context: c.context || '',
+      kubeconfig: c.kubeconfig || MASKED_KUBECONFIG_PLACEHOLDER
+    }));
   } catch { _clusters = []; }
   // 恢复上次选中的集群（或自动选中第一个）
   if (!_ac && _clusters.length) {
@@ -6873,7 +6959,10 @@ let _editingCluster = null;
 function openAddCluster() {
   _editingCluster = null;
   document.getElementById('mName').value = '';
-  document.getElementById('mKc').value   = '';
+  const kcEl = document.getElementById('mKc');
+  kcEl.value   = '';
+  kcEl.placeholder = 'kubeconfig 路径';
+  kcEl.dataset.masked = '0';
   document.getElementById('mCtx').value  = '';
   document.getElementById('mCtxWrap').style.display = 'none';
   document.getElementById('mErr').style.display = 'none';
@@ -6885,8 +6974,19 @@ function openEditCluster(name) {
   const c = _clusters.find(x => x.name===name);
   if(!c) return;
   _editingCluster = name;
+  const kcEl = document.getElementById('mKc');
   document.getElementById('mName').value = c.name;
-  document.getElementById('mKc').value   = c.kubeconfig;
+  // C1：编辑表单遇脱敏占位符一律留空并提示「留空表示不修改」，
+  // 绝不把 ***MASKED*** 回填、更不提交保存（TC-23）。
+  if (isMaskedKubeconfig(c.kubeconfig)) {
+    kcEl.value = '';
+    kcEl.placeholder = '留空表示不修改 kubeconfig（原值已脱敏）';
+    kcEl.dataset.masked = '1';
+  } else {
+    kcEl.value = c.kubeconfig;
+    kcEl.placeholder = 'kubeconfig 路径';
+    kcEl.dataset.masked = '0';
+  }
   document.getElementById('mCtx').value  = c.context||'';
   document.getElementById('mCtxWrap').style.display = 'none';
   document.getElementById('mErr').style.display = 'none';
@@ -6953,7 +7053,11 @@ function closeModal() { closeClusterModal(); }
 
 async function fetchCtxs() {
   const kc = document.getElementById('mKc').value.trim();
-  if(!kc) { toast('请先填写 kubeconfig 路径','warn'); return; }
+  // C1：脱敏占位符 / 留空时绝不把占位符提交给 /contexts
+  if(!kc || isMaskedKubeconfig(kc)) {
+    toast('请先填写真实的 kubeconfig 路径（脱敏占位符不可用于读取 context）','warn');
+    return;
+  }
   try {
     // 使用专用接口直接获取 contexts，不创建/删除临时集群，避免服务器崩溃
     const r2 = await fetch(`${API}/contexts`, {
@@ -6976,12 +7080,18 @@ async function fetchCtxs() {
 
 async function saveCluster() {
   const name = document.getElementById('mName').value.trim();
-  const kc   = document.getElementById('mKc').value.trim();
+  const kcEl = document.getElementById('mKc');
+  const kc   = kcEl.value.trim();
   const ctx  = document.getElementById('mCtx').value.trim();
   const err  = document.getElementById('mErr');
   const saveBtn = document.getElementById('mSaveBtn');
   const oldSaveText = saveBtn ? saveBtn.textContent : '';
-  if(!name || !kc) { err.textContent='名称和路径必填'; err.style.display='block'; return; }
+  // C1：编辑时脱敏占位符 / 留空表示「不修改 kubeconfig」，新增仍必须填路径
+  const keepKubeconfig = !_editingCluster || (kc !== '' && !isMaskedKubeconfig(kc));
+  if(!name || (!_editingCluster && !kc)) { err.textContent='名称和路径必填'; err.style.display='block'; return; }
+  if (isMaskedKubeconfig(kc) && kc !== '') {
+    err.textContent='不可提交脱敏占位符，请留空或填写真实 kubeconfig 路径'; err.style.display='block'; return;
+  }
   err.style.display='none';
   if (saveBtn) { saveBtn.disabled = true; saveBtn.textContent = '保存中...'; }
   try {
@@ -6991,9 +7101,12 @@ async function saveCluster() {
       ? `${API}/clusters/${encodeURIComponent(_editingCluster)}`
       : `${API}/clusters`;
     console.log('[saveCluster] _editingCluster=', _editingCluster, 'url=', url);
+    // C1：绝不把 ***MASKED*** 或空占位提交保存；留空时后端按「不修改」处理
+    const payload = { name, context: ctx };
+    if (keepKubeconfig) payload.kubeconfig = kc;
     const r = await fetch(url, {
       method: 'POST', headers: {'Content-Type':'application/json'},
-      body: JSON.stringify({name, kubeconfig:kc, context:ctx}),
+      body: JSON.stringify(payload),
     });
     const d = await r.json();
     if(!r.ok) { err.textContent = d.error; err.style.display='block'; return; }
@@ -7490,7 +7603,7 @@ function renderDashboard(data) {
     ? `<div class="dc-list">${threads.slice(0, 10).map(t => {
         const cpu = parseFloat(t.cpu || 0);
         const cls = cpu > 50 ? 'dc-high' : cpu > 20 ? 'dc-mid' : 'dc-low';
-        return `<div class="${cls}">${t.threadName || t.id} — CPU ${t.cpu}%</div>`;
+        return `<div>${t.threadName || t.id} — <span class="${cls}">CPU ${t.cpu}%</span></div>`;
       }).join('')}</div>`
     : '<div class="dc-empty">无数据</div>';
   document.getElementById('dbThreadsContent').innerHTML = threadHtml;
@@ -7501,7 +7614,7 @@ function renderDashboard(data) {
     const total = parseFloat(v.total || v.max || 0);
     const pct = total ? Math.round(used / total * 100) : 0;
     const cls = pct > 85 ? 'dc-high' : pct > 60 ? 'dc-mid' : 'dc-low';
-    return `<div class="${cls}">${k}: ${pct}%</div>`;
+    return `<div>${k}: <span class="${cls}">${pct}%</span></div>`;
   }).join('');
   document.getElementById('dbMemoryContent').innerHTML = memHtml || '—';
   // GC
@@ -7511,7 +7624,7 @@ function renderDashboard(data) {
     const count = g.collectionCount || 0;
     const time = g.collectionTime || 0;
     const cls = name.includes('Full') ? 'dc-high' : 'dc-low';
-    return `<div class="${cls}">${name}: ${count} 次 / ${time}ms</div>`;
+    return `<div>${name}: <span class="${cls}">${count} 次 / ${time}ms</span></div>`;
   }).join('');
   document.getElementById('dbGCContent').innerHTML = gcHtml || '—';
   // 运行时
@@ -7549,11 +7662,11 @@ function renderThreads(data) {
       const cpu = parseFloat(t.cpu || 0);
       const cls = cpu > 50 ? "dc-high" : cpu > 20 ? "dc-mid" : "dc-low";
       const tstr = JSON.stringify(t).replace(/"/g, '&');
-      return '<tr class="' + cls + '" onclick="showThreadStack(' + tstr + ')">' +
+      return '<tr onclick="showThreadStack(' + tstr + ')">' +
         '<td>' + (t.threadName || '-') + '</td>' +
         '<td>' + (t.id || '-') + '</td>' +
         '<td>' + (t.state || '-') + '</td>' +
-        '<td>' + (t.cpu || 0) + '%</td>' +
+        '<td><span class="' + cls + '">' + (t.cpu || 0) + '%</span></td>' +
         '<td><button class="btn btn-sm" onclick="event.stopPropagation();showThreadStack(' + tstr + ')">查看堆栈</button></td>' +
         '</tr>'; }).join('') +
     '</tbody></table>';

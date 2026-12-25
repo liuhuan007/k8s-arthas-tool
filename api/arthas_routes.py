@@ -14,7 +14,6 @@ Endpoints:
   GET  /api/arthas/commands         命令历史
   POST /api/check                   检测 Java 进程
 """
-import json
 import logging
 from datetime import datetime
 
@@ -32,6 +31,7 @@ from backend.app_context import (
 )
 from services.authorization_service import AuthorizationService
 from services.audit_service import AuditService
+from services.agent_harness.entry_safety import gone_response
 
 log = logging.getLogger(__name__)
 
@@ -128,7 +128,7 @@ def arthas_connect():
         register_connection(
             conn_id,
             conn,
-            user_id=current_user.id,
+            owner_user_id=current_user.id,
             level="arthas",
             mcp_available=mcp_available,
         )
@@ -139,7 +139,7 @@ def arthas_connect():
                 'level': 'arthas', 'local_port': conn.local_port,
                 'java_pid': conn.java_pid, 'arthas_version': conn.arthas_version,
                 'status': 'ready', 'last_ping_at': now_ts, 'last_active_at': now_ts,
-                'ttl_hours': ttl_hours, 'user_id': current_user.id, 'updated_at': now_ts,
+                'ttl_hours': ttl_hours, 'owner_user_id': current_user.id, 'updated_at': now_ts,
             }, 'id = ?', (conn_id,))
         else:
             db.insert('connections', {
@@ -148,7 +148,7 @@ def arthas_connect():
                 'local_port': conn.local_port, 'java_pid': conn.java_pid,
                 'arthas_version': conn.arthas_version, 'status': 'ready',
                 'last_ping_at': now_ts, 'last_active_at': now_ts,
-                'ttl_hours': ttl_hours, 'user_id': current_user.id, 'updated_at': now_ts,
+                'ttl_hours': ttl_hours, 'owner_user_id': current_user.id, 'updated_at': now_ts,
             })
 
         AuditService.log_connection_created(current_user.id, conn_id, pod, namespace)
@@ -197,31 +197,8 @@ def arthas_disconnect():
 @arthas_bp.route('/api/arthas/exec', methods=['POST'])
 @login_required
 def arthas_exec():
-    """执行 Arthas 命令"""
-    d = request.json or {}
-    conn_id = d.get('conn_id') or d.get('connection_id') or ''
-    command = d.get('command', '').strip()
-
-    conn, err = ensure_connection(conn_id, d)
-    if err:
-        return jsonify({"state": "FAILED", "message": err}), 404
-
-    try:
-        from backend.core.arthas_executor import ArthasCommandExecutor
-        result = ArthasCommandExecutor.execute(conn, command, skip_audit=False, skip_history=False)
-
-        save_arthas_command(conn_id, command,
-            json.dumps(result, ensure_ascii=False) if isinstance(result, dict) else str(result), '')
-
-        now_ts = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
-        try:
-            db.update('connections', {'last_active_at': now_ts}, 'id = ?', (conn_id,))
-        except Exception as e:
-            log.warning("更新连接 last_active_at 失败: %s", e)
-
-        return jsonify(result)
-    except Exception as e:
-        return jsonify({"state": "FAILED", "message": str(e)}), 500
+    """Retired raw command entry; use the governed diagnosis action chain."""
+    return gone_response()
 
 
 @arthas_bp.route('/api/arthas/status', methods=['POST'])
@@ -292,21 +269,8 @@ def arthas_session_create():
 @arthas_bp.route('/api/arthas/session/exec', methods=['POST'])
 @login_required
 def arthas_session_exec():
-    """在会话中执行命令"""
-    d = request.json or {}
-    conn_id = d.get('conn_id') or d.get('connection_id') or ''
-    session_id = d.get('session_id', '')
-    command = d.get('command', '')
-
-    conn, err = ensure_connection(conn_id, d)
-    if err or not conn or not hasattr(conn, 'http_client'):
-        return jsonify({"state": "FAILED", "message": err or "未连接"}), 400
-
-    try:
-        result = conn.http_client.exec_async(session_id, command) if hasattr(conn.http_client, 'exec_async') else {"state": "FAILED", "message": "不支持会话模式"}
-        return jsonify(result)
-    except Exception as e:
-        return jsonify({"state": "FAILED", "message": str(e)}), 500
+    """Retired raw session command entry; use governed actions."""
+    return gone_response()
 
 
 @arthas_bp.route('/api/arthas/session/pull', methods=['POST'])

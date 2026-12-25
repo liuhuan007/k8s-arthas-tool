@@ -1,0 +1,21 @@
+{
+  "role_key": "memory-oom-role",
+  "name": "Memory and OOM Diagnosis Role",
+  "description": "Analyzes memory growth, allocation pressure, and OOM symptoms.",
+  "domain": "memory",
+  "symptom_types": ["memory_oom", "memory_growth", "allocation_pressure"],
+  "supported_scope_types": ["service", "workload", "pod"],
+  "prompt_files": ["diagnosis/roles/memory-oom.md"],
+  "skill_refs": ["memory-leak-analysis"],
+  "mcp_tool_refs": ["memory_info", "jvm_info", "jvm_dashboard"],
+  "tool_refs": ["jvm.memory_snapshot", "profiler.allocation_profile", "workload.memory_snapshot"],
+  "routing_priority": 100,
+  "collaboration_policy": {"mode": "advisory", "parallel_execution": false},
+  "risk_policy": {"default_level": "high", "direct_execution": "forbidden", "requires_safety_gate": true},
+  "input_schema": {"type": "object", "properties": {"problem": {"type": "string"}, "scope": {"type": "object"}, "context": {"type": "object"}}},
+  "output_schema": {"type": "object", "properties": {"hypotheses": {"type": "array"}, "observations": {"type": "array"}, "inferences": {"type": "array"}, "capability_requests": {"type": "array"}, "unresolved_items": {"type": "array"}, "confidence": {"type": "number"}}, "required": ["hypotheses", "observations", "inferences", "capability_requests", "unresolved_items", "confidence"], "additionalProperties": false},
+  "version": "1.0.0",
+  "status": "published",
+  "scenes": ["memory_analysis"],
+  "tags": ["memory", "oom", "heap", "allocation", "leak"]
+}

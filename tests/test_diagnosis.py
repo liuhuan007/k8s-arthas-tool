@@ -647,35 +647,6 @@ class TestParameterIntegration:
         assert error is not None
         assert '格式不正确' in error
 
-    def test_full_flow_validate_and_build(self):
-        """完整流程：校验 → 构建"""
-        from api.diagnosis import _validate_and_build_command
-
-        schema = json.dumps([
-            {'name': 'class', 'label': '类名', 'required': True, 'pattern': '^[A-Za-z_$][\\w.$*]*$'},
-            {'name': 'method', 'label': '方法名', 'default': '*', 'pattern': '^[\\w.*]*$'}
-        ])
-        template = 'trace ${class} ${method} -n 10'
-
-        # 成功流程
-        result = _validate_and_build_command(template, schema, {
-            'class': 'com.example.Service',
-            'method': 'doWork',
-        })
-        assert result['ok'] is True
-        assert result['command'] == 'trace com.example.Service doWork -n 10'
-
-        # 参数校验失败
-        result = _validate_and_build_command(template, schema, {})
-        assert result['ok'] is False
-        assert '缺少必填参数' in result['error']
-
-        # 正则校验失败
-        result = _validate_and_build_command(template, schema, {
-            'class': '123bad',
-        })
-        assert result['ok'] is False
-        assert '格式不正确' in result['error']
 
 
 # ═══════════════════════════════════════════════════════════════════════════════

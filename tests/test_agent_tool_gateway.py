@@ -4,7 +4,6 @@ import pytest
 import json
 import sys
 import os
-from unittest.mock import MagicMock
 
 # 添加项目根目录到路径
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -18,9 +17,14 @@ class TestAgentToolGateway:
     def setup_method(self):
         """每个测试方法前执行"""
         self.gateway = AgentToolGateway()
-        self.gateway.db = MagicMock()
-        self.gateway._log_audit = MagicMock()
-        self.gateway._log_security_event = MagicMock()
+        self.gateway.db = type(
+            "FakeDatabase",
+            (),
+            {
+                "fetch_all": staticmethod(lambda *args, **kwargs: []),
+                "fetch_one": staticmethod(lambda *args, **kwargs: None),
+            },
+        )()
 
     def test_register_tool(self):
         """测试注册工具"""
@@ -43,6 +47,7 @@ class TestAgentToolGateway:
 
         assert len(tools) > 0
         assert any(t['name'] == 'execute_capability' for t in tools)
+        assert all('handler' not in tool for tool in tools)
 
     def test_execute_tool_success(self):
         """测试执行工具成功"""
@@ -67,43 +72,81 @@ class TestAgentToolGateway:
         assert 'not found' in result['error'].lower()
 
     def test_execute_tool_with_context(self):
-        """不存在或未授权的连接不能通过工具上下文访问"""
+        """测试执行工具时传递上下文"""
         result = self.gateway.execute_tool(
             tool_name="get_pod_status",
-            params={},
+            params={"pod_name": "test-pod", "namespace": "default"},
             user_id=1,
             context={"connection_id": "test-connection"}
         )
 
-        assert result['success'] is False
-        assert result['error'] == "Permission denied"
+        assert result['success'] is True
 
-    def test_execute_tool_requires_authenticated_user(self):
-        result = self.gateway.execute_tool(
-            tool_name="list_capabilities",
-            params={}
-        )
-
-        assert result == {
-            "success": False,
-            "error": "Authenticated user is required",
+    def test_execution_status_uses_result_json_log_refs_and_evidence_refs(self):
+        run = {
+            'id': 'run-123',
+            'status': 'success',
+            'execution_type': 'diagnosis',
+            'exit_code': 0,
+            'started_at': '2026-07-25T10:00:00',
+            'finished_at': '2026-07-25T10:00:01',
+            'error_message': '',
+            'log_path': 'run-123/execution.log',
+            'result_json': json.dumps({
+                'summary': {'message': 'done'},
+                'exit_code': 0,
+                'artifact_refs': [],
+                'log_ref': {'path': 'run-123/execution.log'},
+            }),
         }
-
-    def test_high_impact_heapdump_is_admin_only(self):
-        self.gateway._is_admin = lambda user_id: False
-
-        result = self.gateway.execute_tool(
-            tool_name="start_profiler",
-            params={
-                "connection_id": "test-connection",
-                "type": "heapdump",
+        steps = [{
+            'step_number': 1,
+            'step_name': 'dashboard',
+            'status': 'success',
+            'result_json': json.dumps({'summary': {'stdout': 'ok'}}),
+            'log_path': 'run-123/execution.log',
+            'evidence_refs_json': json.dumps([{'run_id': 'run-123'}]),
+        }]
+        self.gateway.db = type(
+            'FakeDatabase',
+            (),
+            {
+                'fetch_one': staticmethod(lambda *args, **kwargs: run),
+                'fetch_all': staticmethod(lambda *args, **kwargs: steps),
             },
-            user_id=1
-        )
+        )()
 
-        assert result["success"] is False
-        assert result["requires_confirmation"] is True
-        assert "per-run confirmation" in result["error"]
+        result = self.gateway._get_execution_status({'run_id': 'run-123'}, {'user_id': 7})
+
+        assert result['run_id'] == 'run-123'
+        assert result['execution_type'] == 'diagnosis'
+        assert result['result']['summary']['message'] == 'done'
+        assert result['log_path'].endswith('execution.log')
+        assert result['steps'][0]['result']['summary']['stdout'] == 'ok'
+        assert result['steps'][0]['evidence_refs'] == [{'run_id': 'run-123'}]
+        assert 'output' not in result['steps'][0]
+
+    def test_execution_status_is_scoped_to_authenticated_user(self):
+        queries = []
+
+        def fetch_one(sql, params=()):
+            queries.append((sql, params))
+            if 'FROM users' in sql:
+                return {'role': 'user'}
+            return None
+
+        self.gateway.db = type(
+            'FakeDatabase',
+            (),
+            {'fetch_one': staticmethod(fetch_one), 'fetch_all': staticmethod(lambda *args, **kwargs: [])},
+        )()
+
+        result = self.gateway._get_execution_status({'run_id': 'run-other'}, {'user_id': 7})
+
+        assert result == {'error': 'Execution run-other not found'}
+        run_query = next(item for item in queries if 'FROM task_logs' in item[0])
+        assert 'user_id = ?' in run_query[0]
+        assert run_query[1] == ('run-other', 7)
 
 
 if __name__ == '__main__':

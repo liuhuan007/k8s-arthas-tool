@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """热更新 API — jad → 编辑/上传 → mc → redefine → 验证"""
 import logging
+from collections.abc import Mapping
 from flask import Blueprint, request, jsonify
 from flask_login import login_required, current_user
 
@@ -37,11 +38,11 @@ def _get_connection(conn_id: str):
 
     entry = get_connection_entry(conn_id)
     if entry:
-        log.info(f"[_get_connection] 内存中找到连接, entry.user_id={entry.get('user_id')}, current_user.id={current_user.id}")
+        log.info(f"[_get_connection] 内存中找到连接, owner_user_id={entry.get('owner_user_id')}, current_user.id={current_user.id}")
 
         # 检查权限
-        if entry.get('user_id') != current_user.id and not current_user.is_admin:
-            log.warning(f"[权限拒绝] conn_id={conn_id}, entry.user_id={entry.get('user_id')}, current_user.id={current_user.id}")
+        if entry.get('owner_user_id') != current_user.id and not current_user.is_admin:
+            log.warning(f"[权限拒绝] conn_id={conn_id}, owner_user_id={entry.get('owner_user_id')}, current_user.id={current_user.id}")
             return None, "无权操作此连接"
 
         conn = entry.get('conn')
@@ -263,38 +264,130 @@ def hotfix_compile():
 @hotfix_bp.route('/redefine', methods=['POST'])
 @login_required
 def hotfix_redefine():
-    """对 .class 执行 Arthas redefine"""
-    d = request.json or {}
-    conn_id = d.get('connection_id', '')
-    # ✅ 兼容前端 class_file 参数
-    class_file_path = d.get('class_file_path', '') or d.get('class_file', '')
-    # ✅ 去掉 confirm 验证,直接执行
-    confirmed = True  # 默认已确认
+    """通过持久化诊断动作执行热更新，禁止直连 Arthas 旁路。"""
+    d = request.get_json(silent=True)
+    if not isinstance(d, dict):
+        return jsonify({"success": False, "reason_code": "invalid_request"}), 400
 
-    conn, err = _get_connection(conn_id)
-    if err:
-        return jsonify({"error": err}), 400
+    allowed_fields = {
+        "connection_id",
+        "class_file_path",
+        "class_file",
+        "session_id",
+        "action_id",
+        "confirmed",
+    }
+    if set(d) - allowed_fields:
+        return jsonify({
+            "success": False,
+            "reason_code": "persisted_action_required",
+            "message": "hotfix redefine accepts only a persisted action reference and confirmation",
+        }), 400
 
-    # 执行 redefine
-    result = _hotfix_service.execute_redefine(
-        connection=conn,
-        class_file_path=class_file_path,
-        connection_id=conn_id,
-        user_id=current_user.id
+    conn_id = d.get("connection_id", "")
+    class_file_path = d.get("class_file_path", "") or d.get("class_file", "")
+    session_id = d.get("session_id", "")
+    action_id = d.get("action_id", "")
+    confirmed = d.get("confirmed", False)
+    if (
+        not all(isinstance(value, str) and value.strip() for value in (
+            conn_id, class_file_path, session_id, action_id,
+        ))
+        or type(confirmed) is not bool
+    ):
+        return jsonify({
+            "success": False,
+            "reason_code": "confirmation_required",
+            "message": "a persisted action reference and explicit confirmation are required",
+        }), 409
+
+    if confirmed is not True:
+        return jsonify({
+            "success": False,
+            "reason_code": "confirmation_required",
+            "message": "explicit confirmation for the persisted hotfix action is required",
+        }), 409
+
+    from api import agent as agent_api
+
+    store = agent_api.get_agent_session_store(database=agent_api.db)
+    session = store.get_session(session_id.strip(), user_id=current_user.id)
+    if not session:
+        return jsonify({"success": False, "reason_code": "session_not_found"}), 404
+    scope = session.get("scope") if isinstance(session.get("scope"), dict) else {}
+    bound_target = "/".join(
+        str(scope.get(key) or "") for key in ("cluster_name", "namespace", "pod_name")
     )
+    if conn_id.strip() != bound_target:
+        return jsonify({
+            "success": False,
+            "reason_code": "hotfix_action_mismatch",
+            "message": "connection does not match the persisted action scope",
+        }), 409
 
-    # 记录审计
-    if result.get('ok'):
-        AuditService.log_event(
-            user_id=current_user.id,
-            action='hotfix_redefine',
-            resource_type='hotfix',
-            resource_id=conn_id,
-            details=f'redefine: {class_file_path} (sha256: {result.get("sha256", "")[:16]}...)'
+    try:
+        executor = agent_api._task8_action_executor(store)
+        plan, _ = executor._latest_plan(
+            executor._events(session_id.strip(), current_user.id),
+            session_id.strip(),
         )
-        return jsonify(result), 200
-    else:
-        return jsonify(result), 400
+        step = next((item for item in plan.steps if item.action_id == action_id.strip()), None)
+        display = step.display if step and isinstance(step.display, dict) else {}
+        is_hotfix = bool(
+            step
+            and step.risk_level in {"medium", "high"}
+            and step.requires_confirmation
+            and (
+                step.plan_step_id == "hotfix.redefine"
+                or display.get("name") == "hotfix_redefine"
+            )
+        )
+        params = step.params if step and isinstance(step.params, Mapping) else {}
+        artifact_id = params.get("artifact_id")
+        artifact_sha256 = params.get("artifact_sha256")
+        if (
+            not is_hotfix
+            or params.get("class_file_path") != class_file_path.strip()
+            or not isinstance(artifact_id, str)
+            or not artifact_id
+            or not isinstance(artifact_sha256, str)
+            or len(artifact_sha256) != 64
+            or any(char not in "0123456789abcdef" for char in artifact_sha256)
+        ):
+            return jsonify({
+                "success": False,
+                "reason_code": "hotfix_action_mismatch",
+                "message": "request does not match the persisted high-risk hotfix action",
+            }), 409
+
+        artifact, _ = _hotfix_service.prepare_class_artifact(
+            class_file_path.strip(),
+            conn_id.strip(),
+            artifact_id=artifact_id,
+            artifact_sha256=artifact_sha256,
+        )
+        if artifact is None:
+            return jsonify({
+                "success": False,
+                "reason_code": "hotfix_action_mismatch",
+                "message": "persisted hotfix artifact binding does not match",
+            }), 409
+
+        # The ref is process-local and scoped to this exact executor call; it
+        # cannot be supplied by the client or persisted as an execution bypass.
+        with _hotfix_service.bind_class_artifact(artifact):
+            event = executor.execute(
+                session_id.strip(),
+                action_id.strip(),
+                confirmed=confirmed,
+                user_id=current_user.id,
+            )
+    except PermissionError as exc:
+        return jsonify({"success": False, "error": str(exc)}), 403
+    except ValueError as exc:
+        return jsonify({"success": False, "error": str(exc)}), 409
+
+    return agent_api._agent_action_response(event)
 
 
 # ── artifacts: 查询产物 ────────────────────────────────────────────────────

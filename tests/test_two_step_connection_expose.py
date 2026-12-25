@@ -26,8 +26,13 @@ class TestTwoStepConnectionExpose(unittest.TestCase):
                         "❌ two-step-connection.js 不应该重复定义 ConnectionState")
         
         # 应该使用 connection-store.js 中的 ConnectionState
-        self.assertIn('typeof ConnectionState', self.two_step_js,
-                     "✅ 应该检查 ConnectionState 是否存在")
+        self.assertIn('ConnectionState.DISCONNECTED', self.two_step_js,
+                     "✅ 应该使用 ConnectionStore 提供的 ConnectionState")
+
+        index = (self.root / 'static' / 'index.html').read_text(encoding='utf-8')
+        self.assertLess(index.index('js/core/connection-store.js'),
+                        index.index('js/components/two-step-connection.js'),
+                        "❌ ConnectionStore 必须在两步连接组件之前加载")
         
         print("✅ 不重复定义 ConnectionState,使用 connection-store.js 中的定义")
 

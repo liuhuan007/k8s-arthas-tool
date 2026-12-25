@@ -25,13 +25,13 @@
   };
 
   /**
-   * 严重级别颜色映射（用于 rule-severity 标记）
+   * 严重级别颜色映射（用于规则名称前的状态圆点）
    */
   const SEVERITY_COLORS = {
-    info: '#007AFF',
-    warning: '#FFD60A',
-    critical: '#FF9500',
-    emergency: '#FF3B30',
+    info: 'var(--a)',
+    warning: 'var(--warn)',
+    critical: 'var(--err)',
+    emergency: 'var(--err)',
   };
 
   /**
@@ -52,7 +52,7 @@
     const description = rule.description || '';
 
     const metricLabel = METRIC_LABELS[metric] || metric;
-    const sevColor = SEVERITY_COLORS[severity] || '#FFD60A';
+    const sevColor = SEVERITY_COLORS[severity] || 'var(--warn)';
 
     const durationText = duration > 0 ? ` 持续 ${duration}s` : '';
     const conditionText = `${metricLabel} ${operator} ${threshold}${durationText}`;
@@ -72,7 +72,7 @@
                onclick="toggleRule(${id}, ${enabled})"
                title="${enabled ? '点击禁用' : '点击启用'}"></div>
           <button class="btn-alert" onclick="editRuleById(${id})" title="编辑">✏️</button>
-          <button class="btn-alert" onclick="deleteRule(${id})" title="删除" style="color:var(--a5)">✕</button>
+          <button class="btn-alert danger" onclick="deleteRule(${id})" title="删除" style="color:var(--err)">✕</button>
         </div>
       </div>
     `;

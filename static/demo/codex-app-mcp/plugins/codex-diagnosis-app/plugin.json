@@ -1,0 +1,31 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "codex-diagnosis-app",
+  "version": "0.1.0",
+  "description": "K8s diagnosis incident board demo: an MCP Apps UI bound to a render tool, backed by five callable MCP tools.",
+  "author": {
+    "name": "k8s-arthas-tool demo"
+  },
+  "keywords": [
+    "mcp",
+    "mcp-apps",
+    "kubernetes",
+    "diagnosis",
+    "demo"
+  ],
+  "extensions": {
+    "com.openai": {
+      "interface": {
+        "displayName": "Codex Diagnosis App",
+        "shortDescription": "Interactive K8s incident board served as an MCP Apps UI",
+        "longDescription": "Bundles a local stdio MCP server with five diagnosis tools plus one MCP Apps UI resource. The render_incident_board tool declares _meta.ui.resourceUri, so hosts that support MCP Apps show an interactive board; hosts without UI support can still call every tool.",
+        "developerName": "k8s-arthas-tool demo",
+        "category": "Developer Tools",
+        "capabilities": [
+          "Read",
+          "Write"
+        ]
+      }
+    }
+  }
+}

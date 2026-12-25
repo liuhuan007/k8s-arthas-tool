@@ -2,6 +2,7 @@ import sys
 import os
 import pathlib
 import tempfile
+
 import pytest
 import json
 import sqlite3
@@ -9,6 +10,158 @@ from unittest.mock import MagicMock, patch
 
 # 添加项目根目录到Python路径
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+
+_AGENT_SCOPE_SKIP_REASON_PREFIX = "AgentScope optional dependency is not installed"
+_SESSION_SCRATCH: pathlib.Path | None = None
+
+
+def _redirect_tempfile_to_scratch():
+    """Give this pytest session a private temp root under the gitignored tmp/.
+
+    Under Git Bash, TEMP/TMP are POSIX paths (``/tmp``) that Windows Python
+    rejects, so ``tempfile.gettempdir()`` falls back to the CWD and any bare
+    ``mkdtemp()`` (ours or a dependency's) leaks ``tmp????????`` into the repo
+    root. A fixed ``--basetemp`` is not an option either: concurrent pytest
+    runs would delete each other's directories. A per-session unique root
+    fixes both, and propagates to subprocesses via TEMP/TMP.
+
+    Must run at import time: pytest resolves ``tmp_path``'s basetemp from
+    ``gettempdir()`` before ``pytest_configure`` fires.
+    """
+    global _SESSION_SCRATCH
+    if _SESSION_SCRATCH is not None:
+        return _SESSION_SCRATCH
+    if os.environ.get("PYTEST_NO_SCRATCH_REDIRECT") == "1":
+        # Leak probes (tests/test_no_mkdtemp_leak.py) must observe the real
+        # fallback behaviour, so they opt out of the redirection.
+        return None
+    scratch_root = pathlib.Path(__file__).resolve().parents[1] / "tmp" / "pytest-scratch"
+    scratch_root.mkdir(parents=True, exist_ok=True)
+    _SESSION_SCRATCH = pathlib.Path(tempfile.mkdtemp(prefix="session-", dir=scratch_root))
+    for key in ("TEMP", "TMP", "TMPDIR"):
+        os.environ[key] = str(_SESSION_SCRATCH)
+    tempfile.tempdir = str(_SESSION_SCRATCH)
+    return _SESSION_SCRATCH
+
+
+_redirect_tempfile_to_scratch()
+
+
+def pytest_configure(config):
+    config.addinivalue_line(
+        "markers",
+        "agentscope_runtime: requires the authenticated optional AgentScope runtime",
+    )
+
+
+def pytest_sessionfinish(session, exitstatus):
+    """Remove this session's scratch root; keep artifacts only on failure."""
+    if _SESSION_SCRATCH is None:
+        return
+    if exitstatus == 0:
+        import shutil
+
+        shutil.rmtree(_SESSION_SCRATCH, ignore_errors=True)
+
+
+def pytest_collection_modifyitems(config, items):
+    require_runtime = os.environ.get("CI_REQUIRE_AGENTSCOPE_RUNTIME") == "1"
+    if not require_runtime:
+        return
+    for item in items:
+        if "test_agentscope_single_role_runtime.py" not in item.nodeid:
+            continue
+        for marker in item.iter_markers(name="skipif"):
+            condition = marker.args[0] if marker.args else False
+            if condition:
+                raise pytest.UsageError(
+                    f"AgentScope lane forbids runtime test skips: {item.nodeid}"
+                )
+
+
+@pytest.fixture(scope="session", autouse=True)
+def phase65_test_constants():
+    """Constant test secrets, available to class-scoped setup.
+
+    ``setUpClass`` runs outside function-scoped fixtures, so DB bootstraps
+    there would otherwise see an empty ADMIN_PASSWORD and fail closed.
+    """
+    keys = ("SECRET_KEY", "ADMIN_PASSWORD")
+    values = {
+        "SECRET_KEY": "phase65-test-secret-key",
+        "ADMIN_PASSWORD": "phase65-test-admin-password",
+    }
+    previous = {key: os.environ.get(key) for key in keys}
+    os.environ.update(values)
+    yield
+    for key, value in previous.items():
+        if value is None:
+            os.environ.pop(key, None)
+        else:
+            os.environ[key] = value
+
+
+@pytest.fixture(autouse=True)
+def phase65_test_environment(monkeypatch, tmp_path):
+    """Keep release secrets and DB/output paths isolated from the workspace."""
+    monkeypatch.setenv("SECRET_KEY", "phase65-test-secret-key")
+    monkeypatch.setenv("ADMIN_PASSWORD", "phase65-test-admin-password")
+    monkeypatch.setenv("DB_FILE", str(tmp_path / "phase65-test.db"))
+    monkeypatch.setenv("OUTPUT_DIR", str(tmp_path / "profiler"))
+
+
+@pytest.fixture
+def conformant_database(tmp_path, monkeypatch):
+    """Opt-in: serve the test a fresh authoritative DB instead of the workspace one.
+
+    ``Config.DB_FILE`` is a class attribute evaluated once at import time, so
+    setting the DB_FILE environment variable cannot redirect an already-imported
+    Config. Tests that reach a real ``Database().connection()`` therefore hit the
+    developer's ``data/db/arthas.db``, whose drifted schema makes the P0-02
+    contract gate fail closed with ``schema_contract_mismatch``. Patch the
+    attribute and drop the cached singletons so they re-read it.
+
+    Deliberately not autouse: applying this globally destabilises collection
+    across the whole suite.
+    """
+    from backend.config import Config
+    from models.schema import install_schema
+    from tests.db_singletons import reset_db_singletons
+
+    db_file = tmp_path / "conformant.db"
+    connection = sqlite3.connect(db_file)
+    try:
+        install_schema(connection)
+        connection.commit()
+    finally:
+        connection.close()
+
+    monkeypatch.setattr(Config, "DB_FILE", str(db_file), raising=False)
+    reset_db_singletons()
+    yield db_file
+    reset_db_singletons()
+
+
+@pytest.fixture(scope="session")
+def verified_agentscope_runtime() -> pathlib.Path:
+    from tools.verify_agentscope_contract import verify_contract
+
+    runtime_value = os.environ.get("AGENTSCOPE_RUNTIME_DIR")
+    wheel_value = os.environ.get("AGENTSCOPE_WHEEL_PATH")
+    if not runtime_value or not wheel_value:
+        if os.environ.get("CI_REQUIRE_AGENTSCOPE_RUNTIME") == "1":
+            pytest.fail("AgentScope lane requires verified runtime and wheel")
+        pytest.skip(_AGENT_SCOPE_SKIP_REASON_PREFIX)
+    runtime = pathlib.Path(runtime_value)
+    wheel = pathlib.Path(wheel_value)
+    if not runtime.is_dir() or not wheel.is_file():
+        if os.environ.get("CI_REQUIRE_AGENTSCOPE_RUNTIME") == "1":
+            pytest.fail("AgentScope lane runtime artifacts are unavailable")
+        pytest.skip(_AGENT_SCOPE_SKIP_REASON_PREFIX)
+    report = verify_contract(runtime_dir=runtime, wheel_path=wheel)
+    assert report["status"] == "compatible", report
+    return runtime.resolve()
 
 
 @pytest.fixture(scope='session')
@@ -31,7 +184,6 @@ def temp_db():
             pod_name TEXT NOT NULL,
             level TEXT NOT NULL DEFAULT 'arthas',
             local_port INTEGER,
-            user_id INTEGER,
             updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
             owner_user_id INTEGER,
             container_name TEXT,
@@ -143,7 +295,7 @@ def temp_db():
     
     # 插入测试连接
     cursor.execute('''
-        INSERT INTO connections (id, user_id, cluster_name, namespace, pod_name, status, local_port, java_pid)
+        INSERT INTO connections (id, owner_user_id, cluster_name, namespace, pod_name, status, local_port, java_pid)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
     ''', ('test-conn-001', 1, 'test-cluster', 'default', 'test-pod-001', 'connected', 3658, 12345))
     

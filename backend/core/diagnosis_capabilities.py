@@ -200,105 +200,6 @@ AI_DIAGNOSIS = [
 ]
 
 
-def _seed_capabilities(conn):
-    """初始化诊断能力目录数据"""
-    cursor = conn.cursor()
-    
-    # 检查是否已初始化
-    cursor.execute("SELECT COUNT(*) FROM diagnosis_capabilities")
-    if cursor.fetchone()[0] > 0:
-        log.info("诊断能力目录已存在,跳过初始化")
-        return
-    
-    log.info("开始初始化诊断能力目录...")
-    
-    all_capabilities = QUICK_TOOLS + DIAGNOSIS_TOOLS + SCENARIOS + AI_DIAGNOSIS
-    
-    for cap in all_capabilities:
-        cursor.execute(
-            '''
-            INSERT INTO diagnosis_capabilities (
-                name, category, level, description, arthas_command,
-                parameters_schema, risk_level, estimated_duration,
-                prerequisites, related_capabilities, github_issue,
-                steps_json, handler, confirm_required
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            ''',
-            (
-                cap['name'],
-                cap['category'],
-                cap.get('level', 1),
-                cap.get('description', ''),
-                cap.get('arthas_command'),
-                cap.get('parameters_schema', '{}'),
-                cap.get('risk_level', 'low'),
-                cap.get('estimated_duration', 10),
-                cap.get('prerequisites', '[]'),
-                cap.get('related_capabilities', '[]'),
-                cap.get('github_issue'),
-                cap.get('steps_json'),
-                cap.get('handler'),
-                cap.get('confirm_required', 0),
-            )
-        )
-    
-    log.info(f"诊断能力目录初始化完成,共插入 {len(all_capabilities)} 个能力")
-
-
-def init_capabilities_table(conn):
-    """创建诊断能力表并初始化数据"""
-    cursor = conn.cursor()
-    
-    # 创建表(如果不存在)
-    cursor.execute('''
-        CREATE TABLE IF NOT EXISTS diagnosis_capabilities (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            name TEXT NOT NULL,
-            category TEXT NOT NULL,
-            level INTEGER DEFAULT 1,
-            description TEXT,
-            arthas_command TEXT,
-            parameters_schema TEXT DEFAULT '{}',
-            risk_level TEXT DEFAULT 'low',
-            estimated_duration INTEGER DEFAULT 10,
-            prerequisites TEXT DEFAULT '[]',
-            related_capabilities TEXT DEFAULT '[]',
-            github_issue TEXT,
-            steps_json TEXT,
-            handler TEXT,
-            confirm_required INTEGER DEFAULT 0,
-            visibility TEXT DEFAULT 'public',  -- public/private/group
-            version INTEGER DEFAULT 1,
-            created_by INTEGER,
-            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-            updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-            FOREIGN KEY (created_by) REFERENCES users(id) ON DELETE SET NULL
-        )
-    ''')
-    
-    # ✅ Phase 5: 权限模型 - 用户组关联表
-    conn.execute('''
-        CREATE TABLE IF NOT EXISTS capability_user_groups (
-            capability_id INTEGER NOT NULL,
-            group_id INTEGER NOT NULL,
-            PRIMARY KEY (capability_id, group_id),
-            FOREIGN KEY (capability_id) REFERENCES diagnosis_capabilities(id) ON DELETE CASCADE
-        )
-    ''')
-
-    conn.execute('''
-        CREATE TABLE IF NOT EXISTS user_group_members (
-            user_id INTEGER NOT NULL,
-            group_id INTEGER NOT NULL,
-            PRIMARY KEY (user_id, group_id),
-            FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
-        )
-    ''')
-    
-    # 初始化数据
-    _seed_capabilities(conn)
-
-
 # ═══════════════════════════════════════════════════════════════════════════════
 # ✅ Phase 5: 权限模型
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -306,10 +207,8 @@ def init_capabilities_table(conn):
 def check_capability_permission(capability_id, user_id, user_role='user'):
     """检查用户是否有权限执行诊断能力"""
     from models.db import db
-
-    # 1. 管理员无限制
-    if user_role == 'admin':
-        return True
+    from types import SimpleNamespace
+    from services.authorization_service import AuthorizationService
 
     capability = db.fetch_one(
         'SELECT id, visibility, created_by FROM diagnosis_capabilities WHERE id = ?',
@@ -318,32 +217,8 @@ def check_capability_permission(capability_id, user_id, user_role='user'):
 
     if not capability:
         return False
-
-    # 2. 公开能力
-    if capability['visibility'] == 'public':
-        return True
-
-    # 3. 私有能力
-    if capability['visibility'] == 'private':
-        return capability['created_by'] == user_id
-
-    # 4. 用户组能力
-    if capability['visibility'] == 'group':
-        user_groups = db.fetch_all(
-            'SELECT group_id FROM user_group_members WHERE user_id = ?',
-            (user_id,)
-        )
-        group_ids = [g['group_id'] for g in user_groups]
-
-        allowed_groups = db.fetch_all(
-            'SELECT group_id FROM capability_user_groups WHERE capability_id = ?',
-            (capability_id,)
-        )
-        allowed_group_ids = [g['group_id'] for g in allowed_groups]
-
-        return any(gid in allowed_group_ids for gid in group_ids)
-
-    return False
+    actor = SimpleNamespace(id=user_id, is_admin=user_role == 'admin')
+    return AuthorizationService.can_access_capability(actor, capability)
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -556,6 +431,64 @@ BUILTIN_SKILLS = [
 ]
 
 
+ROLE_ANALYSIS_SKILLS = [
+    {
+        "name": name,
+        "version": "1.0.0",
+        "description": f"Diagnosis role analysis contract: {name}",
+        "category": "diagnosis",
+        "level": 3,
+        "risk_level": "low",
+        "estimated_duration": 30,
+        "status": "draft",
+        "parameters_schema": json.dumps({
+            "type": "object",
+            "properties": {
+                "problem": {"type": "string"},
+                "scope": {"type": "object"},
+                "context": {"type": "object"},
+            },
+            "additionalProperties": False,
+        }),
+    }
+    for name in (
+        "cpu-hotspot-analysis",
+        "memory-leak-analysis",
+        "gc-log-analysis",
+        "thread-concurrency-analysis",
+        "application-latency-analysis",
+        "log-pattern-analysis",
+        "workload-health-analysis",
+        "system-resource-analysis",
+        "routine-inspection-analysis",
+        "report-correlation-analysis",
+        "knowledge-candidate-analysis",
+        "jvm-runtime-diagnosis",
+    )
+]
+
+ROLE_ANALYSIS_TOOL_PACKAGES = tuple(sorted({
+    "artifact.gc_log",
+    "inspection.snapshot",
+    "jvm.classloader_snapshot",
+    "jvm.gc_snapshot",
+    "jvm.memory_snapshot",
+    "jvm.runtime_snapshot",
+    "jvm.thread_snapshot",
+    "log.snapshot",
+    "profiler.allocation_profile",
+    "profiler.lock_profile",
+    "system.cpu_snapshot",
+    "system.disk_snapshot",
+    "system.memory_snapshot",
+    "system.network_snapshot",
+    "workload.event_snapshot",
+    "workload.memory_snapshot",
+    "workload.resource_snapshot",
+    "workload.status_snapshot",
+}))
+
+
 def _seed_skills(cursor, skills, source="builtin"):
     """通用 skill 种子函数"""
     inserted = 0
@@ -582,7 +515,7 @@ def _seed_skills(cursor, skills, source="builtin"):
                 skill.get("risk_level", "low"),
                 skill.get("estimated_duration", 10),
                 source,
-                "published",
+                skill.get("status", "published"),
                 skill.get("dsl"),
                 skill.get("parameters_schema", "{}"),
                 skill.get("llm_prompt"),

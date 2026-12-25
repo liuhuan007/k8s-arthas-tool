@@ -1,0 +1,15 @@
+{
+  "scopes": [
+    "services/agent_harness",
+    "services/evidence_parsers",
+    "api",
+    "models"
+  ],
+  "floors": {
+    "services/agent_harness": 84.31,
+    "services/evidence_parsers": 95.02,
+    "api": 51.84,
+    "models": 87.58
+  },
+  "tolerance_points": 0.5
+}

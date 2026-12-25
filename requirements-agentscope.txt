@@ -1,0 +1,4 @@
+# Optional AgentScope 2.x runtime support. Requires Python 3.11+.
+# Installed only by Docker builds
+# that set --build-arg INSTALL_AGENTSCOPE=true.
+agentscope==2.0.4.post1

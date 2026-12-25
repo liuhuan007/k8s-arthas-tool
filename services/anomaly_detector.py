@@ -10,12 +10,16 @@
   5. WebSocket 实时告警推送
 """
 
+import hashlib
 import json
 import logging
 import threading
 import time
+from copy import deepcopy
 from datetime import datetime, timedelta
 from typing import Any, Dict, List, Optional, Tuple
+
+from services.agent_harness.runtime_config import evidence_automation_enabled
 
 log = logging.getLogger(__name__)
 
@@ -43,60 +47,6 @@ OPERATORS = {
 }
 
 # ── 默认 P0 规则 ─────────────────────────────────────────────────────────────
-DEFAULT_RULES = [
-    {
-        "name": "CPU使用率过高",
-        "metric": "cpu.usagePercent",
-        "operator": ">",
-        "threshold": 80,
-        "duration": 300,
-        "severity": SEVERITY_CRITICAL,
-        "enabled": True,
-        "description": "CPU 使用率 > 80% 持续 5 分钟",
-    },
-    {
-        "name": "内存使用率过高",
-        "metric": "memory.usagePercent",
-        "operator": ">",
-        "threshold": 85,
-        "duration": 0,
-        "severity": SEVERITY_CRITICAL,
-        "enabled": True,
-        "description": "内存使用率 > 85%",
-    },
-    {
-        "name": "GC暂停时间过长",
-        "metric": "jvm.gcPauseMs",
-        "operator": ">",
-        "threshold": 500,
-        "duration": 0,
-        "severity": SEVERITY_WARNING,
-        "enabled": True,
-        "description": "GC 暂停时间 > 500ms",
-    },
-    {
-        "name": "线程数过多",
-        "metric": "jvm.threadCount",
-        "operator": ">",
-        "threshold": 500,
-        "duration": 0,
-        "severity": SEVERITY_CRITICAL,
-        "enabled": True,
-        "description": "线程数 > 500",
-    },
-    {
-        "name": "堆内存使用率过高",
-        "metric": "jvm.heapUsagePercent",
-        "operator": ">",
-        "threshold": 90,
-        "duration": 0,
-        "severity": SEVERITY_CRITICAL,
-        "enabled": True,
-        "description": "堆内存使用率 > 90%",
-    },
-]
-
-
 def _get_nested_value(obj: Any, path: str) -> Optional[float]:
     """从嵌套字典中通过点号路径获取数值。
 
@@ -133,13 +83,16 @@ class AnomalyDetector:
     - 通过 WebSocket 推送告警通知
     """
 
-    def __init__(self, db=None):
+    def __init__(self, db=None, metadata_reader=None):
         """初始化异常检测器。
 
         Args:
             db: Database 实例，延迟传入以避免循环导入
+            metadata_reader: 可选的集群元数据读取器，用于解析 Pod owner；
+                默认只使用检测快照中已有的元数据，不主动访问集群。
         """
         self._db = db
+        self._metadata_reader = metadata_reader
         self._running = False
         self._thread: Optional[threading.Thread] = None
         self._interval_seconds: int = 60
@@ -148,6 +101,16 @@ class AnomalyDetector:
         self._duration_lock = threading.Lock()
         # 事件去重窗口（秒）：同一 pod + 同一规则在此窗口内不重复告警
         self._dedup_window: int = 300
+        # 主动预检冷却窗口（秒）：同一 Workload + 同一规则 15 分钟内只触发一次
+        self._auto_triage_cooldown: int = 900
+        self._auto_triage_history: Dict[str, float] = {}
+        self._auto_triage_sessions: Dict[str, str] = {}
+        self._auto_triage_pending: Dict[str, Dict] = {}
+        self._auto_triage_lock = threading.Lock()
+        # 合并同一检测周期内先后到达的 Pod 目标，避免只提交首个 Pod。
+        self._auto_triage_merge_window: float = 1.0
+        # 重启基线仅保存在内存，进程重启后重新建立。
+        self._restart_baselines: Dict[tuple[str, str, str, str], int] = {}
 
     def _get_db(self):
         """延迟获取数据库实例。"""
@@ -165,18 +128,7 @@ class AnomalyDetector:
             规则列表
         """
         db = self._get_db()
-        rows = db.fetch_all(
-            "SELECT * FROM alert_rules ORDER BY created_at DESC"
-        )
-
-        # 如果数据库中没有规则，初始化默认规则
-        if not rows:
-            self._init_default_rules()
-            rows = db.fetch_all(
-                "SELECT * FROM alert_rules ORDER BY created_at DESC"
-            )
-
-        return rows
+        return db.fetch_all("SELECT * FROM alert_rules ORDER BY created_at DESC")
 
     def get_rule_by_id(self, rule_id: int) -> Optional[Dict]:
         """根据 ID 获取单条规则。
@@ -645,6 +597,8 @@ class AnomalyDetector:
                     severity=severity,
                     message=message,
                     metrics_json=sample.get("raw", {}),
+                    rule_id=rule.get("id"),
+                    rule_metric=metric_path,
                 )
 
     def _is_duplicate(self, pod_key: str, rule_name: str) -> bool:
@@ -680,6 +634,8 @@ class AnomalyDetector:
         severity: str,
         message: str,
         metrics_json: Dict,
+        rule_id: Optional[int] = None,
+        rule_metric: str = "",
     ):
         """记录异常事件到数据库并推送通知。
 
@@ -732,6 +688,363 @@ class AnomalyDetector:
             severity=severity,
             message=message,
         )
+
+        # 主动触发低风险自动预检（Auto-Triage）
+        self._schedule_proactive_triage(
+            event_id=event_id,
+            cluster=cluster,
+            namespace=namespace,
+            pod=pod,
+            rule_name=rule_name,
+            severity=severity,
+            message=message,
+            metrics_json=metrics_json,
+            rule_id=rule_id,
+            rule_metric=rule_metric,
+        )
+
+    @staticmethod
+    def _pod_identity(metrics_json: Dict, pod: str) -> tuple[str, Dict]:
+        """从现有采集快照提取 Pod UID 和可供 owner 解析的 Pod 元数据。"""
+        pod_info = metrics_json.get("pod_info")
+        pod_info = pod_info if isinstance(pod_info, dict) else {}
+        metadata = metrics_json.get("pod_metadata")
+        metadata = metadata if isinstance(metadata, dict) else {}
+        pod_json = metrics_json.get("pod_json")
+        if not isinstance(pod_json, dict) or not pod_json:
+            pod_json = {
+                "kind": "Pod",
+                "metadata": {
+                    "name": pod_info.get("name") or pod,
+                    "namespace": pod_info.get("namespace", ""),
+                    "uid": pod_info.get("uid", ""),
+                    "ownerReferences": metadata.get("ownerReferences")
+                    or metrics_json.get("owner_references")
+                    or metrics_json.get("ownerReferences")
+                    or [],
+                },
+            }
+        pod_metadata = pod_json.get("metadata") if isinstance(pod_json.get("metadata"), dict) else {}
+        pod_uid = str(pod_info.get("uid") or pod_metadata.get("uid") or "").strip()
+        return pod_uid, pod_json
+
+    @staticmethod
+    def _status_snapshot(metrics_json: Dict, pod_uid: str) -> Dict:
+        """选择稳定的结构化状态字段，排除年龄、采样时间等易变字段。"""
+        status = metrics_json.get("pod_status")
+        if not isinstance(status, dict):
+            status = metrics_json.get("status")
+        pod_info = metrics_json.get("pod_info")
+        pod_info = pod_info if isinstance(pod_info, dict) else {}
+        if not isinstance(status, dict) or not status:
+            containers = []
+            for container in pod_info.get("containers") or []:
+                if not isinstance(container, dict):
+                    continue
+                containers.append({
+                    key: container.get(key)
+                    for key in (
+                    "name", "state", "state_reason", "restart_count", "restartCount",
+                    "last_state", "lastState", "container_id", "containerID", "ready",
+                    "resources", "resource_usage",
+                )
+                })
+            status = {
+                "phase": pod_info.get("phase", ""),
+                "reason": pod_info.get("reason", ""),
+                "containers": containers,
+                "conditions": pod_info.get("conditions") or [],
+            }
+        return {"pod_uid": pod_uid, "status": status}
+
+    @staticmethod
+    def _is_restart_metric(rule_metric: str) -> bool:
+        """Derive restart intent from the configured metric path, not a rule label."""
+        leaf = str(rule_metric or "").rsplit(".", 1)[-1].replace("_", "").lower()
+        return leaf in {"restartcount", "restarts"}
+
+    def _proactive_signal(
+        self, metrics_json: Dict, pod_uid: str, *, cluster: str = "", namespace: str = "",
+        rule_metric: str = "",
+    ) -> Optional[Dict]:
+        """Collect every identified Event plus an independent structured status snapshot."""
+        from services.agent_harness.proactive_signal_service import classify_signal
+
+        event_facts = []
+        seen_event_uids = set()
+        for event in metrics_json.get("events") or []:
+            if not isinstance(event, dict):
+                continue
+            event_uid = str(event.get("event_uid") or event.get("uid") or "").strip()
+            classified = classify_signal(event)
+            if (event_uid and event_uid not in seen_event_uids
+                    and classified.get("source") == "kubernetes_event"
+                    and classified.get("signals")):
+                seen_event_uids.add(event_uid)
+                event_facts.append({
+                    "signal_type": "event", "source_uid": event_uid,
+                    "evidence_type": "kubernetes_event", "event": deepcopy(event),
+                })
+
+        snapshot = None
+        growth = {}
+        if pod_uid:
+            snapshot = self._status_snapshot(metrics_json, pod_uid)
+            if self._is_restart_metric(rule_metric):
+                with self._auto_triage_lock:
+                    for container in snapshot["status"].get("containers") or []:
+                        if not isinstance(container, dict):
+                            continue
+                        current = container.get("restart_count", container.get("restartCount"))
+                        if not isinstance(current, int) or isinstance(current, bool):
+                            continue
+                        name = str(container.get("name") or "")
+                        key = (cluster, namespace, pod_uid, name)
+                        previous = self._restart_baselines.get(key)
+                        self._restart_baselines[key] = current
+                        if previous is not None and current > previous:
+                            growth[name] = {"previous": previous, "current": current}
+                if not growth and not event_facts:
+                    return None
+                snapshot["restart_growth"] = growth
+        if not event_facts and snapshot is None:
+            return None
+
+        if snapshot is not None:
+            encoded = json.dumps(snapshot, ensure_ascii=False, sort_keys=True, separators=(",", ":"), default=str)
+            status_signal = {
+                "signal_type": "status", "signal_id": pod_uid,
+                "status_fingerprint": hashlib.sha256(encoded.encode("utf-8")).hexdigest(),
+            }
+        else:
+            status_signal = None
+        # Restart growth is a status signal and must not be hidden by Event precedence.
+        primary = status_signal if growth or not event_facts else {
+            "signal_type": "event", "signal_id": event_facts[0]["source_uid"], "status_fingerprint": "",
+        }
+        return {
+            **primary,
+            "event_facts": event_facts,
+            "status_snapshot": snapshot,
+            **({"restart_growth": growth} if growth else {}),
+        }
+
+    @staticmethod
+    def _batch_signal_facts(batch: Dict) -> List[Dict]:
+        return deepcopy(batch.get("event_facts", [])) + [
+            {"signal_type": "status", "source_uid": uid, "evidence_type": "pod_snapshot", "facts": snapshot}
+            for uid, snapshot in sorted(batch.get("statuses", {}).items())
+        ]
+
+    def _resolve_proactive_workload(self, cluster: str, namespace: str, pod: str,
+                                    metrics_json: Dict, pod_json: Dict) -> Dict:
+        from services.agent_harness.proactive_signal_service import resolve_workload
+
+        metadata_reader = self._metadata_reader or (lambda *args: {})
+        try:
+            return resolve_workload(cluster, namespace, pod_json, metadata_reader)
+        except Exception as exc:
+            log.debug("Pod owner 元数据不可用，回退 Pod 级目标 (%s/%s/%s): %s", cluster, namespace, pod, exc)
+            return resolve_workload(cluster, namespace, pod_json, lambda *args: {})
+
+    @staticmethod
+    def _snapshot_containers(metrics_json: Dict) -> List[str]:
+        pod_info = metrics_json.get("pod_info")
+        pod_info = pod_info if isinstance(pod_info, dict) else {}
+        names = []
+        for container in pod_info.get("containers") or []:
+            name = container.get("name") if isinstance(container, dict) else container
+            if isinstance(name, str) and name.strip() and name not in names:
+                names.append(name)
+        target = metrics_json.get("target_container")
+        if isinstance(target, str) and target.strip() and target not in names:
+            names.append(target)
+        return names
+
+    def _schedule_proactive_triage(
+        self,
+        *,
+        event_id: int,
+        cluster: str,
+        namespace: str,
+        pod: str,
+        rule_name: str,
+        severity: str,
+        message: str,
+        metrics_json: Optional[Dict] = None,
+        rule_id: Optional[int] = None,
+        rule_metric: str = "",
+    ) -> None:
+        """按 Workload/rule 冷却，并在窗口内合并全部 Pod/容器后委托 EvidenceHub。"""
+        if not evidence_automation_enabled():
+            return
+        if severity not in (SEVERITY_WARNING, SEVERITY_CRITICAL, SEVERITY_EMERGENCY):
+            return
+        if not (cluster and namespace and pod):
+            return
+        metrics_json = metrics_json if isinstance(metrics_json, dict) else {}
+        pod_uid, pod_json = self._pod_identity(metrics_json, pod)
+        signal = self._proactive_signal(
+            metrics_json, pod_uid, cluster=cluster, namespace=namespace, rule_metric=rule_metric,
+        )
+        if not signal:
+            return
+        try:
+            workload = self._resolve_proactive_workload(cluster, namespace, pod, metrics_json, pod_json)
+            from services.agent_harness.proactive_signal_service import build_merge_key, merge_target
+
+            merge_rule_id = str(rule_id if rule_id is not None else rule_name)
+            cooldown_key = build_merge_key(cluster, namespace, workload, merge_rule_id)
+        except (TypeError, ValueError):
+            log.debug("主动异常预检目标无效 (%s/%s/%s)", cluster, namespace, pod)
+            return
+
+        incoming = {
+            "event_facts": signal["event_facts"],
+            "statuses": {pod_uid: signal["status_snapshot"]} if signal["status_snapshot"] is not None else {},
+        }
+        now_ts = time.monotonic()
+        supplement_session = None
+        start_worker = False
+        with self._auto_triage_lock:
+            pending = self._auto_triage_pending.get(cooldown_key)
+            in_cooldown = (
+                pending is None
+                and now_ts - self._auto_triage_history.get(cooldown_key, float("-inf")) < self._auto_triage_cooldown
+            )
+            if in_cooldown:
+                supplement_session = self._auto_triage_sessions.get(cooldown_key)
+            elif pending is None:
+                pending = {
+                    "workload": workload, "event_id": event_id,
+                    "cluster": cluster, "namespace": namespace, "pod": pod,
+                    "rule_name": rule_name, "rule_id": rule_id,
+                    "severity": severity, "message": message,
+                    "event": None, "statuses": {}, "event_facts": [],
+                    "first_pod_uid": pod_uid,
+                    "signal": {
+                        key: signal[key]
+                        for key in ("signal_type", "signal_id", "status_fingerprint")
+                    },
+                    "signal_event_id": event_id,
+                }
+                self._auto_triage_pending[cooldown_key] = pending
+                start_worker = True
+
+            merged = pending["workload"] if pending is not None else workload
+            for container in self._snapshot_containers(metrics_json):
+                merged = merge_target(workload, {"name": pod, "uid": pod_uid}, container, previous=merged)
+            if not merged.get("pods"):
+                merged = merge_target(workload, {"name": pod, "uid": pod_uid}, "", previous=merged)
+            if pending is not None:
+                pending["workload"] = merged
+                known_events = {fact["source_uid"] for fact in pending["event_facts"]}
+                pending["event_facts"].extend(
+                    fact for fact in incoming["event_facts"] if fact["source_uid"] not in known_events
+                )
+                if pending["event"] is None and incoming["event_facts"]:
+                    pending["event"] = {
+                        "event_id": event_id, **pending["signal"], "event": incoming["event_facts"][0]["event"],
+                    }
+                for uid, status_snapshot in incoming["statuses"].items():
+                    pending["statuses"][uid] = status_snapshot
+                if not pending.get("worker_running"):
+                    pending["worker_running"] = True
+                    start_worker = True
+
+        if in_cooldown:
+            if supplement_session:
+                try:
+                    from services.agent_harness.evidence_hub import get_evidence_hub
+
+                    get_evidence_hub(database=self._get_db()).supplement_proactive_evidence(
+                        supplement_session, self._batch_signal_facts(incoming), merged,
+                    )
+                except Exception as exc:
+                    log.debug("主动异常预检补充证据跳过 (%s): %s", supplement_session, exc)
+            return
+        if not start_worker:
+            return
+
+        def _worker() -> None:
+            # 给同一检测周期后续 Pod 留出合并时间；测试可注入线程与时钟确定性执行。
+            if self._auto_triage_merge_window > 0:
+                time.sleep(self._auto_triage_merge_window)
+            with self._auto_triage_lock:
+                batch = self._auto_triage_pending.get(cooldown_key)
+                if not batch or not batch.get("worker_running"):
+                    return
+            if not evidence_automation_enabled():
+                with self._auto_triage_lock:
+                    current = self._auto_triage_pending.get(cooldown_key)
+                    if current is batch:
+                        current["worker_running"] = False
+                return
+            with self._auto_triage_lock:
+                signal = dict(batch["signal"])
+                trigger_workload = deepcopy(batch["workload"])
+                trigger_facts = self._batch_signal_facts(batch)
+            try:
+                from services.agent_harness.evidence_hub import get_evidence_hub
+
+                result = get_evidence_hub(database=self._get_db()).trigger_proactive_triage(
+                    event_id=batch["signal_event_id"],
+                    cluster=batch["cluster"],
+                    namespace=batch["namespace"],
+                    pod=batch["pod"],
+                    rule_name=batch["rule_name"],
+                    rule_id=batch["rule_id"],
+                    severity=batch["severity"],
+                    message=batch["message"],
+                    signal_type=signal["signal_type"],
+                    signal_id=signal["signal_id"],
+                    status_fingerprint=signal["status_fingerprint"],
+                    workload=trigger_workload,
+                    signal_facts=trigger_facts,
+                )
+                session_id = result.get("session_id") if isinstance(result, dict) else None
+                if not session_id:
+                    raise RuntimeError("triage returned no session_id")
+            except Exception as exc:
+                with self._auto_triage_lock:
+                    current = self._auto_triage_pending.get(cooldown_key)
+                    if current is batch:
+                        current["worker_running"] = False
+                log.debug(
+                    "主动异常预检跳过 (%s/%s/%s): %s",
+                    batch["cluster"], batch["namespace"], batch["pod"], exc,
+                )
+                return
+
+            supplement_facts = []
+            supplement_workload = trigger_workload
+            with self._auto_triage_lock:
+                current = self._auto_triage_pending.get(cooldown_key)
+                if current is batch:
+                    sent = {
+                        json.dumps(fact, ensure_ascii=False, sort_keys=True, separators=(",", ":"), default=str)
+                        for fact in trigger_facts
+                    }
+                    supplement_facts = [
+                        fact for fact in self._batch_signal_facts(current)
+                        if json.dumps(fact, ensure_ascii=False, sort_keys=True, separators=(",", ":"), default=str) not in sent
+                    ]
+                    supplement_workload = deepcopy(current["workload"])
+                    self._auto_triage_pending.pop(cooldown_key, None)
+                self._auto_triage_history[cooldown_key] = time.monotonic()
+                self._auto_triage_sessions[cooldown_key] = str(session_id)
+
+            if supplement_facts:
+                try:
+                    from services.agent_harness.evidence_hub import get_evidence_hub
+
+                    get_evidence_hub(database=self._get_db()).supplement_proactive_evidence(
+                        str(session_id), supplement_facts, supplement_workload,
+                    )
+                except Exception as exc:
+                    log.debug("主动异常预检补充证据跳过 (%s): %s", session_id, exc)
+
+        threading.Thread(target=_worker, daemon=True, name=f"auto-triage-{event_id}").start()
 
     def _create_notification(
         self,
@@ -820,113 +1133,6 @@ class AnomalyDetector:
 
     # ── 数据库初始化 ──────────────────────────────────────────────────────────
 
-    def init_tables(self):
-        """初始化异常检测相关的数据库表。"""
-        db = self._get_db()
-        with db.connection() as conn:
-            cursor = conn.cursor()
-
-            # anomaly_events 表
-            cursor.execute("""
-                CREATE TABLE IF NOT EXISTS anomaly_events (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    cluster TEXT NOT NULL DEFAULT '',
-                    namespace TEXT NOT NULL DEFAULT '',
-                    pod TEXT NOT NULL DEFAULT '',
-                    rule_name TEXT NOT NULL DEFAULT '',
-                    severity TEXT NOT NULL DEFAULT 'warning',
-                    message TEXT NOT NULL DEFAULT '',
-                    metrics_json TEXT DEFAULT '{}',
-                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-                )
-            """)
-            cursor.execute(
-                "CREATE INDEX IF NOT EXISTS idx_anomaly_events_cluster "
-                "ON anomaly_events(cluster)"
-            )
-            cursor.execute(
-                "CREATE INDEX IF NOT EXISTS idx_anomaly_events_severity "
-                "ON anomaly_events(severity)"
-            )
-            cursor.execute(
-                "CREATE INDEX IF NOT EXISTS idx_anomaly_events_created "
-                "ON anomaly_events(created_at DESC)"
-            )
-            cursor.execute(
-                "CREATE INDEX IF NOT EXISTS idx_anomaly_events_pod_rule "
-                "ON anomaly_events(pod, rule_name, created_at DESC)"
-            )
-            log.info("数据库表 anomaly_events 已初始化")
-
-            # alert_rules 表
-            cursor.execute("""
-                CREATE TABLE IF NOT EXISTS alert_rules (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    name TEXT NOT NULL DEFAULT '',
-                    metric TEXT NOT NULL DEFAULT '',
-                    operator TEXT NOT NULL DEFAULT '>',
-                    threshold REAL NOT NULL DEFAULT 0,
-                    duration INTEGER NOT NULL DEFAULT 0,
-                    severity TEXT NOT NULL DEFAULT 'warning',
-                    enabled INTEGER NOT NULL DEFAULT 1,
-                    description TEXT DEFAULT '',
-                    created_by TEXT DEFAULT '',
-                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-                )
-            """)
-            cursor.execute(
-                "CREATE INDEX IF NOT EXISTS idx_alert_rules_enabled "
-                "ON alert_rules(enabled)"
-            )
-            log.info("数据库表 alert_rules 已初始化")
-
-            # alert_notifications 表
-            cursor.execute("""
-                CREATE TABLE IF NOT EXISTS alert_notifications (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    user_id INTEGER NOT NULL DEFAULT 0,
-                    event_id INTEGER,
-                    title TEXT NOT NULL DEFAULT '',
-                    message TEXT NOT NULL DEFAULT '',
-                    cluster TEXT DEFAULT '',
-                    namespace TEXT DEFAULT '',
-                    pod TEXT DEFAULT '',
-                    severity TEXT NOT NULL DEFAULT 'warning',
-                    is_read INTEGER NOT NULL DEFAULT 0,
-                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-                    FOREIGN KEY (event_id) REFERENCES anomaly_events(id) ON DELETE SET NULL
-                )
-            """)
-            cursor.execute(
-                "CREATE INDEX IF NOT EXISTS idx_alert_notif_user_read "
-                "ON alert_notifications(user_id, is_read)"
-            )
-            cursor.execute(
-                "CREATE INDEX IF NOT EXISTS idx_alert_notif_created "
-                "ON alert_notifications(created_at DESC)"
-            )
-            log.info("数据库表 alert_notifications 已初始化")
-
-    def _init_default_rules(self):
-        """初始化内置 P0 默认规则。"""
-        db = self._get_db()
-        now = datetime.now().isoformat()
-        for rule_data in DEFAULT_RULES:
-            db.insert("alert_rules", {
-                "name": rule_data["name"],
-                "metric": rule_data["metric"],
-                "operator": rule_data["operator"],
-                "threshold": float(rule_data["threshold"]),
-                "duration": int(rule_data["duration"]),
-                "severity": rule_data["severity"],
-                "enabled": 1,
-                "description": rule_data.get("description", ""),
-                "created_by": "system",
-                "created_at": now,
-            })
-        log.info("已初始化 %d 条默认告警规则", len(DEFAULT_RULES))
-
-
 # ── 单例 ──────────────────────────────────────────────────────────────────────
 
 _detector_instance: Optional[AnomalyDetector] = None
@@ -946,5 +1152,7 @@ def get_anomaly_detector(db=None) -> AnomalyDetector:
     if _detector_instance is None:
         with _detector_lock:
             if _detector_instance is None:
-                _detector_instance = AnomalyDetector(db=db)
+                from services.agent_harness.proactive_signal_service import make_metadata_reader
+
+                _detector_instance = AnomalyDetector(db=db, metadata_reader=make_metadata_reader())
     return _detector_instance

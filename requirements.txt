@@ -1,4 +1,4 @@
-# K8s Arthas 诊断台 — Python 依赖
+# K8s Arthas 诊断台 — Python 3.11+ 生产依赖
 # 安装: pip install -r requirements.txt
 
 flask>=3.0.0        # Web 框架，提供 REST API
@@ -6,9 +6,14 @@ flask-cors>=4.0.0   # 跨域支持（浏览器直接打开 index.html 时必须�
 flask-sock>=0.7.0   # WebSocket 实时推送支持
 flask-login>=0.6.3    # 用户认证和会话管理
 bcrypt>=4.0.0        # 密码哈希
+cryptography>=42.0.0  # Fernet authenticated encryption for model API keys
+ldap3>=2.9           # LDAP 企业认证支持
 
 # --- AI / Agent ---
-mcp>=1.0.0              # MCP Server SDK (Claude Desktop / Cursor / Cherry Studio)
+# services/mcp_server.py 使用 1.x 的 Server 装饰器 API（@server.list_tools()）；
+# mcp 2.x 移除了该 API，启动即 AttributeError。移植 2.x 属框架大版本决策，未确认前钉住 1.x。
+mcp>=1.0.0,<2          # MCP Server SDK (Claude Desktop / Cursor / Cherry Studio)
+PyYAML>=6                # Diagnosis Role and service profile configuration loading
 
 # --- Optional: load testing ---
 # locust>=2.0          # 压力测试 (pip install locust)

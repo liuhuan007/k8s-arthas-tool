@@ -8,6 +8,8 @@ import re
 from typing import Optional, Dict, Any, List, Tuple
 from datetime import datetime
 
+from services.run_log_store import DEFAULT_RUN_LOG_ROOT, RunLogStore, build_result_payload
+
 log = logging.getLogger(__name__)
 
 
@@ -25,6 +27,7 @@ class WorkflowEngine:
     def __init__(self):
         from models.db import get_db
         self.db = get_db()
+        self.task_run_root = DEFAULT_RUN_LOG_ROOT
 
     def execute_skill(self, capability_id: int, params: Dict[str, Any],
                      connection_id: str, user_id: int = None) -> str:
@@ -47,8 +50,7 @@ class WorkflowEngine:
                 self._execute_command(run_id, capability['arthas_command'], params, connection_id)
             elif capability.get('handler'):
                 # AI 诊断（处理器）
-                self._execute_handler(
-                    run_id, capability['handler'], params, connection_id, user_id)
+                self._execute_handler(run_id, capability['handler'], params, connection_id)
             else:
                 raise ValueError("No execution method defined for capability")
 
@@ -106,7 +108,9 @@ class WorkflowEngine:
             # 检查条件
             if step.get('condition'):
                 if not self._evaluate_condition(step['condition'], params):
-                    self._update_step_status(step_id, "skipped", output="Condition not met")
+                    self._update_step_status(
+                        step_id, "skipped", output="Condition not met", run_id=run_id,
+                    )
                     continue
 
             # 执行步骤（支持重试）
@@ -122,7 +126,7 @@ class WorkflowEngine:
                     output = self._execute_step_by_type(step, command, connection_id, params)
 
                     # 记录步骤完成
-                    self._update_step_status(step_id, "success", output=output)
+                    self._update_step_status(step_id, "success", output=output, run_id=run_id)
 
                     # 传递步骤结果
                     params[f"step{step_number}"] = {"output": output}
@@ -137,12 +141,12 @@ class WorkflowEngine:
                     # 检查是否可重试
                     step_type = step.get('type', 'arthas_command')
                     if not self._is_retryable(step_type, retry_policy):
-                        self._update_step_status(step_id, "failed", error=error_msg)
+                        self._update_step_status(step_id, "failed", error=error_msg, run_id=run_id)
                         raise
 
                     # 检查是否超过最大重试次数
                     if retry_count > max_retries:
-                        self._update_step_status(step_id, "failed", error=error_msg)
+                        self._update_step_status(step_id, "failed", error=error_msg, run_id=run_id)
                         raise
 
                     # 记录重试
@@ -167,14 +171,14 @@ class WorkflowEngine:
             output = self._execute_arthas_command(full_command, connection_id)
 
             # 记录步骤完成
-            self._update_step_status(step_id, "success", output=output)
+            self._update_step_status(step_id, "success", output=output, run_id=run_id)
 
         except Exception as e:
-            self._update_step_status(step_id, "failed", error=str(e))
+            self._update_step_status(step_id, "failed", error=str(e), run_id=run_id)
             raise
 
     def _execute_handler(self, run_id: str, handler: str, params: Dict[str, Any],
-                        connection_id: str, user_id: int = None):
+                        connection_id: str):
         """执行 Handler（AI 诊断）"""
         step_id = self._create_step(run_id, 1, {"handler": handler})
 
@@ -185,20 +189,13 @@ class WorkflowEngine:
             handler_func = getattr(module, function_name)
 
             # 执行 Handler
-            handler_params = dict(params)
-            handler_params['_authenticated_user_id'] = user_id
-            user = self.db.fetch_one(
-                'SELECT is_admin FROM users WHERE id = ?', (user_id,)
-            ) if user_id else None
-            handler_params['_authenticated_user_is_admin'] = bool(
-                user and user.get('is_admin'))
-            output = handler_func(handler_params, connection_id)
+            output = handler_func(params, connection_id)
 
             # 记录步骤完成
-            self._update_step_status(step_id, "success", output=str(output))
+            self._update_step_status(step_id, "success", output=str(output), run_id=run_id)
 
         except Exception as e:
-            self._update_step_status(step_id, "failed", error=str(e))
+            self._update_step_status(step_id, "failed", error=str(e), run_id=run_id)
             raise
 
     def _execute_step_by_type(self, step: Dict[str, Any], command: str,
@@ -342,41 +339,78 @@ class WorkflowEngine:
     def _create_step(self, run_id: str, step_number: int,
                     step_data: Dict[str, Any]) -> int:
         """创建步骤记录"""
+        step_type = 'arthas_command' if 'command' in step_data else 'handler'
+        step_input = {
+            key: step_data[key]
+            for key in ('command', 'handler')
+            if step_data.get(key) is not None
+        }
         return self.db.insert('step_logs', {
             'run_id': run_id,
             'step_number': step_number,
             'step_name': step_data.get('desc', f'Step {step_number}'),
-            'step_type': 'arthas_command' if 'command' in step_data else 'handler',
-            'command': step_data.get('command', step_data.get('handler')),
+            'step_type': step_type,
             'status': 'running',
+            'result_json': json.dumps({'input': step_input}, ensure_ascii=False),
+            'started_at': datetime.now().isoformat(),
         })
 
     def _update_step_status(self, step_id: int, status: str,
-                           output: str = None, error: str = None):
+                           output: str = None, error: str = None,
+                           run_id: str = None):
         """更新步骤状态"""
-        updates = {'status': status}
-        if output:
-            updates['output'] = output
-        if error:
-            updates['error_message'] = error
+        step = self.db.fetch_one(
+            'SELECT run_id, result_json FROM step_logs WHERE id = ?', (step_id,),
+        ) or {}
+        resolved_run_id = run_id or step.get('run_id')
+        if not resolved_run_id:
+            raise ValueError(f'step {step_id} has no run_id')
 
-        set_clause = ', '.join([f"{k} = ?" for k in updates.keys()])
-        query = f"UPDATE step_logs SET {set_clause} WHERE id = ?"
-        params = list(updates.values()) + [step_id]
-
-        self.db.execute(query, tuple(params))
+        payload = build_result_payload(
+            RunLogStore(self.task_run_root),
+            resolved_run_id,
+            status=status,
+            stdout=output or '',
+            stderr=error or '',
+            exit_code=0 if status in {'success', 'skipped'} else 1,
+            message=error or '',
+            append_log=True,
+        )
+        existing = {}
+        try:
+            existing = json.loads(step.get('result_json') or '{}')
+        except (TypeError, json.JSONDecodeError):
+            existing = {}
+        result_json = {**existing, **payload}
+        updates = {
+            'status': status,
+            'result_json': json.dumps(result_json, ensure_ascii=False),
+            'log_path': payload['log_ref']['path'],
+            'error_message': error or '',
+            'finished_at': datetime.now().isoformat(),
+        }
+        self.db.update('step_logs', updates, 'id = ?', (step_id,))
 
     def _update_run_status(self, run_id: str, status: str, error: str = None):
         """更新执行状态"""
-        updates = {'status': status, 'finished_at': datetime.now().isoformat()}
-        if error:
-            updates['error_message'] = error
-
-        set_clause = ', '.join([f"{k} = ?" for k in updates.keys()])
-        query = f"UPDATE task_logs SET {set_clause} WHERE id = ?"
-        params = list(updates.values()) + [run_id]
-
-        self.db.execute(query, tuple(params))
+        payload = build_result_payload(
+            RunLogStore(self.task_run_root),
+            run_id,
+            status=status,
+            stderr=error or '',
+            exit_code=0 if status == 'success' else 1,
+            message=error or '',
+            append_log=True,
+        )
+        updates = {
+            'status': status,
+            'result_json': json.dumps(payload, ensure_ascii=False),
+            'exit_code': payload['exit_code'],
+            'finished_at': datetime.now().isoformat(),
+            'error_message': error or '',
+            'log_path': payload['log_ref']['path'],
+        }
+        self.db.update('task_logs', updates, 'id = ?', (run_id,))
 
     def _get_capability(self, capability_id: int) -> Optional[Dict[str, Any]]:
         """获取能力定义"""

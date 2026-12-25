@@ -6,6 +6,8 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 K8s Arthas Tool is a Java performance diagnosis platform for Kubernetes Pods. It combines Alibaba Arthas and async-profiler with kubectl to enable zero-intrusion diagnostics without code changes or service restarts.
 
+**Agent entry point**: `llms.txt` at the repository root (also served at `GET /llms.txt` by the running app) is the curated index for AI agents — access paths (MCP stdio / MCP-over-HTTP / REST), the governed action chain, the diagnosis capability surface, current agent autonomy limits, and the authoritative doc map. Read it before exploring the codebase.
+
 ## Common Commands
 
 ### Development
@@ -64,45 +66,30 @@ docker run -d \
 
 ## Architecture
 
-### Three-Layer Backend
+### Backend Layout
 
-1. **server.py** (Flask REST API, ~850 lines)
-   - `/api/clusters/*` - Cluster management
-   - `/api/arthas/*` - Arthas HTTP API proxy
-   - `/api/profile/*` - Performance analysis tasks (async)
-   - `/api/monitor/*` - Pod metrics collection
-   - `/api/pod/*` - exec/files/terminal
-   - `/api/gc/*` - GC log detection & download
-   - `/api/files` - Local sampling files
+1. **server.py** (~2600 lines) - Flask app: page routes plus the endpoints that are NOT in `api/` blueprints, including `/api/gc/*` (GC log probe / download / analyze) and `/api/pod/*`
+2. **api/** - one blueprint per domain: auth, clusters, users, audit, diagnosis, tasks (task_center + task_batch), toolbox, skills, hotfix, knowledge, cli, agent, model gateway, MCP (standard + proxy)
+3. **backend/core/** - the execution core: `kubectl.py`, `arthas_agent.py`, `arthas_client.py`, `connection.py`, `profiler.py`; `backend/profiler_backend.py` is a compat shim re-exporting it
+4. **backend/pod_monitor.py** (~860 lines) - Pod metrics: cgroup CPU/memory, ps process list, /proc/net, Pod status
+5. **services/** - governance and platform services: agent_harness (SafetyGate / ActionExecutor / Evidence / report), batch orchestration, skill registry, model gateway, MCP server, audit, LDAP
+6. **services/evidence_parsers/** - artifact understanding: collapsed stacks, GC logs (JDK 8 legacy + JDK 9+ unified), thread dumps, HPROF heap dumps
 
-2. **profiler_backend.py** (Core backend, 5-layer architecture, ~1050 lines)
-   - Layer 1: `KubectlExecutor` - kubectl primitives (exec/cp/port-forward)
-   - Layer 2: `ArthasAgentManager` - Agent lifecycle (detect/cleanup/start/wait)
-   - Layer 3: `ArthasHttpClient` - Arthas HTTP API wrapper
-   - Layer 4: `ArthasConnection` - Connection orchestration with short-circuit reuse
-   - Layer 5: `ProfilerWorkflow` - Performance analysis (profiler/jfr/threaddump/heapdump)
-
-3. **pod_monitor.py** (Pod metrics, ~580 lines)
-   - `KubectlRunner` - kubectl command execution
-   - `collect_pod_snapshot()` - One-time snapshot collection
-   - `start_metrics_polling()` - Real-time metrics polling
-   - Metrics: CPU/memory (cgroup), process list (ps), network (proc/net), Pod status
+For the agent-facing access contract, the governed action chain and current capability boundaries, read `llms.txt` (also served at `GET /llms.txt`). For module boundaries and stage scope, read `docs/MVP_ARCHITECTURE.md` and `docs/specs/01-system-overview.md`.
 
 ### Frontend Structure
 
-- `index.html` - Main entry, references `static/` directory
-- `static/js/app-ui.js` (~1600+ lines) - Main UI: clusters/diagnosis/monitoring/analysis
-- `static/js/app-terminal.js` (~490 lines) - Terminal: kubectl exec/Tab completion/history
-- `static/css/app.css` (~340 lines) - Dark theme styles
+- `static/index.html` - Main entry
+- `static/js/app-ui.js` (~8000 lines) - Main UI: clusters/diagnosis/monitoring/analysis
+- `static/js/app-terminal.js` (~620 lines) - Terminal: kubectl exec/Tab completion/history
+- `static/js/components/` - per-page components (toolbox, diagnose, task-center, batch dashboard, ...)
+- `static/css/app.css` - Dark theme styles
 
-### Database (SQLite: `arthas.db`)
+### Database (SQLite: `data/db/arthas.db`)
 
-- **connections** - Arthas connection records (PK: `{cluster}/{namespace}/{pod}`)
-- **arthas_commands** - Command execution history
-- **profiler_tasks** - Sampling task history (CPU/JFR/Dump)
-- **profiler_logs** - Profiling runtime logs
+Empty-database rebuild only; a drifted or non-empty incompatible database fails closed (`admin_password_required`, `schema_contract_mismatch`). Tables include users, user_clusters, audit_logs, clusters, connections, task_logs (+ archive), profiler_tasks, diagnosis_capabilities, skill_registry, model_configs, agent_sessions / agent_events, schema_metadata.
 
-See `docs/database-schema.md` for full schema.
+See `docs/references/database-schema.md` for the full schema.
 
 ## Key Concepts
 
@@ -136,7 +123,7 @@ All outputs saved to `data/profiler/`.
 
 ## Dependencies
 
-- Python 3.10+
+- Python 3.11+
 - kubectl 1.20+
 - Target Pod: Java 8+ with exec permissions
 - Arthas JAR 3.7+
@@ -177,7 +164,7 @@ See `deploy/rbac.yaml` for minimal permissions:
 
 ## Multi-User Authentication
 
-- **Default admin**: username `admin`, password `admin123` (auto-created on first DB init)
+- **Bootstrap admin**: username `admin`; the password comes from the `ADMIN_PASSWORD` environment variable (minimum 8 characters). There is **no built-in default password** — a fresh install without `ADMIN_PASSWORD` fails closed with `admin_password_required` rather than seeding a known credential.
 - **Database tables**: `users`, `user_clusters`, `audit_logs` (multi-account system)
 - **User roles**: `admin` / `user` — admin sees all data, regular users see only their assigned clusters
 - **Data isolation**: All queries filter by `user_id` except admin
@@ -190,3 +177,7 @@ See `deploy/rbac.yaml` for minimal permissions:
 For additional context about technologies to be used, project structure,
 shell commands, and other important information, read the current plan
 <!-- SPECKIT END -->
+
+## 方向性架构决策门禁
+
+涉及框架大版本、Python 最低版本、同进程/隔离部署、数据库权威、兼容与迁移策略时，Codex 必须先询问用户并获得确认，再写入设计或实施。

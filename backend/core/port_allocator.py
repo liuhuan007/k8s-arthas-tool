@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import itertools
 import logging
+import socket
 import threading
 from typing import Optional
 
@@ -22,6 +23,24 @@ log = logging.getLogger(__name__)
 
 PF_BASE_PORT = 32000
 PF_MAX_PORT = 32767
+
+
+def _port_bindable_on_localhost(port: int) -> bool:
+    """kubectl port-forward binds 127.0.0.1:<port>. A port is only safe when BOTH
+    the loopback and the wildcard address can be bound: on Windows a 0.0.0.0
+    listener does not block a later 127.0.0.1 bind, yet kubectl would still
+    race it, so check both."""
+    for addr in ("127.0.0.1", "0.0.0.0"):
+        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        try:
+            if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+                sock.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+            sock.bind((addr, port))
+        except OSError:
+            return False
+        finally:
+            sock.close()
+    return True
 
 
 class PortExhaustedError(RuntimeError):
@@ -42,7 +61,7 @@ class PortAllocator:
         self._max = max_port
         self._used: set = set()
         self._lock = threading.Lock()
-        self._counter = itertools.count(base_port)
+        self._counter = itertools.count()
         self._range_size = max_port - base_port + 1
 
     def acquire(self) -> int:
@@ -61,9 +80,13 @@ class PortAllocator:
             start = self._base + (next(self._counter) % self._range_size)
             for offset in range(self._range_size):
                 port = self._base + ((start - self._base + offset) % self._range_size)
-                if port not in self._used:
-                    self._used.add(port)
-                    return port
+                if port in self._used:
+                    continue
+                if not _port_bindable_on_localhost(port):
+                    log.debug("port %d skipped: already bound by another host process", port)
+                    continue
+                self._used.add(port)
+                return port
 
         raise PortExhaustedError(self._base, self._max)
 
@@ -92,7 +115,7 @@ class PortAllocator:
         """重置所有分配（仅用于测试）"""
         with self._lock:
             self._used.clear()
-            self._counter = itertools.count(self._base)
+            self._counter = itertools.count()
 
     def stats(self) -> dict:
         """获取分配器统计信息"""

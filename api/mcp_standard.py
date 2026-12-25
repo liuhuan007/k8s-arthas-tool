@@ -13,6 +13,7 @@ import logging
 from flask import Blueprint, request, jsonify
 from flask_login import login_required, current_user
 
+import api.mcp_proxy as mcp_policy
 from services.mcp_server import TOOLS, execute_tool
 
 log = logging.getLogger(__name__)
@@ -20,29 +21,27 @@ log = logging.getLogger(__name__)
 mcp_std_bp = Blueprint('mcp_standard', __name__)
 
 
-def _can_access_connection(connection_id: str) -> bool:
-    if current_user.is_admin:
-        return True
-
-    from backend.app_context import get_connection_entry
-    entry = get_connection_entry(connection_id)
-    return bool(entry and entry.get('user_id') == current_user.id)
-
-
 @mcp_std_bp.route('/api/mcp/v1/tools', methods=['GET'])
+@login_required
 def list_tools():
-    """列出所有可用 MCP Tools（无需认证，供 AI 客户端发现工具）"""
+    """List only tools allowed by an owned stable-scope MCP token."""
+    entry, resolution, error_response = _authorized_token(
+        {'token_id': request.args.get('token_id')},
+        resolve_target=False,
+    )
+    if error_response:
+        return error_response
+    allowed = set(mcp_policy._persisted_allowed_tools(entry) or [])
+    tools = [
+        mcp_policy.public_mcp_tool_definition(tool)
+        for tool in TOOLS
+        if tool.get('name') in allowed
+    ]
     return jsonify({
-        "tools": [
-            {
-                "name": t["name"],
-                "description": t["description"],
-                "inputSchema": t["inputSchema"],
-            }
-            for t in TOOLS
-        ],
-        "count": len(TOOLS),
+        "tools": tools,
+        "count": len(tools),
         "server": "arthas-diagnosis",
+        "scope_key": resolution.get('stable_scope_binding') or resolution.get('stable_scope_key'),
     })
 
 
@@ -56,58 +55,109 @@ def call_tool(tool_name):
     """
     import asyncio
 
-    # 验证工具名
     valid_names = {t["name"] for t in TOOLS}
     if tool_name not in valid_names:
         return jsonify({"error": f"未知工具: {tool_name}"}), 404
 
     d = request.json or {}
-    connection_id = d.get("connection_id", "")
-    if not connection_id:
-        return jsonify({"error": "connection_id 必填"}), 400
-    if not _can_access_connection(connection_id):
-        return jsonify({"error": "连接不存在或无权访问"}), 404
+    from services.mcp_server import _EVIDENCE_HUB_TOOLS, _GOVERNED_ARTIFACT_TOOLS
+    governed = tool_name in _GOVERNED_ARTIFACT_TOOLS
+    entry, resolution, error_response = _authorized_token(
+        d,
+        tool_name=tool_name,
+        resolve_target=not governed and tool_name not in _EVIDENCE_HUB_TOOLS,
+    )
+    if error_response:
+        return error_response
+    arguments = {
+        key: value
+        for key, value in d.items()
+        if key not in {'token_id', 'connection_id', 'user_id', 'registration_id'}
+    }
+    if governed or tool_name in _EVIDENCE_HUB_TOOLS:
+        from services.mcp_server import trusted_mcp_identity
+        try:
+            with trusted_mcp_identity(int(current_user.id), int(entry["id"])):
+                result = asyncio.run(execute_tool(tool_name, arguments))
+        except Exception as e:
+            log.error("MCP governed tool '%s' 调用失败: %s", tool_name, e, exc_info=True)
+            return jsonify({
+                "error": {
+                    "status": "failed",
+                    "reason_code": "tool_execution_failed",
+                    "message": "工具执行失败，请查看服务端日志。",
+                },
+                "tool": tool_name,
+            }), 500
+        return jsonify({"result": result, "tool": tool_name})
+    if tool_name not in _EVIDENCE_HUB_TOOLS:
+        arguments['connection_id'] = resolution['connection_id']
 
     try:
-        result = asyncio.run(execute_tool(
-            tool_name, d, user_id=current_user.id,
-            is_admin=current_user.is_admin))
+        result = asyncio.run(execute_tool(tool_name, arguments))
         return jsonify({"result": result, "tool": tool_name})
     except Exception as e:
         log.error("MCP tool '%s' 调用失败: %s", tool_name, e, exc_info=True)
-        return jsonify({"error": str(e), "tool": tool_name}), 500
+        return jsonify({
+            "error": {
+                "status": "failed",
+                "reason_code": "tool_execution_failed",
+                "message": "工具执行失败，请查看服务端日志。",
+            },
+            "tool": tool_name,
+        }), 500
 
 
 @mcp_std_bp.route('/api/mcp/v1/execute', methods=['POST'])
 @login_required
 def execute_batch():
-    """批量执行多个 MCP Tool
+    """Reject the legacy alternate batch dispatcher.
 
-    请求体: { "connection_id": "...", "commands": [{"tool": "...", "args": {...}}, ...] }
+    MCP calls must use the single-tool route so token, stable scope, allowlist,
+    target resolution and tool identity are evaluated once through one path.
     """
-    import asyncio
+    return jsonify({"error": "batch MCP execution is not supported"}), 400
 
-    d = request.json or {}
-    conn_id = d.get("connection_id", "")
-    commands = d.get("commands", [])
 
-    if not conn_id:
-        return jsonify({"error": "connection_id 必填"}), 400
-    if not commands:
-        return jsonify({"error": "commands 必填"}), 400
-    if not _can_access_connection(conn_id):
-        return jsonify({"error": "连接不存在或无权访问"}), 404
+def _authorized_token(payload, tool_name='', resolve_target=True):
+    token_id = payload.get('token_id') if isinstance(payload, dict) else None
+    if token_id in (None, ''):
+        return None, None, (jsonify({'error': 'token_id 必填'}), 400)
+    entry = mcp_policy.get_user_mcp_token(current_user.id, token_id)
+    if not entry:
+        return None, None, (jsonify({'error': 'MCP token 不存在或无权访问'}), 404)
+    if not entry.get('is_active'):
+        return None, None, (jsonify({'error': 'MCP token 未启用'}), 401)
+    if mcp_policy._token_is_expired(entry):
+        return None, None, (jsonify({'error': 'MCP token 已过期'}), 401)
+    allowed_tools = mcp_policy._persisted_allowed_tools(entry)
+    if not allowed_tools:
+        return None, None, (jsonify({'error': 'MCP token allowlist 无效'}), 403)
+    if tool_name and tool_name not in allowed_tools:
+        return None, None, (jsonify({'error': f'{tool_name} 不在 token allowlist'}), 403)
 
-    results = []
-    for cmd in commands[:10]:  # 最多 10 个
-        tool_name = cmd.get("tool", "")
-        args = {**cmd.get("args", {}), "connection_id": conn_id}
-        try:
-            r = asyncio.run(execute_tool(
-                tool_name, args, user_id=current_user.id,
-                is_admin=current_user.is_admin))
-            results.append({"tool": tool_name, "result": r, "ok": True})
-        except Exception as e:
-            results.append({"tool": tool_name, "error": str(e), "ok": False})
+    stable_scope, scope_error = mcp_policy.resolve_mcp_token_scope(entry)
+    if scope_error:
+        return None, None, (jsonify({
+            'error': {'code': 'mcp_scope_invalid', 'message': scope_error},
+        }), 409)
 
-    return jsonify({"results": results, "count": len(results)})
+    from services.mcp_server import _EVIDENCE_HUB_TOOLS
+    if not resolve_target or tool_name in _EVIDENCE_HUB_TOOLS:
+        binding = mcp_policy.canonical_mcp_scope_binding(stable_scope)
+        return entry, {
+            'connection_id': None,
+            'stable_scope_key': binding,
+            'stable_scope_binding': binding,
+        }, None
+
+    resolution, resolution_error = mcp_policy.resolve_mcp_token_connection(entry)
+    if not resolution:
+        forbidden = str(resolution_error or '').startswith('forbidden:')
+        return None, None, (jsonify({
+            'error': {
+                'code': 'mcp_scope_forbidden' if forbidden else 'mcp_scope_target_unavailable',
+                'message': resolution_error or 'MCP scope target unavailable',
+            },
+        }), 403 if forbidden else 409)
+    return entry, resolution, None

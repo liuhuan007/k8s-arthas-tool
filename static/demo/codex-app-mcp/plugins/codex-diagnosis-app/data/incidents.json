@@ -1,0 +1,126 @@
+[
+  {
+    "id": "INC-2417",
+    "title": "checkout-api CPU 饱和",
+    "service": "checkout-api",
+    "namespace": "prod-shop",
+    "pod": "checkout-api-7cc5d9b6f-2xk4m",
+    "severity": "critical",
+    "status": "investigating",
+    "startedAt": "2026-10-20T02:14:00+08:00",
+    "duration": "18m",
+    "impact": "下单成功率 99.8% → 91.2%，P99 延迟 340ms → 2.7s",
+    "owner": "trading-oncall",
+    "signals": [
+      { "label": "CPU", "value": "97.4%", "state": "bad", "hint": "limit 2 / used 1.95" },
+      { "label": "GC pause", "value": "820ms", "state": "bad", "hint": "Young GC 12/min" },
+      { "label": "P99", "value": "2.7s", "state": "bad", "hint": "SLO 800ms" },
+      { "label": "QPS", "value": "1.42k", "state": "warn", "hint": "较基线 +38%" }
+    ],
+    "hypothesis": "热点集中在 PricingCalculator.recalculate()，每次下单重复计算 14 次优惠券组合，疑似 2 小时前上线的 batch-coupon 改动引入。",
+    "recommendation": "回滚 coupon-batch-20261020，或用 Arthas watch 确认 recalculate 的调用次数与入参规模。",
+    "checklist": [
+      { "id": "chk-profiler", "label": "抓取 60s async-profiler CPU 火焰图", "done": true },
+      { "id": "chk-decompile", "label": "对比 coupon-batch 前后的字节码", "done": false },
+      { "id": "chk-watch", "label": "Arthas watch PricingCalculator.recalculate", "done": false },
+      { "id": "chk-rollback", "label": "准备回滚方案并通知业务方", "done": false }
+    ],
+    "timeline": [
+      { "at": "02:14", "text": "告警触发：checkout-api CPU > 95% 持续 5 分钟" },
+      { "at": "02:19", "text": "自动采集线程栈，RUNNABLE 线程集中于 PricingCalculator" },
+      { "at": "02:26", "text": "Profiler 采样完成，热点占比 63.1%" }
+    ]
+  },
+  {
+    "id": "INC-2409",
+    "title": "order-worker 堆内存缓慢泄漏",
+    "service": "order-worker",
+    "namespace": "prod-shop",
+    "pod": "order-worker-5f8c7d9b4-hq7zt",
+    "severity": "warning",
+    "status": "observing",
+    "startedAt": "2026-10-19T21:40:00+08:00",
+    "duration": "4h52m",
+    "impact": "老年代每 6h 增长 12%，尚未触发 Full GC 告警",
+    "owner": "order-platform",
+    "signals": [
+      { "label": "Heap", "value": "78%", "state": "warn", "hint": "used 3.1G / max 4G" },
+      { "label": "Old gen", "value": "+12%/6h", "state": "warn", "hint": "线性增长" },
+      { "label": "GC pause", "value": "120ms", "state": "ok", "hint": "" },
+      { "label": "Error rate", "value": "0.02%", "state": "ok", "hint": "" }
+    ],
+    "hypothesis": "本地缓存 orderSnapshotCache 未设置上限，按订单号持续累积。",
+    "recommendation": "导出 heap dump 并用 MAT 对比 retained size；确认缓存淘汰策略。",
+    "checklist": [
+      { "id": "chk-heapdump", "label": "导出 hprof 并留存基线", "done": true },
+      { "id": "chk-mat", "label": "MAT 查找 dominator tree 第一名", "done": false },
+      { "id": "chk-cache", "label": "确认 orderSnapshotCache 容量配置", "done": false }
+    ],
+    "timeline": [
+      { "at": "21:40", "text": "堆使用率越过 75% 预警线" },
+      { "at": "22:05", "text": "排除流量增长因素，QPS 与昨日持平" }
+    ]
+  },
+  {
+    "id": "INC-2398",
+    "title": "gateway 线程池排队",
+    "service": "api-gateway",
+    "namespace": "prod-edge",
+    "pod": "api-gateway-6b9f4c8d5-w2npr",
+    "severity": "warning",
+    "status": "mitigated",
+    "startedAt": "2026-10-19T16:02:00+08:00",
+    "duration": "37m",
+    "impact": "上游超时重试放大，网关 5xx 峰值 1.8%",
+    "owner": "sre-edge",
+    "signals": [
+      { "label": "Queue", "value": "1.2k", "state": "warn", "hint": "capacity 2k" },
+      { "label": "Active", "value": "400/400", "state": "bad", "hint": "线程池打满" },
+      { "label": "5xx", "value": "0.11%", "state": "ok", "hint": "已回落" },
+      { "label": "P99", "value": "910ms", "state": "warn", "hint": "" }
+    ],
+    "hypothesis": "下游 order-worker 慢调用占满网关线程池，重试策略无退避。",
+    "recommendation": "为 order-worker 路由增加隔离舱，重试改为指数退避。",
+    "checklist": [
+      { "id": "chk-isolate", "label": "为 order-worker 路由启用隔离舱", "done": true },
+      { "id": "chk-backoff", "label": "重试策略改为指数退避", "done": true },
+      { "id": "chk-watch", "label": "观察 24h 队列水位", "done": false }
+    ],
+    "timeline": [
+      { "at": "16:02", "text": "线程池 active 达到上限" },
+      { "at": "16:18", "text": "启用隔离舱，队列开始回落" },
+      { "at": "16:39", "text": "5xx 回到 0.1% 以下" }
+    ]
+  },
+  {
+    "id": "INC-2381",
+    "title": "inventory 连接池耗尽",
+    "service": "inventory-service",
+    "namespace": "prod-shop",
+    "pod": "inventory-service-84d6f7c9b-lx5qc",
+    "severity": "resolved",
+    "status": "resolved",
+    "startedAt": "2026-10-18T09:12:00+08:00",
+    "duration": "23m",
+    "impact": "库存查询超时，影响 3 个下游服务",
+    "owner": "supply-chain",
+    "signals": [
+      { "label": "Pool", "value": "50/50", "state": "ok", "hint": "已恢复" },
+      { "label": "Wait", "value": "0ms", "state": "ok", "hint": "" },
+      { "label": "Error rate", "value": "0.00%", "state": "ok", "hint": "" },
+      { "label": "P99", "value": "180ms", "state": "ok", "hint": "" }
+    ],
+    "hypothesis": "慢 SQL 持有连接 30s，连接池 50 被打满；已加索引并缩短超时。",
+    "recommendation": "补充慢 SQL 告警阈值，连接池等待时间纳入 SLO。",
+    "checklist": [
+      { "id": "chk-index", "label": "为 sku_stock.updated_at 加索引", "done": true },
+      { "id": "chk-timeout", "label": "语句超时调整为 3s", "done": true },
+      { "id": "chk-alert", "label": "新增连接池等待告警", "done": true }
+    ],
+    "timeline": [
+      { "at": "09:12", "text": "连接池等待时间超过 5s" },
+      { "at": "09:20", "text": "定位慢 SQL 全表扫描" },
+      { "at": "09:35", "text": "索引生效，连接池恢复" }
+    ]
+  }
+]

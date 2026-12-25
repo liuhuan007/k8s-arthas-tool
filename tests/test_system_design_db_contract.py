@@ -2,25 +2,24 @@
 """数据库合同测试 — 验证 P0-1 增量字段、索引、WAL 配置。"""
 import os
 import sqlite3
-import tempfile
 import pytest
 
 from models.db import Database
+from tests.db_singletons import reset_db_singletons
 
 
 @pytest.fixture
-def fresh_db():
+def fresh_db(tmp_path):
     """提供一个使用临时数据库文件的 Database 实例，测试后自动清理。"""
     from backend.config import Config  # 延迟导入避免循环依赖
-    tmpdir = tempfile.mkdtemp()
-    db_file = os.path.join(tmpdir, "test.db")
+    db_file = str(tmp_path / "test.db")
     original_db_file = Config.DB_FILE
     Config.DB_FILE = db_file
-    Database._instance = None
+    reset_db_singletons()
     db = Database()
     db.initialize()
     yield db
-    Database._instance = None
+    reset_db_singletons()
     Config.DB_FILE = original_db_file
 
 
@@ -50,7 +49,7 @@ class TestConnectionPragmas:
 class TestConnectionsIncrementalFields:
     EXPECTED_COLUMNS = [
         "id", "cluster_name", "namespace", "pod_name", "level",
-        "local_port", "user_id", "updated_at",
+        "local_port", "updated_at",
         "container_name", "java_pid", "arthas_version",
         "last_ping_at", "owner_user_id", "status",
     ]
@@ -140,7 +139,6 @@ class TestProfilerTasksIncrementalFields:
         "id", "connection_id", "user_id", "type", "status", "cluster_name",
         "namespace", "pod_name", "mode", "event", "duration", "format",
         "output_path", "progress", "message", "created_at", "updated_at",
-        "artifact_size", "artifact_sha256", "max_duration", "cancel_reason",
     ]
 
     def test_all_columns_exist(self, fresh_db):
@@ -156,17 +154,14 @@ class TestProfilerTasksIncrementalFields:
         )
         fresh_db.execute(
             """INSERT INTO profiler_tasks
-               (id, connection_id, user_id, type, status, artifact_size,
-                artifact_sha256, max_duration, cancel_reason)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-            ("t1", "c5", 1, "cpu", "success", 1024, "abc123", 300, None),
+               (id, connection_id, user_id, type, status)
+               VALUES (?, ?, ?, ?, ?)""",
+            ("t1", "c5", 1, "cpu", "success"),
         )
         row = fresh_db.fetch_one("SELECT * FROM profiler_tasks WHERE id = ?", ("t1",))
         assert row is not None
-        assert row["artifact_size"] == 1024
-        assert row["artifact_sha256"] == "abc123"
-        assert row["max_duration"] == 300
-        assert row["cancel_reason"] is None
+        assert row["type"] == "cpu"
+        assert row["status"] == "success"
 
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -174,7 +169,6 @@ class TestProfilerTasksIncrementalFields:
 # ═══════════════════════════════════════════════════════════════════════════
 class TestIndexes:
     EXPECTED_INDEXES = [
-        "idx_connections_user",
         "idx_connections_status",
         "idx_arthas_commands_user_cluster_created",
         "idx_profiler_tasks_user_status_created",

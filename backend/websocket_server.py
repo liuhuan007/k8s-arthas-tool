@@ -11,19 +11,27 @@ WebSocket Server - WebSocket 实时推送服务端
 from flask import request
 from flask_sock import Sock
 import json
+import threading
 import time
 from backend.core.connection_state import ConnectionState
 
 # 全局 WebSocket 管理器
 _ws_clients = {}  # {user_id: [ws_connections]}
-_ws_lock = None
+_ws_lock = threading.Lock()
+
+
+def authenticated_user_id():
+    from flask import session
+
+    try:
+        user_id = int(session.get("_user_id"))
+    except (TypeError, ValueError):
+        return None
+    return user_id if user_id > 0 else None
+
 
 def init_websocket(app):
     """初始化 WebSocket"""
-    global _ws_lock
-    import threading
-    _ws_lock = threading.Lock()
-    
     sock = Sock(app)
     
     @sock.route('/ws')
@@ -44,9 +52,7 @@ def init_websocket(app):
             
             msg = json.loads(data)
             if msg.get('type') == 'auth':
-                # 从 session 获取 user_id
-                from flask import session
-                user_id = session.get('user_id')
+                user_id = authenticated_user_id()
                 if not user_id:
                     ws.send(json.dumps({
                         'type': 'error',
@@ -115,6 +121,12 @@ def broadcast_to_user(user_id, message):
             for ws in dead_clients:
                 if ws in _ws_clients.get(user_id, []):
                     _ws_clients[user_id].remove(ws)
+
+
+def broadcast_to_users(message, user_ids):
+    """向指定用户集合广播消息，不向其他连接发送。"""
+    for user_id in dict.fromkeys(user_ids or []):
+        broadcast_to_user(user_id, message)
 
 
 def broadcast_to_all(message):

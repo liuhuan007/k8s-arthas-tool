@@ -709,7 +709,7 @@
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         credentials: 'include',
-        body: JSON.stringify({ run_id: _diagData.run_id }),
+        body: JSON.stringify({ diagnosis: _diagData, connection_id: _diagConnId }),
       });
       const data = await resp.json();
 
@@ -767,12 +767,8 @@
 
     // 概览标签
     const triggered = data.rules_triggered || [];
-    let statusColor = data.status !== 'completed'
-      ? 'warn'
-      : (triggered.length === 0 ? 'ok' : (triggered.length <= 2 ? 'warn' : 'danger'));
-    let statusLabel = data.status !== 'completed'
-      ? '采集不完整'
-      : (triggered.length === 0 ? '正常' : (triggered.length <= 2 ? '注意' : '异常'));
+    let statusColor = triggered.length === 0 ? 'ok' : (triggered.length <= 2 ? 'warn' : 'danger');
+    let statusLabel = triggered.length === 0 ? '正常' : (triggered.length <= 2 ? '注意' : '异常');
     html += '<div class="diag-result-section">';
     html += '<div style="display:flex;align-items:center;gap:8px;margin-bottom:8px">';
     html += `<span class="diag-tag ${statusColor}">${statusLabel}</span>`;
@@ -783,16 +779,6 @@
     html += '</div>';
     html += `<div style="font-size:12px;color:var(--tx);padding:8px 10px;background:var(--bg);border:1px solid var(--ln);border-radius:5px">${escapeHtml(data.summary || '无数据')}</div>`;
     html += '</div>';
-
-    if (data.steps && data.steps.length) {
-      html += '<div class="diag-result-section">';
-      html += '<div class="diag-section-title">采集步骤</div>';
-      data.steps.forEach(step => {
-        const label = step.status === 'completed' ? '完成' : step.status === 'failed' ? '失败' : '进行中';
-        html += `<div class="diag-rec"><div class="diag-rec-text">${escapeHtml(step.name)}：${label}${step.error ? ' — ' + escapeHtml(step.error) : ''}</div></div>`;
-      });
-      html += '</div>';
-    }
 
     // 规则触发
     if (triggered.length > 0) {
@@ -1110,7 +1096,7 @@
       const raw = data.threads_raw || JSON.stringify(data.data || data);
       html += diagParseThreads(raw);
       if (data.deadlock) {
-        html += '<div style="margin-top:8px;padding:8px 10px;background:rgba(248,113,113,.08);border:1px solid var(--a5);border-radius:5px;font-size:11px;color:var(--a5)">⚠️ 检测到死锁信息</div>';
+        html += '<div style="margin-top:8px;padding:8px 10px;background:var(--err-soft);border:1px solid var(--a5);border-radius:5px;font-size:11px;color:var(--a5)">⚠️ 检测到死锁信息</div>';
       }
     } else if (tool === 'trace') {
       // 尝试从原始输出中解析耗时
@@ -1250,7 +1236,7 @@
         <label>源码位置：<span id="jadLocation" style="font-size:11px;color:var(--tx2);">—</span></label>
         <div id="jadSource" style="white-space:pre-wrap;background:var(--bg3);padding:8px;border-radius:6px;max-height:300px;overflow:auto;font-family:var(--mono);font-size:11px;"></div>
         <div style="display:flex;gap:6px;margin-top:6px;">
-          <button onclick="executeJad()" style="padding:4px 12px;background:var(--ops-green,#22c55e);color:#000;border:none;border-radius:4px;cursor:pointer;">执行 jad</button>
+          <button onclick="executeJad()" style="padding:4px 12px;background:var(--a3);color:var(--on-status);border:none;border-radius:4px;cursor:pointer;">执行 jad</button>
           <button onclick="copyJadSource()" style="padding:4px 12px;background:var(--bg3);color:var(--tx);border:1px solid var(--ln);border-radius:4px;cursor:pointer;">复制源码</button>
           <button onclick="saveJadSource()" style="padding:4px 12px;background:var(--bg3);color:var(--tx);border:1px solid var(--ln);border-radius:4px;cursor:pointer;">保存</button>
         </div>

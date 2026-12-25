@@ -54,21 +54,28 @@ const ConnectionPool = (function() {
   // ── 集群/Pod 加载 ─────────────────────────────────────────────
 
   function hardenSearchInput(input) {
-    if (!input || input.dataset.noAutofillReady) return;
-    input.dataset.noAutofillReady = '1';
+    if (!input) return;
+    const alreadyReady = input.dataset.noAutofillReady === '1';
     input.setAttribute('autocomplete', 'off');
     input.setAttribute('autocorrect', 'off');
     input.setAttribute('autocapitalize', 'off');
     input.setAttribute('spellcheck', 'false');
     input.setAttribute('data-lpignore', 'true');
+    input.setAttribute('data-1p-ignore', 'true');
+    input.setAttribute('data-bwignore', 'true');
     input.setAttribute('data-form-type', 'other');
-    input.removeAttribute('name');
+    input.setAttribute('name', '');
     const clearIfUnexpected = () => {
       const v = (input.value || '').trim().toLowerCase();
       if (v === 'admin' || v === 'administrator' || v.includes('@')) {
         input.value = '';
+        input.dispatchEvent(new Event('input', { bubbles: true }));
       }
     };
+    clearIfUnexpected();
+    [120, 350, 800, 1500].forEach(delay => setTimeout(clearIfUnexpected, delay));
+    if (alreadyReady) return;
+    input.dataset.noAutofillReady = '1';
     input.readOnly = true;
     let ready = false;
     const enable = () => { if (!ready) { ready = true; input.readOnly = false; } };
@@ -222,6 +229,7 @@ const ConnectionPool = (function() {
     const displayPod = textValue(pod, textValue(id));
     const compactPod = displayPod === '—' ? displayPod : (displayPod.split('-').slice(0, -2).join('-') || displayPod);
 
+    const displayRuntimeType = textValue(runtimeType) === 'unknown' ? '未知' : textValue(runtimeType);
     return {
       raw: c,
       id,
@@ -231,8 +239,9 @@ const ConnectionPool = (function() {
       container: textValue(container, ''),
       shortName: compactPod,
       runtimeType: textValue(runtimeType),
+      runtimeDisplayType: displayRuntimeType,
       runtimeVersion: textValue(runtimeVersion, ''),
-      runtimeLabel: [runtimeType, runtimeVersion].filter(Boolean).join(' ') || '—',
+      runtimeLabel: [displayRuntimeType, runtimeVersion].filter(Boolean).join(' ') || '—',
       pid: textValue(pid),
       state,
       level,
@@ -303,12 +312,12 @@ const ConnectionPool = (function() {
       ${c.state === 'connected' && c.level !== 'arthas' ? `<button class="pool-card-upgrade-btn" onclick="event.stopPropagation();ConnectionPool.upgradeArthas('${idArg}')">🚀 启动 Arthas</button>` : ''}
       <div class="pool-card-meta">
         <span>${escapeHtml(c.cluster)}/${escapeHtml(c.namespace)}</span>
-        <span>${escapeHtml(c.runtimeType)}</span>
+        <span title="${escapeHtml(c.runtimeType)}">${escapeHtml(c.runtimeDisplayType)}</span>
       </div>
       <div class="pool-card-detail${expanded ? ' show' : ''}">
         <div class="pool-card-detail-inner">
           <div class="pool-card-row"><span class="pool-card-k">Pod</span><span class="pool-card-v">${escapeHtml(c.pod)}</span></div>
-          <div class="pool-card-row"><span class="pool-card-k">运行时</span><span class="pool-card-v">${escapeHtml(c.runtimeLabel)}</span></div>
+          <div class="pool-card-row"><span class="pool-card-k">运行时</span><span class="pool-card-v" title="${escapeHtml(c.runtimeType)} ${escapeHtml(c.runtimeVersion)}">${escapeHtml(c.runtimeLabel)}</span></div>
           <div class="pool-card-row"><span class="pool-card-k">PID</span><span class="pool-card-v">${escapeHtml(c.pid)}</span></div>
           ${c.level === 'arthas' ? `<div class="pool-card-row"><span class="pool-card-k">Arthas</span><span class="pool-card-v">${arthasLabel}</span></div>` : ''}
           <div class="pool-card-health pool-card-health-${c.health}">${getHealthText(c)}</div>
@@ -620,13 +629,13 @@ const ConnectionPool = (function() {
   function showConfirm(title, message, onConfirm) {
     const overlay = document.createElement('div');
     overlay.className = 'modal-overlay';
-    overlay.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.6);display:flex;align-items:center;justify-content:center;z-index:100;backdrop-filter:blur(4px)';
+    overlay.style.cssText = 'position:fixed;inset:0;background:var(--scrim);display:flex;align-items:center;justify-content:center;z-index:100;backdrop-filter:blur(4px)';
     overlay.innerHTML = `<div style="background:var(--bg1);border:1px solid var(--ln);border-radius:12px;padding:20px;max-width:400px;width:90%;animation:modalIn .2s var(--ease)">
       <div style="font-size:15px;font-weight:600;margin-bottom:12px;font-family:var(--sans)">${title}</div>
       <div style="font-size:12px;color:var(--tx2);white-space:pre-line;margin-bottom:16px;line-height:1.5">${message}</div>
       <div style="display:flex;gap:8px;justify-content:flex-end">
         <button style="padding:6px 16px;border-radius:4px;font-size:12px;border:1px solid var(--ln);background:var(--bg2);color:var(--tx2);cursor:pointer;font-weight:600" onclick="this.closest('.modal-overlay').remove()">取消</button>
-        <button style="padding:6px 16px;border-radius:4px;font-size:12px;border:none;background:var(--a5);color:#fff;cursor:pointer;font-weight:600" id="confirmBtn">确认</button>
+        <button style="padding:6px 16px;border-radius:4px;font-size:12px;border:none;background:var(--err);color:var(--on-status);cursor:pointer;font-weight:600" id="confirmBtn">确认</button>
       </div>
     </div>`;
     document.body.appendChild(overlay);

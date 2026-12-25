@@ -1,0 +1,21 @@
+{
+  "role_key": "k8s-workload-role",
+  "name": "K8s Workload Diagnosis Role",
+  "description": "Analyzes workload health, Pod lifecycle, scheduling, and resource policy.",
+  "domain": "k8s",
+  "symptom_types": ["workload_unhealthy", "pod_restart", "pod_pending", "probe_failure", "scheduling_failure"],
+  "supported_scope_types": ["service", "workload", "pod", "cluster", "incident"],
+  "prompt_files": ["diagnosis/roles/k8s-workload.md"],
+  "skill_refs": ["workload-health-analysis"],
+  "mcp_tool_refs": ["pod_status", "pod_metrics"],
+  "tool_refs": ["workload.status_snapshot", "workload.event_snapshot", "workload.resource_snapshot"],
+  "routing_priority": 100,
+  "collaboration_policy": {"mode": "advisory", "parallel_execution": false},
+  "risk_policy": {"default_level": "low", "direct_execution": "forbidden", "requires_safety_gate": true},
+  "input_schema": {"type": "object", "properties": {"problem": {"type": "string"}, "scope": {"type": "object"}, "context": {"type": "object"}}},
+  "output_schema": {"type": "object", "properties": {"hypotheses": {"type": "array"}, "observations": {"type": "array"}, "inferences": {"type": "array"}, "capability_requests": {"type": "array"}, "unresolved_items": {"type": "array"}, "confidence": {"type": "number"}}, "required": ["hypotheses", "observations", "inferences", "capability_requests", "unresolved_items", "confidence"], "additionalProperties": false},
+  "version": "1.0.0",
+  "status": "published",
+  "scenes": ["k8s_workload", "workload_diagnosis"],
+  "tags": ["k8s", "kubernetes", "pod", "workload", "deployment"]
+}

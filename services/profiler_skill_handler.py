@@ -11,9 +11,8 @@ expects: func(params: dict, connection_id: str) -> Any
 
 Author: Phase 7 T01
 """
-import json
 import logging
-from typing import Any, Dict
+from typing import Any, Dict, Optional
 
 log = logging.getLogger(__name__)
 
@@ -26,7 +25,15 @@ _PROFILER_TYPE_MAP = {
 }
 
 
-def execute_profiler_skill(params: Dict[str, Any], connection_id: str) -> Any:
+def execute_profiler_skill(
+    params: Dict[str, Any],
+    connection_id: Optional[str] = None,
+    *,
+    connection: Any = None,
+    user_id: Optional[int] = None,
+    run_id: Optional[str] = None,
+    completion_callback=None,
+) -> Any:
     """Execute a profiler skill via ProfilerService.
 
     This function is called by WorkflowEngine._execute_handler() when a skill
@@ -61,30 +68,19 @@ def execute_profiler_skill(params: Dict[str, Any], connection_id: str) -> Any:
         }
 
     task_type, default_event, default_format = type_info
-    user_id = params.get("_authenticated_user_id")
-    if not user_id:
-        return {
-            "ok": False,
-            "error": "Authenticated user context is required to run profiler skills",
-        }
-    try:
-        duration = int(params.get("duration", 60))
-    except (TypeError, ValueError):
-        return {"ok": False, "error": "Profiler duration must be an integer"}
-    if duration < 0 or duration > 1800:
-        return {"ok": False, "error": "Profiler duration must be between 0 and 1800 seconds"}
-    if task_type == "heapdump" or duration > 120:
-        return {
-            "ok": False,
-            "error": "Heap Dump and sampling over 120 seconds require per-run confirmation in the UI",
-            "requires_confirmation": True,
-        }
+    duration = int(params.get("duration", 60))
     fmt = params.get("format", default_format)
     event = params.get("event", default_event)
 
+    trusted_connection_id = str(
+        getattr(connection, "connection_id", "") or connection_id or ""
+    ).strip()
+    if not trusted_connection_id:
+        return {"ok": False, "error": "A trusted profiler connection is required"}
+
     log.info(
         "Executing profiler skill: handler_key=%s, connection_id=%s, duration=%s, format=%s",
-        handler_key, connection_id, duration, fmt,
+        handler_key, trusted_connection_id, duration, fmt,
     )
 
     try:
@@ -93,19 +89,22 @@ def execute_profiler_skill(params: Dict[str, Any], connection_id: str) -> Any:
 
         # Create the profiler task (inserts into profiler_tasks table)
         task_id = service.create_task(
-            connection_id=connection_id,
+            connection_id=trusted_connection_id,
             task_type=task_type,
             event=event,
             duration=duration,
             fmt=fmt,
             user_id=user_id,
+            run_id=run_id,
+            connection=connection,
+            mode="profiler" if task_type == "cpu" else task_type,
         )
 
         # Start execution (launches ProfilerWorkflow in background thread)
         result = service.start_task(
             task_id,
-            user_id=user_id,
-            is_admin=bool(params.get("_authenticated_user_is_admin"))
+            conn_obj=connection,
+            completion_callback=completion_callback,
         )
 
         if result.get("success"):

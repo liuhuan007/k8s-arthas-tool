@@ -12,19 +12,22 @@
 
   // ── 状态 ──────────────────────────────────────────────────────────────
   var _allCapabilities = [];
-  var _activeSection = 'quick';
+  var _activeSection = 'overview';
+  var _overviewController = null;
   var _searchText = '';
   var _activeCategory = '';
 
   // L1+L2 都归入 quick，L3→scenario，L4→ai
-  var LEVEL_SECTION_MAP = { 1: 'quick', 2: 'quick', 3: 'scenario', 4: 'ai' };
+  var LEVEL_SECTION_MAP = { 1: 'quick', 2: 'quick', 3: 'scenario', 4: 'agent' };
 
   // ── 公开入口 ──────────────────────────────────────────────────────────
   window.dcInit = async function () {
     dcShowLoading('加载诊断能力...');
+    _hardenDiagnosisSearchInputs();
     try {
       await _loadCapabilities();
-      _renderCurrentSectionCards();
+      var initialSection = _getInitialSection();
+      await dcSwitchSection(initialSection);
     } catch (e) {
       console.error('[dcInit] 初始化失败:', e);
       dcShowError('加载失败: ' + e.message);
@@ -34,7 +37,8 @@
   };
 
   // ── 内容区切换（由侧边栏调用）──────────────────────────────────────
-  window.dcSwitchSection = function (section) {
+  window.dcSwitchSection = async function (section) {
+    if (section === 'ai') section = 'agent';
     _activeSection = section;
     document.querySelectorAll('.dc-panel').forEach(function (el) {
       el.classList.remove('active');
@@ -44,11 +48,24 @@
 
     if (section === 'history') {
       dcLoadHistory();
+    } else if (section === 'overview') {
+      if (typeof window.renderDiagnosisOperationsOverview === 'function') {
+        _overviewController = await window.renderDiagnosisOperationsOverview('diagnosisOverviewMount', {
+          onOpenSession: async function (sessionId) {
+            if (!sessionId) return;
+            dcSwitchSection('agent');
+            if (window.DiagnosisAgentWorkbench && typeof window.DiagnosisAgentWorkbench.switchSession === 'function') {
+              await window.DiagnosisAgentWorkbench.switchSession(sessionId);
+            }
+          }
+        });
+      }
+    } else if (section === 'agent') {
+      if (typeof window.renderDiagnosisAgentWorkbench === 'function') {
+        window.renderDiagnosisAgentWorkbench('dcAgentWorkbenchMount', {});
+      }
     } else {
       _renderCurrentSectionCards();
-      if (section === 'ai' && typeof dcAgentInit === 'function') {
-        dcAgentInit();
-      }
     }
   };
 
@@ -67,6 +84,46 @@
     _searchText = (text || '').toLowerCase().trim();
     _renderCurrentSectionCards();
   }, 250);
+
+  function _hardenDiagnosisSearchInputs() {
+    document.querySelectorAll('.dc-search-input').forEach(function (input) {
+      if (window.ConnectionPool && typeof ConnectionPool.hardenSearchInput === 'function') {
+        ConnectionPool.hardenSearchInput(input);
+      }
+      input.setAttribute('type', 'search');
+      input.setAttribute('name', '');
+      input.setAttribute('inputmode', 'search');
+      input.setAttribute('autocomplete', 'off');
+      input.setAttribute('autocorrect', 'off');
+      input.setAttribute('autocapitalize', 'off');
+      input.setAttribute('spellcheck', 'false');
+      input.setAttribute('data-lpignore', 'true');
+      input.setAttribute('data-1p-ignore', 'true');
+      input.setAttribute('data-bwignore', 'true');
+      input.setAttribute('data-form-type', 'other');
+      if (/^(admin|administrator)$/i.test((input.value || '').trim()) || (input.value || '').indexOf('@') >= 0) {
+        input.value = '';
+      }
+    });
+  }
+
+  function _getInitialSection() {
+    var allowed = { overview: true, quick: true, scenario: true, agent: true, ai: true, history: true };
+    var section = '';
+    try {
+      var params = new URLSearchParams(window.location.search || '');
+      section = params.get('section') || params.get('tab') || '';
+      if (!section && window.location.hash) {
+        section = window.location.hash.replace(/^#/, '');
+      }
+    } catch (_) {
+      section = '';
+    }
+    section = String(section || '').toLowerCase();
+    if (section === 'jvm-agent') section = 'agent';
+    if (section === 'ai') section = 'agent';
+    return allowed[section] ? section : 'overview';
+  }
 
   // ── 返回主站 ──────────────────────────────────────────────────────────
   window.dcBackToMain = function () {

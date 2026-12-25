@@ -20,6 +20,16 @@ def test_cluster_management_is_available_from_system_menu():
     assert "if (window.__hideConnStatusBar) return;" in APP_UI
 
 
+def test_system_management_tabs_hide_connection_head_before_title_update():
+    visibility_call = "updateConnectionBarVisibility(tab);"
+    head_call = "updateWorkspaceHead(tab);"
+    assert visibility_call in APP_UI
+    assert head_call in APP_UI
+    assert APP_UI.index(visibility_call, APP_UI.index("function switchTab")) < APP_UI.index(head_call, APP_UI.index("function switchTab"))
+    assert "'skill-management': { required: 'none', showConnBar: false }" in APP_UI
+    assert "#legacyPanels > .workspace-head" in APP_UI
+
+
 def test_cluster_management_page_supports_crud_and_test():
     assert CLUSTER_HTML.exists()
     assert CLUSTER_JS.exists()
@@ -32,6 +42,20 @@ def test_cluster_management_page_supports_crud_and_test():
     assert "method: 'DELETE'" in js
     assert "'/test'" in js
     assert 'renderClusterTable' in js
+
+
+def test_cluster_management_modal_loads_contexts_from_kubeconfig():
+    html = CLUSTER_HTML.read_text(encoding='utf-8')
+    js = CLUSTER_JS.read_text(encoding='utf-8')
+    assert 'id="clusterKubeconfig"' in html
+    assert 'onclick="fetchClusterContexts()"' in html
+    assert 'id="clusterContextSelectWrap"' in html
+    assert 'id="clusterContextSelect"' in html
+    assert "API + '/contexts'" in js
+    assert 'fetchClusterContexts' in js
+    assert "body: JSON.stringify({ kubeconfig })" in js
+    assert "clusterContextSelectWrap" in js
+
 
 def test_connection_builder_guides_cluster_creation_to_management_page_for_admin_only():
     assert 'title="前往集群管理创建集群"' in INDEX

@@ -4,6 +4,8 @@
 
 K8s Arthas Tool is a Java performance diagnosis platform for Kubernetes Pods, combining Alibaba Arthas + async-profiler with kubectl to enable zero-intrusion diagnostics. It's a Flask-based web application with SQLite storage, supporting multi-user authentication (Flask-Login + bcrypt), RBAC (admin/user roles), audit logging, and per-user cluster isolation.
 
+**Agent entry point**: `llms.txt` at the repository root (also served at `GET /llms.txt` by the running app) is the curated index for AI agents — access paths (MCP stdio / MCP-over-HTTP / REST), the governed action chain, the diagnosis capability surface, current agent autonomy limits, and the authoritative doc map. Read it before exploring the codebase.
+
 ## Common Commands
 
 ### Development
@@ -63,7 +65,7 @@ kubectl exec -n <ns> <pod> -- ss -tlnp | grep 8563
 - `/api/profile/*` — Async performance analysis tasks (profiler/JFR/dump)
 - `/api/monitor/*` — Pod metrics collection (CPU/memory/network/processes)
 - `/api/pod/*` — kubectl exec/file-browser/terminal WebSocket
-- `/api/gc/*` — GC log detection & download
+- `/api/gc/*` — GC log detection, download and structured analysis (`/api/gc/analyze`)
 - `/api/audit-logs` — Audit log query (admin only)
 
 **`auth.py`** — Authentication utilities: `hash_password()`, `verify_password()`, `@admin_required` decorator. User model (`UserMixin`) lives in `server.py`.
@@ -76,11 +78,11 @@ kubectl exec -n <ns> <pod> -- ss -tlnp | grep 8563
 - **Layer 4**: `ArthasConnection` — Connection orchestration with **short-circuit reuse**: (1) HTTP reachable → reuse directly; (2) Agent running → just port-forward; (3) Full setup → agent + port-forward + ping
 - **Layer 5**: `ProfilerWorkflow` — Performance analysis tasks: async-profiler (cpu/alloc/lock/wall), JDK JFR, thread dump, heap dump
 
-**`pod_monitor.py`** (~580 lines) — Pod metrics collection via kubectl commands: CPU/memory from cgroup, process list via ps, network from /proc/net, pod status from kubectl get. Uses in-memory `dict` keyed by `{cluster}/{ns}/{pod}` for polling threads; thread-safe via `threading.Lock`.
+**`pod_monitor.py`** (~860 lines) — Pod metrics collection via kubectl commands: CPU/memory from cgroup, process list via ps, network from /proc/net, pod status from kubectl get. Uses in-memory `dict` keyed by `{cluster}/{ns}/{pod}` for polling threads; thread-safe via `threading.Lock`.
 
 ### Multi-User Authentication (Flask-Login + bcrypt)
 
-- **Default admin**: username `admin`, password `admin123` (auto-created on DB init)
+- **Bootstrap admin**: username `admin`; password comes from the `ADMIN_PASSWORD` env var (min 8 chars). No built-in default — a fresh install without it fails closed with `admin_password_required`.
 - **User roles**: `admin` / `user` — admin sees all data, regular users see only their assigned clusters
 - **Session**: Flask-Login cookie-based sessions, credentials included in requests via `{credentials: 'include'}`
 - **Pages**: `login.html` → `index.html`, admin-only `static/user-management.html`, admin-only `static/audit-logs.html`
@@ -102,7 +104,7 @@ Tables: `users` (username/password_hash/role/status), `user_clusters` (cluster-t
 
 - **Arthas JAR detection priority**: `/app/arthas/arthas-boot.jar` > `/opt/arthas/` > `/arthas/` > `/home/admin/`
 - **Profiler output naming**: `{type}-{identifier}-{podName}-{YYYYMMDDHHmmss}.{ext}`, stored in `data/profiler/`
-- **Default admin account**: username `admin`, password `admin123` (auto-created on first DB init)
+- **Bootstrap admin account**: username `admin`; password comes from the `ADMIN_PASSWORD` env var (min 8 chars). No built-in default — a fresh install without it fails closed with `admin_password_required`.
 - **All API endpoints require `@login_required`** except auth endpoints; admin endpoints use `@admin_required`
 - **Data isolation**: Non-admin users see only their assigned clusters; all queries filter by `user_id`
 
@@ -118,7 +120,7 @@ Tables: `users` (username/password_hash/role/status), `user_clusters` (cluster-t
 
 ## Dependencies
 
-Python 3.10+, kubectl 1.20+, target Pod needs Java 8+ with Arthas JAR 3.7+. Python packages: flask>=3.0.0, flask-cors>=4.0.0, flask-login>=0.6.3, bcrypt>=4.0.0.
+Python 3.11+, kubectl 1.20+, target Pod needs Java 8+ with Arthas JAR 3.7+. Python packages: flask>=3.0.0, flask-cors>=4.0.0, flask-login>=0.6.3, bcrypt>=4.0.0.
 
 ## File Locations Reference
 
@@ -129,3 +131,7 @@ Python 3.10+, kubectl 1.20+, target Pod needs Java 8+ with Arthas JAR 3.7+. Pyth
 | `data/profiler/` | Sampling outputs (auto-created) |
 | `rbac.yaml` | Minimal kubectl RBAC permissions |
 | `deploy.sh` | Main deployment script (daemon/systemd/stop/install-arthas) |
+
+## 方向性架构决策门禁
+
+涉及框架大版本、Python 最低版本、同进程/隔离部署、数据库权威、兼容与迁移策略时，Codex 必须先询问用户并获得确认，再写入设计或实施。

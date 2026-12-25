@@ -1,0 +1,21 @@
+{
+  "role_key": "system-resource-role",
+  "name": "System Resource Diagnosis Role",
+  "description": "Analyzes node and system resource pressure.",
+  "domain": "system",
+  "symptom_types": ["node_resource", "system_pressure", "disk_pressure", "network_pressure"],
+  "supported_scope_types": ["node", "cluster", "incident"],
+  "prompt_files": ["diagnosis/roles/system-resource.md"],
+  "skill_refs": ["system-resource-analysis"],
+  "mcp_tool_refs": [],
+  "tool_refs": ["system.cpu_snapshot", "system.memory_snapshot", "system.disk_snapshot", "system.network_snapshot"],
+  "routing_priority": 100,
+  "collaboration_policy": {"mode": "advisory", "parallel_execution": false},
+  "risk_policy": {"default_level": "low", "direct_execution": "forbidden", "requires_safety_gate": true},
+  "input_schema": {"type": "object", "properties": {"problem": {"type": "string"}, "scope": {"type": "object"}, "context": {"type": "object"}}},
+  "output_schema": {"type": "object", "properties": {"hypotheses": {"type": "array"}, "observations": {"type": "array"}, "inferences": {"type": "array"}, "capability_requests": {"type": "array"}, "unresolved_items": {"type": "array"}, "confidence": {"type": "number"}}, "required": ["hypotheses", "observations", "inferences", "capability_requests", "unresolved_items", "confidence"], "additionalProperties": false},
+  "version": "1.0.0",
+  "status": "published",
+  "scenes": ["system_resource", "node_diagnosis"],
+  "tags": ["node", "system", "cpu", "memory", "disk", "network"]
+}

@@ -1,0 +1,1244 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Agent Workbench P0.7 - K8s Arthas</title>
+<style>
+:root {
+  --bg: #071018;
+  --bg-soft: #0a151f;
+  --panel: #0d1923;
+  --panel-2: #11212d;
+  --panel-3: #152936;
+  --line: #213746;
+  --line-strong: #315064;
+  --text: #edf5f8;
+  --muted: #91a7b5;
+  --dim: #627987;
+  --cyan: #45c5d8;
+  --cyan-soft: rgba(69, 197, 216, .12);
+  --green: #46d49c;
+  --green-soft: rgba(70, 212, 156, .12);
+  --amber: #f1b45b;
+  --amber-soft: rgba(241, 180, 91, .12);
+  --red: #ff7272;
+  --red-soft: rgba(255, 114, 114, .12);
+  --blue: #67a9ff;
+  --shadow: 0 24px 60px rgba(0, 0, 0, .32);
+  --radius: 14px;
+  --radius-sm: 9px;
+  --mono: "IBM Plex Mono", "Cascadia Code", Consolas, monospace;
+  --sans: Bahnschrift, "IBM Plex Sans", "Microsoft YaHei UI", sans-serif;
+}
+
+* { box-sizing: border-box; }
+html { color-scheme: dark; }
+body {
+  margin: 0;
+  min-height: 100vh;
+  overflow: hidden;
+  background:
+    radial-gradient(circle at 78% 6%, rgba(69, 197, 216, .11), transparent 27%),
+    radial-gradient(circle at 18% 92%, rgba(70, 212, 156, .08), transparent 24%),
+    var(--bg);
+  color: var(--text);
+  font-family: var(--sans);
+  font-size: 14px;
+}
+
+body::before {
+  content: "";
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  opacity: .2;
+  background-image:
+    linear-gradient(rgba(255,255,255,.022) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(255,255,255,.022) 1px, transparent 1px);
+  background-size: 32px 32px;
+  mask-image: linear-gradient(to bottom, black, transparent 82%);
+}
+
+button, textarea, input { font: inherit; }
+button { color: inherit; }
+button:focus-visible, textarea:focus-visible, input:focus-visible {
+  outline: 2px solid var(--cyan);
+  outline-offset: 2px;
+}
+
+.icon { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.icon-sm { width: 15px; height: 15px; }
+.sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0,0,0,0); white-space: nowrap; border: 0; }
+
+.topbar {
+  position: relative;
+  z-index: 20;
+  height: 64px;
+  display: flex;
+  align-items: center;
+  gap: 20px;
+  padding: 0 20px;
+  border-bottom: 1px solid var(--line);
+  background: rgba(7, 16, 24, .88);
+  backdrop-filter: blur(18px);
+}
+
+.brand { display: flex; align-items: center; gap: 11px; min-width: 250px; }
+.brand-mark {
+  width: 34px; height: 34px; display: grid; place-items: center;
+  border: 1px solid rgba(69,197,216,.5); border-radius: 10px;
+  background: linear-gradient(145deg, rgba(69,197,216,.18), rgba(70,212,156,.08));
+  color: var(--cyan); box-shadow: inset 0 0 20px rgba(69,197,216,.08);
+}
+.brand strong { display: block; letter-spacing: .03em; font-size: 15px; }
+.brand span { display: block; margin-top: 2px; color: var(--muted); font: 10px var(--mono); letter-spacing: .12em; text-transform: uppercase; }
+
+.breadcrumb { display: flex; align-items: center; gap: 8px; min-width: 0; color: var(--muted); }
+.breadcrumb strong { color: var(--text); font-weight: 600; white-space: nowrap; }
+.breadcrumb .slash { color: var(--dim); }
+.context-code { font: 12px var(--mono); color: var(--cyan); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+.top-actions { margin-left: auto; display: flex; align-items: center; gap: 9px; }
+.status-dot { width: 8px; height: 8px; border-radius: 999px; background: var(--green); box-shadow: 0 0 0 5px rgba(70,212,156,.09), 0 0 15px rgba(70,212,156,.45); }
+.runtime-state { display: flex; align-items: center; gap: 9px; padding: 8px 11px; border: 1px solid var(--line); border-radius: 10px; color: var(--muted); background: rgba(13,25,35,.72); }
+.runtime-state b { color: var(--text); font: 11px var(--mono); }
+
+.button {
+  min-height: 40px; display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+  padding: 8px 13px; border-radius: 10px; border: 1px solid var(--line-strong);
+  background: var(--panel-2); color: var(--text); cursor: pointer;
+  transition: transform .18s ease, border-color .18s ease, background .18s ease, box-shadow .18s ease;
+}
+.button:hover { transform: translateY(-1px); border-color: #4c7083; background: var(--panel-3); }
+.button.primary { border-color: rgba(69,197,216,.55); background: linear-gradient(135deg, #187d8c, #156b78); box-shadow: 0 10px 28px rgba(23, 126, 142, .2); }
+.button.primary:hover { background: linear-gradient(135deg, #1e8e9f, #187987); }
+.button.success { border-color: rgba(70,212,156,.48); background: rgba(31,112,84,.7); }
+.button.ghost { background: transparent; }
+.button.small { min-height: 36px; padding: 7px 10px; font-size: 12px; }
+.button:disabled { cursor: wait; opacity: .55; transform: none; }
+
+.app-shell {
+  position: relative; z-index: 2;
+  height: calc(100vh - 64px);
+  display: grid;
+  grid-template-columns: 72px 264px minmax(560px, 1fr) 382px;
+}
+
+.rail {
+  display: flex; flex-direction: column; align-items: center; gap: 10px;
+  padding: 16px 10px; border-right: 1px solid var(--line); background: rgba(9,20,29,.9);
+}
+.rail-button {
+  position: relative; width: 44px; height: 44px; display: grid; place-items: center;
+  border: 1px solid transparent; border-radius: 12px; background: transparent; color: var(--muted); cursor: pointer;
+  transition: .18s ease;
+}
+.rail-button:hover { color: var(--text); background: var(--panel-2); border-color: var(--line); }
+.rail-button.active { color: var(--cyan); background: var(--cyan-soft); border-color: rgba(69,197,216,.35); }
+.rail-button.active::before { content: ""; position: absolute; left: -11px; width: 3px; height: 24px; border-radius: 0 3px 3px 0; background: var(--cyan); }
+.rail-spacer { flex: 1; }
+
+.session-rail {
+  min-width: 0; overflow: auto; padding: 18px 14px 24px;
+  border-right: 1px solid var(--line); background: rgba(10, 21, 31, .82);
+}
+.section-kicker { margin: 0 0 8px; color: var(--dim); font: 10px var(--mono); letter-spacing: .14em; text-transform: uppercase; }
+.section-title { margin: 0; font-size: 15px; font-weight: 650; }
+.rail-heading { display: flex; align-items: center; justify-content: space-between; margin-bottom: 14px; }
+.icon-button { width: 34px; height: 34px; padding: 0; display: grid; place-items: center; border: 1px solid var(--line); border-radius: 9px; background: var(--panel); color: var(--muted); cursor: pointer; }
+.icon-button:hover { color: var(--text); border-color: var(--line-strong); }
+
+.service-card {
+  padding: 14px; border: 1px solid rgba(69,197,216,.3); border-radius: 13px;
+  background: linear-gradient(145deg, rgba(69,197,216,.09), rgba(70,212,156,.035));
+  box-shadow: inset 0 1px rgba(255,255,255,.025);
+}
+.service-line { display: flex; align-items: center; gap: 10px; }
+.service-avatar { width: 38px; height: 38px; display: grid; place-items: center; border-radius: 10px; background: #152b37; color: var(--cyan); }
+.service-name { font-weight: 650; }
+.service-meta { margin-top: 3px; color: var(--muted); font: 10px var(--mono); }
+.health-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 7px; margin-top: 13px; }
+.health-item { padding: 8px; border: 1px solid var(--line); border-radius: 9px; background: rgba(7,16,24,.42); }
+.health-item span { display: block; color: var(--dim); font-size: 10px; }
+.health-item b { display: block; margin-top: 4px; font: 11px var(--mono); }
+
+.session-group { margin-top: 24px; }
+.session-list { display: grid; gap: 7px; }
+.session-item {
+  width: 100%; text-align: left; padding: 11px; border: 1px solid transparent; border-radius: 10px;
+  background: transparent; cursor: pointer; color: var(--muted); transition: .18s ease;
+}
+.session-item:hover { background: rgba(17,33,45,.72); color: var(--text); }
+.session-item.active { background: var(--panel-2); border-color: var(--line-strong); color: var(--text); }
+.session-item strong { display: block; font-size: 12px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.session-item span { display: flex; justify-content: space-between; gap: 8px; margin-top: 7px; color: var(--dim); font: 9px var(--mono); }
+.session-item .state-complete { color: var(--green); }
+.session-item .state-running { color: var(--amber); }
+
+.capability-strip { margin-top: 24px; padding-top: 18px; border-top: 1px solid var(--line); }
+.capability-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 0; color: var(--muted); font-size: 12px; }
+.capability-row b { font: 10px var(--mono); color: var(--green); }
+.capability-row b.warn { color: var(--amber); }
+
+.workspace { min-width: 0; overflow: auto; padding: 20px 24px 150px; }
+.context-banner {
+  display: flex; align-items: center; gap: 12px; padding: 11px 13px; margin-bottom: 14px;
+  border: 1px solid var(--line); border-radius: 12px; background: rgba(13,25,35,.76);
+}
+.context-banner .context-main { min-width: 0; }
+.context-banner strong { display: block; font-size: 13px; }
+.context-banner span { display: block; margin-top: 3px; color: var(--muted); font: 10px var(--mono); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.context-badges { margin-left: auto; display: flex; flex-wrap: wrap; gap: 6px; justify-content: flex-end; }
+.badge { display: inline-flex; align-items: center; gap: 6px; min-height: 25px; padding: 4px 8px; border: 1px solid var(--line); border-radius: 999px; color: var(--muted); background: rgba(7,16,24,.45); font: 10px var(--mono); }
+.badge.good { color: var(--green); border-color: rgba(70,212,156,.26); background: var(--green-soft); }
+.badge.warn { color: var(--amber); border-color: rgba(241,180,91,.26); background: var(--amber-soft); }
+.badge.ai { color: var(--cyan); border-color: rgba(69,197,216,.26); background: var(--cyan-soft); }
+
+.composer {
+  position: relative; overflow: hidden; padding: 18px; border: 1px solid var(--line-strong); border-radius: var(--radius);
+  background: linear-gradient(160deg, rgba(17,33,45,.96), rgba(10,22,31,.96)); box-shadow: var(--shadow);
+}
+.composer::after { content: ""; position: absolute; inset: auto -80px -110px auto; width: 260px; height: 260px; border-radius: 50%; background: rgba(69,197,216,.08); filter: blur(35px); pointer-events: none; }
+.composer-head { min-width: 0; display: flex; align-items: center; gap: 10px; }
+.agent-orb { width: 34px; height: 34px; display: grid; place-items: center; border-radius: 11px; background: var(--cyan-soft); color: var(--cyan); border: 1px solid rgba(69,197,216,.3); }
+.composer-head strong { display: block; }
+.composer-head span { display: block; margin-top: 2px; color: var(--muted); font-size: 11px; }
+.ai-label { margin-left: auto; color: var(--cyan); font: 10px var(--mono); white-space: nowrap; }
+.problem-input { width: 100%; min-height: 82px; resize: vertical; margin-top: 14px; padding: 13px 14px; color: var(--text); border: 1px solid var(--line); border-radius: 11px; background: rgba(4,11,17,.55); line-height: 1.55; }
+.problem-input::placeholder { color: #5f7481; }
+.composer-actions { display: flex; align-items: center; gap: 10px; margin-top: 12px; }
+.suggestions { display: flex; gap: 7px; flex-wrap: wrap; }
+.chip { min-height: 29px; padding: 5px 9px; border: 1px solid var(--line); border-radius: 999px; background: rgba(7,16,24,.5); color: var(--muted); cursor: pointer; font-size: 11px; }
+.chip:hover { color: var(--text); border-color: var(--line-strong); }
+.composer-actions .button { margin-left: auto; }
+
+.run-header { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin: 22px 0 11px; }
+.run-header h2 { margin: 0; font-size: 15px; }
+.run-status { display: flex; align-items: center; gap: 8px; color: var(--muted); font: 10px var(--mono); }
+.run-status::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--green); }
+.run-status.running::before { background: var(--amber); animation: pulse 1.2s infinite; }
+
+.timeline { position: relative; display: grid; gap: 10px; }
+.timeline::before { content: ""; position: absolute; left: 18px; top: 20px; bottom: 20px; width: 1px; background: linear-gradient(var(--line-strong), var(--line)); }
+.event-card {
+  position: relative; display: grid; grid-template-columns: 38px minmax(0,1fr) auto; gap: 11px; align-items: start;
+  padding: 13px; border: 1px solid var(--line); border-radius: 12px; background: rgba(13,25,35,.8);
+  animation: eventIn .34s cubic-bezier(.2,.8,.2,1) both;
+}
+.event-icon { position: relative; z-index: 2; width: 36px; height: 36px; display: grid; place-items: center; border-radius: 10px; color: var(--cyan); background: #102632; border: 1px solid rgba(69,197,216,.24); }
+.event-icon.green { color: var(--green); background: var(--green-soft); border-color: rgba(70,212,156,.24); }
+.event-icon.amber { color: var(--amber); background: var(--amber-soft); border-color: rgba(241,180,91,.24); }
+.event-icon.blue { color: var(--blue); background: rgba(103,169,255,.1); border-color: rgba(103,169,255,.24); }
+.event-copy strong { display: block; font-size: 12px; }
+.event-copy p { margin: 5px 0 0; color: var(--muted); font-size: 11px; line-height: 1.5; }
+.event-meta { color: var(--dim); font: 9px var(--mono); white-space: nowrap; }
+
+.plan-grid { display: grid; grid-template-columns: repeat(3, minmax(0,1fr)); gap: 10px; margin-top: 11px; }
+.plan-card { display: flex; flex-direction: column; min-height: 180px; padding: 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--panel); }
+.plan-card header { display: flex; justify-content: space-between; gap: 8px; }
+.plan-index { color: var(--dim); font: 10px var(--mono); }
+.risk { padding: 3px 6px; border-radius: 999px; font: 9px var(--mono); }
+.risk.low { color: var(--green); background: var(--green-soft); }
+.risk.medium { color: var(--amber); background: var(--amber-soft); }
+.plan-card h3 { margin: 15px 0 7px; font-size: 13px; }
+.plan-card p { margin: 0; color: var(--muted); font-size: 11px; line-height: 1.52; }
+.plan-source { margin-top: 12px; padding-top: 10px; border-top: 1px dashed var(--line); color: var(--dim); font: 9px var(--mono); }
+.plan-card .button { margin-top: auto; align-self: flex-start; }
+.plan-card.is-active { border-color: rgba(69,197,216,.5); box-shadow: 0 0 0 1px rgba(69,197,216,.08); }
+.plan-card.is-complete { border-color: rgba(70,212,156,.34); }
+.plan-card.is-locked { opacity: .66; }
+.plan-state { display: inline-flex; align-items: center; gap: 6px; margin-top: 10px; color: var(--muted); font-size: 10px; }
+.plan-state::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--dim); }
+.plan-card.is-complete .plan-state { color: var(--green); }
+.plan-card.is-complete .plan-state::before { background: var(--green); }
+.plan-card.is-active .plan-state { color: var(--cyan); }
+.plan-card.is-active .plan-state::before { background: var(--cyan); }
+
+.decision-bar {
+  position: sticky; z-index: 12; bottom: 12px; display: grid; grid-template-columns: minmax(0,1fr) auto; gap: 16px; align-items: center;
+  margin-top: 16px; padding: 14px 15px; border: 1px solid rgba(69,197,216,.46); border-radius: 14px;
+  background: linear-gradient(145deg, rgba(16,40,51,.97), rgba(10,24,33,.98)); box-shadow: 0 18px 44px rgba(0,0,0,.42), 0 0 0 4px rgba(69,197,216,.045);
+  backdrop-filter: blur(16px);
+}
+.decision-kicker { margin: 0 0 5px; color: var(--cyan); font: 10px var(--mono); letter-spacing: .12em; text-transform: uppercase; }
+.decision-copy strong { display: block; font-size: 14px; }
+.decision-copy p { margin: 5px 0 0; color: var(--muted); font-size: 12px; line-height: 1.5; }
+.decision-facts { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 9px; }
+.decision-fact { display: inline-flex; align-items: center; gap: 6px; min-height: 26px; padding: 4px 8px; border: 1px solid var(--line); border-radius: 999px; color: var(--muted); font-size: 10px; }
+.decision-fact b { color: var(--text); font-weight: 600; }
+.decision-actions { display: flex; gap: 8px; }
+
+.followup-panel { margin-top: 16px; padding: 14px; border: 1px solid var(--line); border-radius: 13px; background: rgba(13,25,35,.74); }
+.followup-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.followup-head strong { font-size: 13px; }
+.followup-head span { color: var(--muted); font-size: 10px; }
+.conversation { display: grid; gap: 8px; margin-top: 11px; }
+.message { max-width: 92%; padding: 10px 11px; border-radius: 11px; color: var(--muted); font-size: 12px; line-height: 1.55; }
+.message.agent { border: 1px solid rgba(69,197,216,.22); background: var(--panel-2); border-bottom-left-radius: 3px; }
+.message.user { justify-self: end; color: var(--text); background: rgba(32,102,116,.55); border-bottom-right-radius: 3px; }
+.followup-compose { display: grid; grid-template-columns: minmax(0,1fr) auto; gap: 8px; margin-top: 10px; }
+.followup-input { min-width: 0; min-height: 42px; padding: 10px 11px; border: 1px solid var(--line); border-radius: 10px; background: rgba(4,11,17,.55); color: var(--text); }
+
+.insight-panel { min-width: 0; display: flex; flex-direction: column; border-left: 1px solid var(--line); background: rgba(10,21,31,.92); }
+.insight-head { padding: 18px 17px 13px; border-bottom: 1px solid var(--line); }
+.insight-headline { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.insight-head h2 { margin: 0; font-size: 15px; }
+.insight-tabs { display: grid; grid-template-columns: repeat(4,1fr); gap: 5px; margin-top: 13px; padding: 4px; border: 1px solid var(--line); border-radius: 10px; background: rgba(7,16,24,.58); }
+.insight-tab { min-height: 31px; border: 0; border-radius: 7px; background: transparent; color: var(--muted); cursor: pointer; font-size: 11px; }
+.insight-tab:hover { color: var(--text); }
+.insight-tab.active { color: var(--text); background: var(--panel-3); box-shadow: inset 0 0 0 1px var(--line); }
+.insight-body { flex: 1; overflow: auto; padding: 15px 17px 70px; }
+.tab-panel { display: none; }
+.tab-panel.active { display: block; animation: eventIn .22s ease both; }
+
+.summary-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 9px; }
+.metric-card { padding: 12px; border: 1px solid var(--line); border-radius: 11px; background: var(--panel); }
+.metric-card span { display: block; color: var(--dim); font-size: 10px; }
+.metric-card b { display: block; margin-top: 8px; font: 18px var(--mono); }
+.metric-card small { display: block; margin-top: 4px; color: var(--muted); font-size: 9px; }
+.meter { height: 5px; margin-top: 10px; border-radius: 999px; background: #162734; overflow: hidden; }
+.meter i { display: block; height: 100%; border-radius: inherit; background: linear-gradient(90deg, var(--cyan), var(--green)); }
+
+.panel-section { margin-top: 17px; }
+.panel-section h3 { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 0 0 9px; font-size: 12px; }
+.panel-section h3 span { color: var(--dim); font: 9px var(--mono); }
+.expert-row, .evidence-card, .knowledge-card { padding: 11px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); }
+.expert-row + .expert-row, .evidence-card + .evidence-card, .knowledge-card + .knowledge-card { margin-top: 8px; }
+.expert-row { display: flex; align-items: center; gap: 10px; }
+.expert-badge { width: 32px; height: 32px; display: grid; place-items: center; border-radius: 9px; color: var(--cyan); background: var(--cyan-soft); font: 10px var(--mono); }
+.expert-row strong { display: block; font-size: 11px; }
+.expert-row span { display: block; margin-top: 3px; color: var(--muted); font-size: 9px; }
+.expert-state { margin-left: auto; color: var(--green); font: 9px var(--mono); }
+
+.evidence-head { display: flex; align-items: center; gap: 9px; }
+.evidence-kind { width: 29px; height: 29px; display: grid; place-items: center; border-radius: 8px; color: var(--blue); background: rgba(103,169,255,.1); }
+.evidence-head strong { display: block; font-size: 11px; }
+.evidence-head span { display: block; margin-top: 3px; color: var(--dim); font: 9px var(--mono); }
+.evidence-card { width: 100%; text-align: left; color: inherit; cursor: pointer; transition: border-color .18s ease, background .18s ease, transform .18s ease; }
+.evidence-card:hover { transform: translateY(-1px); border-color: var(--line-strong); background: var(--panel-2); }
+.evidence-card.selected { border-color: rgba(103,169,255,.52); background: rgba(103,169,255,.07); }
+.evidence-card p { margin: 9px 0 0; color: var(--muted); font-size: 11px; line-height: 1.55; }
+.evidence-card.new { border-color: rgba(70,212,156,.45); box-shadow: 0 0 0 1px rgba(70,212,156,.08); }
+.evidence-verdict { display: inline-flex; margin-top: 9px; padding: 3px 7px; border-radius: 999px; color: var(--green); background: var(--green-soft); font: 9px var(--mono); }
+.evidence-verdict.exclude { color: var(--blue); background: rgba(103,169,255,.1); }
+.evidence-inspector { margin-bottom: 12px; padding: 13px; border: 1px solid rgba(103,169,255,.3); border-radius: 12px; background: linear-gradient(145deg, rgba(103,169,255,.08), rgba(13,25,35,.86)); }
+.inspector-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.inspector-head strong { display: block; font-size: 13px; }
+.inspector-head span { display: block; margin-top: 4px; color: var(--muted); font: 9px var(--mono); }
+.evidence-conclusion { margin: 12px 0 0; color: var(--text); font-size: 12px; line-height: 1.6; }
+.evidence-meta-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 7px; margin-top: 12px; }
+.evidence-meta { padding: 8px; border: 1px solid var(--line); border-radius: 8px; background: rgba(7,16,24,.46); }
+.evidence-meta span { display: block; color: var(--dim); font-size: 9px; }
+.evidence-meta b { display: block; margin-top: 4px; color: var(--muted); font: 9px var(--mono); overflow-wrap: anywhere; }
+.raw-evidence { margin: 10px 0 0; padding: 10px; max-height: 180px; overflow: auto; border: 1px solid var(--line); border-radius: 9px; background: #050c11; color: #b7ced8; font: 10px/1.6 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
+.inspector-actions { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 11px; }
+
+.report-status { padding: 14px; border: 1px solid rgba(70,212,156,.25); border-radius: 12px; background: linear-gradient(145deg, rgba(70,212,156,.08), rgba(13,25,35,.8)); }
+.report-status header { display: flex; align-items: center; gap: 10px; }
+.report-status header div { min-width: 0; }
+.report-status strong { display: block; }
+.report-status span { display: block; margin-top: 3px; color: var(--muted); font-size: 10px; }
+.report-status .badge { margin-left: auto; }
+.report-content { margin-top: 13px; color: var(--muted); font-size: 11px; line-height: 1.65; }
+.finding { padding: 10px 0; border-bottom: 1px solid var(--line); }
+.finding:last-child { border-bottom: 0; }
+.finding b { color: var(--text); }
+.evidence-citation { display: inline-flex; margin: 5px 3px 0 0; padding: 3px 7px; border: 1px solid rgba(103,169,255,.35); border-radius: 999px; background: rgba(103,169,255,.08); color: var(--blue); cursor: pointer; font: 9px var(--mono); }
+.evidence-citation:hover { border-color: var(--blue); }
+
+.confirm-dialog { width: min(560px, calc(100vw - 28px)); padding: 0; border: 1px solid var(--line-strong); border-radius: 16px; background: #0b1721; color: var(--text); box-shadow: 0 30px 90px rgba(0,0,0,.58); }
+.confirm-dialog::backdrop { background: rgba(1,7,11,.72); backdrop-filter: blur(4px); }
+.confirm-head { display: flex; align-items: center; gap: 11px; padding: 16px 17px; border-bottom: 1px solid var(--line); }
+.confirm-head strong { display: block; font-size: 15px; }
+.confirm-head span { display: block; margin-top: 4px; color: var(--muted); font-size: 11px; }
+.confirm-body { padding: 16px 17px; }
+.confirm-warning { padding: 11px; border: 1px solid rgba(241,180,91,.28); border-radius: 10px; background: var(--amber-soft); color: #f6cc8d; font-size: 12px; line-height: 1.55; }
+.confirm-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 12px; }
+.confirm-item { padding: 10px; border: 1px solid var(--line); border-radius: 9px; background: var(--panel); }
+.confirm-item span { display: block; color: var(--dim); font-size: 9px; }
+.confirm-item b { display: block; margin-top: 5px; color: var(--muted); font: 10px var(--mono); overflow-wrap: anywhere; }
+.confirm-actions { display: flex; justify-content: flex-end; gap: 8px; padding: 14px 17px; border-top: 1px solid var(--line); }
+
+.knowledge-card strong { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 11px; }
+.knowledge-card strong span { color: var(--amber); font: 9px var(--mono); }
+.knowledge-card p { margin: 8px 0 0; color: var(--muted); font-size: 10px; line-height: 1.55; }
+
+.agent-launcher {
+  position: fixed; z-index: 70; right: 24px; bottom: 22px; min-height: 48px;
+  display: flex; align-items: center; gap: 10px; padding: 10px 15px 10px 11px;
+  border: 1px solid rgba(69,197,216,.55); border-radius: 999px; cursor: pointer;
+  color: var(--text); background: linear-gradient(135deg, #163b48, #122b35); box-shadow: 0 16px 42px rgba(0,0,0,.42), 0 0 0 5px rgba(69,197,216,.06);
+}
+.agent-launcher:hover { transform: translateY(-2px); }
+.launcher-orb { width: 30px; height: 30px; display: grid; place-items: center; border-radius: 50%; background: var(--cyan); color: #06202a; }
+.agent-launcher span { font-weight: 650; font-size: 12px; }
+
+.drawer-scrim { position: fixed; z-index: 79; inset: 0; background: rgba(1,7,11,.58); opacity: 0; pointer-events: none; transition: opacity .25s ease; }
+.drawer {
+  position: fixed; z-index: 80; top: 0; right: 0; width: min(440px, 100vw); height: 100vh;
+  display: flex; flex-direction: column; border-left: 1px solid var(--line-strong); background: #0b1721; box-shadow: -30px 0 70px rgba(0,0,0,.42);
+  transform: translateX(102%); transition: transform .3s cubic-bezier(.2,.8,.2,1);
+}
+body.drawer-open .drawer-scrim { opacity: 1; pointer-events: auto; }
+body.drawer-open .drawer { transform: translateX(0); }
+.drawer-head { display: flex; align-items: center; gap: 11px; padding: 16px; border-bottom: 1px solid var(--line); }
+.drawer-head strong { display: block; }
+.drawer-head span { display: block; margin-top: 3px; color: var(--muted); font-size: 10px; }
+.drawer-head .icon-button { margin-left: auto; }
+.drawer-body { flex: 1; overflow: auto; padding: 16px; }
+.drawer-context { padding: 12px; border: 1px solid var(--line); border-radius: 11px; background: var(--panel); }
+.drawer-context strong { display: block; font-size: 12px; }
+.drawer-context span { display: block; margin-top: 5px; color: var(--muted); font: 9px var(--mono); }
+.drawer-message { margin-top: 14px; padding: 12px; border-radius: 12px 12px 12px 3px; background: var(--panel-2); color: var(--muted); line-height: 1.55; font-size: 12px; }
+.drawer-message.agent { border: 1px solid rgba(69,197,216,.24); }
+.drawer-quick { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 14px; }
+.drawer-quick button { min-height: 56px; text-align: left; padding: 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); color: var(--muted); cursor: pointer; }
+.drawer-quick button:hover { color: var(--text); border-color: var(--line-strong); }
+.drawer-input { width: 100%; min-height: 84px; margin-top: 14px; padding: 12px; resize: vertical; color: var(--text); border: 1px solid var(--line); border-radius: 10px; background: #071018; }
+.drawer-footer { display: flex; gap: 9px; padding: 14px 16px; border-top: 1px solid var(--line); }
+.drawer-footer .button { flex: 1; }
+
+.toast { position: fixed; z-index: 100; left: 50%; bottom: 28px; padding: 10px 14px; border: 1px solid var(--line-strong); border-radius: 10px; background: #10212c; color: var(--text); box-shadow: var(--shadow); transform: translate(-50%, 20px); opacity: 0; pointer-events: none; transition: .22s ease; }
+.toast.show { transform: translate(-50%, 0); opacity: 1; }
+
+@keyframes eventIn { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
+@keyframes pulse { 0%,100% { box-shadow: 0 0 0 0 rgba(241,180,91,.4); } 50% { box-shadow: 0 0 0 6px rgba(241,180,91,0); } }
+
+@media (max-width: 1320px) {
+  .app-shell { grid-template-columns: 64px 230px minmax(520px,1fr) 340px; }
+  .workspace { padding-inline: 18px; }
+  .plan-grid { grid-template-columns: 1fr; }
+  .plan-card { min-height: auto; }
+}
+@media (max-width: 1040px) {
+  body { overflow: auto; }
+  .app-shell { height: auto; min-height: calc(100vh - 64px); grid-template-columns: 64px minmax(0,1fr); }
+  .session-rail { display: none; }
+  .workspace { grid-column: 2; overflow: visible; padding-bottom: 120px; }
+  .insight-panel { grid-column: 2; min-height: 640px; border-left: 0; border-top: 1px solid var(--line); }
+  .rail { grid-row: 1 / span 2; }
+  .context-badges { display: none; }
+}
+@media (max-width: 720px) {
+  html, body { max-width: 100%; overflow-x: hidden; }
+  .topbar { padding: 0 12px; }
+  .brand { min-width: 0; }
+  .brand span, .breadcrumb, .runtime-state, #simulateIncident { display: none; }
+  .brand strong { font-size: 13px; }
+  .top-actions { min-width: 0; }
+  .top-actions .button { min-width: 42px; padding-inline: 9px; font-size: 0; }
+  .top-actions .button .icon { width: 18px; height: 18px; }
+  .app-shell { grid-template-columns: 1fr; }
+  .rail { display: none; }
+  .workspace, .insight-panel { grid-column: 1; }
+  .workspace { width: 100%; max-width: 100vw; padding: 14px 12px 120px; overflow-x: hidden; }
+  .context-banner { align-items: flex-start; flex-wrap: wrap; }
+  .context-main { flex: 1 1 calc(100% - 48px); }
+  .context-banner span { white-space: normal; overflow-wrap: anywhere; }
+  .context-badges { display: flex; width: 100%; margin-left: 0; justify-content: flex-start; }
+  .composer { padding: 15px; }
+  .composer-head { align-items: flex-start; flex-wrap: wrap; }
+  .composer-head > div:nth-child(2) { min-width: 0; flex: 1; }
+  .composer-head span { font-size: 12px; line-height: 1.45; }
+  .ai-label { width: 100%; margin: 2px 0 0 44px; white-space: normal; }
+  .problem-input { max-width: 100%; min-height: 118px; }
+  .composer-actions { align-items: stretch; flex-direction: column; }
+  .composer-actions .button { margin-left: 0; }
+  .chip { min-height: 36px; }
+  .run-header { align-items: flex-start; flex-direction: column; gap: 7px; }
+  .event-card { grid-template-columns: 38px minmax(0,1fr); }
+  .event-meta { grid-column: 2; }
+  .plan-grid { grid-template-columns: 1fr; }
+  .decision-bar { position: relative; bottom: auto; grid-template-columns: 1fr; }
+  .decision-actions { display: grid; grid-template-columns: 1fr; }
+  .decision-actions .button { width: 100%; min-height: 46px; }
+  .followup-compose { grid-template-columns: 1fr; }
+  .followup-compose .button { min-height: 46px; }
+  .insight-panel { width: 100%; min-width: 0; min-height: auto; }
+  .insight-head, .insight-body { padding-inline: 12px; }
+  .insight-tabs { grid-template-columns: repeat(4, minmax(0,1fr)); }
+  .insight-tab { min-width: 0; min-height: 42px; font-size: 10px; }
+  .summary-grid { grid-template-columns: 1fr; }
+  .evidence-meta-grid, .confirm-grid { grid-template-columns: 1fr; }
+  .confirm-actions { display: grid; grid-template-columns: 1fr 1fr; }
+  .drawer { width: 100vw; }
+  .drawer-quick { grid-template-columns: 1fr; }
+  .drawer-footer { display: grid; grid-template-columns: 1fr; }
+  .agent-launcher { right: 14px; bottom: 14px; }
+  .agent-launcher > span:last-child { display: none; }
+  .agent-launcher { width: 52px; height: 52px; padding: 8px; justify-content: center; }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { scroll-behavior: auto !important; animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; }
+}
+</style>
+</head>
+<body>
+
+<svg class="sr-only" aria-hidden="true">
+  <symbol id="i-pulse" viewBox="0 0 24 24"><path d="M3 12h4l2.2-7 4.2 14 2.3-7H21"/></symbol>
+  <symbol id="i-grid" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></symbol>
+  <symbol id="i-server" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="6" rx="2"/><rect x="3" y="14" width="18" height="6" rx="2"/><path d="M7 7h.01M7 17h.01M11 7h7M11 17h7"/></symbol>
+  <symbol id="i-brain" viewBox="0 0 24 24"><path d="M9.5 4.5A3 3 0 0 0 5 7.1a3.4 3.4 0 0 0-.2 6.4A3.2 3.2 0 0 0 9 18.6V5.2M14.5 4.5A3 3 0 0 1 19 7.1a3.4 3.4 0 0 1 .2 6.4 3.2 3.2 0 0 1-4.2 5.1V5.2M9 9h2M13 14h2"/></symbol>
+  <symbol id="i-file" viewBox="0 0 24 24"><path d="M6 3h8l4 4v14H6z"/><path d="M14 3v5h5M9 13h6M9 17h6"/></symbol>
+  <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 3 20 6v5c0 5-3.4 8.2-8 10-4.6-1.8-8-5-8-10V6z"/><path d="m9 12 2 2 4-4"/></symbol>
+  <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></symbol>
+  <symbol id="i-play" viewBox="0 0 24 24"><path d="m9 6 9 6-9 6z"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+  <symbol id="i-x" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
+  <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M5 12h14M14 7l5 5-5 5"/></symbol>
+  <symbol id="i-terminal" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="m7 9 3 3-3 3M13 15h4"/></symbol>
+  <symbol id="i-evidence" viewBox="0 0 24 24"><path d="M5 4h14v16H5z"/><path d="M8 8h8M8 12h5M8 16h7"/></symbol>
+  <symbol id="i-report" viewBox="0 0 24 24"><path d="M4 19V5M4 19h16"/><path d="m7 15 4-4 3 2 5-6"/></symbol>
+  <symbol id="i-spark" viewBox="0 0 24 24"><path d="m12 3 1.4 4.1L17.5 8.5l-4.1 1.4L12 14l-1.4-4.1-4.1-1.4 4.1-1.4zM18 15l.8 2.2L21 18l-2.2.8L18 21l-.8-2.2L15 18l2.2-.8z"/></symbol>
+  <symbol id="i-cpu" viewBox="0 0 24 24"><rect x="7" y="7" width="10" height="10" rx="2"/><path d="M9 2v3M15 2v3M9 19v3M15 19v3M2 9h3M2 15h3M19 9h3M19 15h3M10 10h4v4h-4z"/></symbol>
+  <symbol id="i-layers" viewBox="0 0 24 24"><path d="m12 3 9 5-9 5-9-5z"/><path d="m3 12 9 5 9-5M3 16l9 5 9-5"/></symbol>
+</svg>
+
+<header class="topbar">
+  <div class="brand">
+    <div class="brand-mark"><svg class="icon"><use href="#i-pulse"/></svg></div>
+    <div><strong>K8s Arthas</strong><span>Diagnostic Intelligence</span></div>
+  </div>
+  <div class="breadcrumb" aria-label="当前位置">
+    <span>Agent Workbench</span><span class="slash">/</span>
+    <strong id="topServiceName">payment-service</strong>
+    <span class="context-code">prod / payment / service</span>
+  </div>
+  <div class="top-actions">
+    <div class="runtime-state"><span class="status-dot"></span><span>诊断 Agent</span><b>就绪</b></div>
+    <button class="button ghost small" id="simulateIncident"><svg class="icon icon-sm"><use href="#i-pulse"/></svg>模拟 CPU 告警</button>
+    <a class="button small demo-link" href="../demo.html" style="text-decoration:none"><svg class="icon icon-sm"><use href="#i-grid"/></svg>Demo 入口</a>
+  </div>
+</header>
+
+<main class="app-shell">
+  <nav class="rail" aria-label="主导航">
+    <button class="rail-button" aria-label="总览"><svg class="icon"><use href="#i-grid"/></svg></button>
+    <button class="rail-button" aria-label="服务"><svg class="icon"><use href="#i-server"/></svg></button>
+    <button class="rail-button active" aria-label="Agent 工作台"><svg class="icon"><use href="#i-brain"/></svg></button>
+    <button class="rail-button" aria-label="任务中心"><svg class="icon"><use href="#i-clock"/></svg></button>
+    <button class="rail-button" aria-label="诊断中心"><svg class="icon"><use href="#i-terminal"/></svg></button>
+    <button class="rail-button" aria-label="报告"><svg class="icon"><use href="#i-file"/></svg></button>
+    <div class="rail-spacer"></div>
+    <button class="rail-button" aria-label="安全策略"><svg class="icon"><use href="#i-shield"/></svg></button>
+  </nav>
+
+  <aside class="session-rail" aria-label="服务与诊断会话">
+    <div class="rail-heading">
+      <div><p class="section-kicker">Current Scope</p><h2 class="section-title">服务诊断上下文</h2></div>
+      <button class="icon-button" id="newSession" aria-label="新建诊断"><svg class="icon icon-sm"><use href="#i-plus"/></svg></button>
+    </div>
+    <section class="service-card">
+      <div class="service-line">
+        <div class="service-avatar"><svg class="icon"><use href="#i-server"/></svg></div>
+        <div><div class="service-name" id="railServiceName">payment-service</div><div class="service-meta">prod / payment</div></div>
+      </div>
+      <div class="health-grid">
+        <div class="health-item"><span>Ready Pods</span><b>5 / 5</b></div>
+        <div class="health-item"><span>JVM</span><b>17.0.10</b></div>
+        <div class="health-item"><span>CPU P95</span><b style="color:var(--amber)">82.4%</b></div>
+        <div class="health-item"><span>Connection</span><b style="color:var(--green)">RESOLVED</b></div>
+      </div>
+    </section>
+
+    <section class="session-group">
+      <p class="section-kicker">Recent Diagnoses</p>
+      <div class="session-list">
+        <button class="session-item active" data-session="CPU 使用率突增"><strong>CPU 使用率突增</strong><span><i>今天 14:32</i><i class="state-running">分析中</i></span></button>
+        <button class="session-item" data-session="接口 RT 周期性抖动"><strong>接口 RT 周期性抖动</strong><span><i>今天 11:08</i><i class="state-complete">已完成</i></span></button>
+        <button class="session-item" data-session="Old GC 频率升高"><strong>Old GC 频率升高</strong><span><i>昨天 18:40</i><i class="state-complete">已完成</i></span></button>
+        <button class="session-item" data-session="线程池队列积压"><strong>线程池队列积压</strong><span><i>周一 09:21</i><i class="state-complete">已完成</i></span></button>
+      </div>
+    </section>
+
+    <section class="capability-strip">
+      <p class="section-kicker">Execution Boundary</p>
+      <div class="capability-row"><span>低风险采集</span><b>可直接执行</b></div>
+      <div class="capability-row"><span>影响性动作</span><b class="warn">需要确认</b></div>
+      <div class="capability-row"><span>服务工具连接</span><b>健康</b></div>
+      <div class="capability-row"><span>待处理动作</span><b class="warn" id="pendingActionCount">1 项</b></div>
+    </section>
+  </aside>
+
+  <section class="workspace" aria-label="诊断工作区">
+    <div class="context-banner">
+      <div class="agent-orb"><svg class="icon"><use href="#i-layers"/></svg></div>
+      <div class="context-main"><strong id="contextTitle">已绑定 payment-service 服务上下文</strong><span id="contextPath">service:prod/payment/payment-service · 当前 Pod: payment-service-7f8f66c98b-kp2js</span></div>
+      <div class="context-badges"><span class="badge good" id="podBindingBadge">Pod 重启自动重绑</span><span class="badge good">Arthas 已连接</span><button class="badge ai" id="simulatePodRestart">模拟 Pod 重建</button></div>
+    </div>
+
+    <section class="composer">
+      <div class="composer-head">
+        <div class="agent-orb"><svg class="icon"><use href="#i-brain"/></svg></div>
+        <div><strong>描述服务问题</strong><span>无需选择 Arthas、K8s、Skill 或 MCP，Agent 会基于服务上下文编排。</span></div>
+        <div class="ai-label">Agent 生成计划 · 影响性执行由你确认</div>
+      </div>
+      <textarea class="problem-input" id="problemInput">payment-service 从 14:20 开始 CPU 持续超过 80%，接口 /pay/confirm 的 P99 同时升高，请定位最可能的 JVM 原因并给出可执行诊断计划。</textarea>
+      <div class="composer-actions">
+        <div class="suggestions" aria-label="问题示例">
+          <button class="chip" data-problem="CPU">CPU 突增</button>
+          <button class="chip" data-problem="GC">GC 异常</button>
+          <button class="chip" data-problem="THREAD">线程阻塞</button>
+          <button class="chip" data-problem="LATENCY">接口变慢</button>
+        </div>
+        <button class="button primary" id="startDiagnosis"><svg class="icon icon-sm"><use href="#i-spark"/></svg>开始智能诊断</button>
+      </div>
+    </section>
+
+    <div class="run-header">
+      <h2 id="runTitle">诊断过程 · CPU 使用率突增</h2>
+      <div class="run-status" id="runStatus">PLAN READY · 可信执行边界已启用</div>
+    </div>
+    <div class="timeline" id="timeline" aria-live="polite"></div>
+    <div class="plan-grid" id="planGrid"></div>
+
+    <section class="decision-bar" id="decisionBar" aria-label="推荐下一步">
+      <div class="decision-copy">
+        <p class="decision-kicker">Recommended Next Action</p>
+        <strong id="decisionTitle">确认执行 30 秒 CPU 火焰图采样</strong>
+        <p id="decisionDescription">热点线程已定位，下一步需要确认代码路径占比。该动作只采样 CPU，不修改业务状态。</p>
+        <div class="decision-facts">
+          <span class="decision-fact">风险 <b id="decisionRisk">中</b></span>
+          <span class="decision-fact">预计耗时 <b id="decisionDuration">约 35 秒</b></span>
+          <span class="decision-fact">业务影响 <b id="decisionImpact">低负载采样</b></span>
+          <span class="decision-fact">产出 <b id="decisionOutput">HTML 火焰图</b></span>
+        </div>
+      </div>
+      <div class="decision-actions">
+        <button class="button" id="askWhyAction">为什么需要这一步</button>
+        <button class="button primary" id="executeRecommendedAction"><svg class="icon icon-sm"><use href="#i-shield"/></svg>查看风险并确认</button>
+      </div>
+    </section>
+
+    <section class="followup-panel" aria-label="继续追问诊断 Agent">
+      <div class="followup-head"><strong>继续追问 Agent</strong><span>回答会引用当前服务的诊断证据</span></div>
+      <div class="conversation" id="conversation">
+        <div class="message agent">当前最可能原因是价格规则表达式重复编译，但还需要 CPU 火焰图确认代码路径占比。依据：证据 E-01、E-02。</div>
+      </div>
+      <div class="followup-compose">
+        <input class="followup-input" id="followupInput" aria-label="追问内容" placeholder="例如：为什么暂时排除 GC？">
+        <button class="button" id="sendFollowup"><svg class="icon icon-sm"><use href="#i-arrow"/></svg>发送追问</button>
+      </div>
+    </section>
+  </section>
+
+  <aside class="insight-panel" aria-label="诊断结果与证据">
+    <div class="insight-head">
+      <div class="insight-headline"><h2>诊断结果</h2><span class="badge warn" id="reportBadge">初步报告 · 待补证</span></div>
+      <div class="insight-tabs" role="tablist">
+        <button class="insight-tab" role="tab" data-tab="overview">总览</button>
+        <button class="insight-tab active" role="tab" data-tab="evidence">证据 <span id="evidenceCount">2</span></button>
+        <button class="insight-tab" role="tab" data-tab="report">报告</button>
+        <button class="insight-tab" role="tab" data-tab="knowledge">知识</button>
+      </div>
+    </div>
+    <div class="insight-body">
+      <section class="tab-panel" id="panel-overview">
+        <div class="summary-grid">
+          <div class="metric-card"><span>综合置信度</span><b id="confidenceValue">72%</b><small id="coverageValue">证据覆盖 2 / 4</small><div class="meter"><i id="confidenceMeter" style="width:72%"></i></div></div>
+          <div class="metric-card"><span>风险级别</span><b style="color:var(--amber)">P2</b><small>需确认 1 项动作</small><div class="meter"><i style="width:54%;background:var(--amber)"></i></div></div>
+          <div class="metric-card"><span>执行步骤</span><b>3</b><small>1 完成 / 2 待执行</small></div>
+          <div class="metric-card"><span>关联运行</span><b id="runCount">2</b><small>不可变诊断运行记录</small></div>
+        </div>
+        <div class="panel-section"><h3>参与专家 <span>内部自动路由</span></h3>
+          <div class="expert-row"><div class="expert-badge">CPU</div><div><strong>CPU Performance Expert</strong><span>热点线程与代码路径假设</span></div><div class="expert-state">DONE</div></div>
+          <div class="expert-row"><div class="expert-badge">JVM</div><div><strong>JVM Runtime Expert</strong><span>GC 与线程状态交叉验证</span></div><div class="expert-state">DONE</div></div>
+        </div>
+      </section>
+
+      <section class="tab-panel active" id="panel-evidence">
+        <div class="evidence-inspector" id="evidenceInspector" aria-live="polite">
+          <div class="inspector-head"><div><strong id="evidenceTitle">选择一条诊断证据</strong><span id="evidenceIdentity">Evidence 会关联运行、计划步骤和目标 Pod</span></div><span class="badge good" id="evidenceStrength">可验证</span></div>
+          <p class="evidence-conclusion" id="evidenceConclusion">点击下方证据查看采集命令、关键原始数据、诊断结论和它支持或排除的假设。</p>
+          <div class="evidence-meta-grid">
+            <div class="evidence-meta"><span>来源运行</span><b id="evidenceRun">—</b></div>
+            <div class="evidence-meta"><span>计划步骤</span><b id="evidenceStep">—</b></div>
+            <div class="evidence-meta"><span>目标对象</span><b id="evidenceTarget">—</b></div>
+            <div class="evidence-meta"><span>采集命令 / 能力</span><b id="evidenceCommand">—</b></div>
+          </div>
+          <pre class="raw-evidence" id="rawEvidence" hidden></pre>
+          <div class="inspector-actions"><button class="button small" id="toggleRawEvidence">查看原始输出</button><button class="button small" id="locatePlanStep">定位计划步骤</button><button class="button small" id="downloadEvidence">下载证据产物</button></div>
+        </div>
+        <div class="panel-section" style="margin-top:0"><h3>诊断证据 <span>来自实际运行，不是 AI 推测</span></h3>
+          <div id="evidenceList"></div>
+        </div>
+      </section>
+
+      <section class="tab-panel" id="panel-report">
+        <div class="report-status">
+          <header><div class="agent-orb"><svg class="icon"><use href="#i-file"/></svg></div><div><strong id="reportVersion">初步诊断报告 v1</strong><span id="reportGeneratedAt">基于 2 条 Evidence · 14:32:12</span></div><span class="badge warn" id="reportState">待补证</span></header>
+          <div class="report-content">
+            <div class="finding"><b>当前判断</b><br><span id="reportConclusion">CPU 热点集中在价格规则计算路径，表达式重复编译是最可能原因，但仍需火焰图补证。</span><br><button class="evidence-citation" data-evidence-ref="E-01">证据 E-01</button></div>
+            <div class="finding"><b>已排除方向</b><br><span id="reportExclusion">Old GC、堆内存和线程数量在告警窗口内稳定，GC 暂不作为主因。</span><br><button class="evidence-citation" data-evidence-ref="E-02">证据 E-02</button></div>
+            <div class="finding"><b>建议</b><br><span id="reportRecommendation">先执行 30 秒 CPU 火焰图采样；确认代码路径占比后，再决定是否进行低频 trace。</span></div>
+          </div>
+          <button class="button small" id="regenerateReport"><svg class="icon icon-sm"><use href="#i-spark"/></svg>基于最新证据重新生成</button>
+        </div>
+      </section>
+
+      <section class="tab-panel" id="panel-knowledge">
+        <div class="panel-section" style="margin-top:0"><h3>知识候选 <span>仅进入待审核区</span></h3>
+          <article class="knowledge-card"><strong>payment-service 动态规则 CPU 模式<span>PENDING_REVIEW</span></strong><p>当热点栈出现 AviatorEvaluator.execute 且 GC 稳定时，优先检查动态表达式缓存命中率。</p></article>
+          <article class="knowledge-card"><strong>诊断案例候选<span>PENDING_REVIEW</span></strong><p>关联 Evidence：run-arthas-2f8a9、run-profiler-bf021、run-metrics-61d03。</p></article>
+        </div>
+      </section>
+    </div>
+  </aside>
+</main>
+
+<button class="agent-launcher" id="openDrawer" aria-label="打开全局智能诊断抽屉"><span class="launcher-orb"><svg class="icon"><use href="#i-spark"/></svg></span><span>召唤诊断 Agent</span></button>
+<div class="drawer-scrim" id="drawerScrim"></div>
+<aside class="drawer" id="agentDrawer" role="dialog" aria-modal="true" aria-label="全局智能诊断抽屉">
+  <header class="drawer-head"><div class="agent-orb"><svg class="icon"><use href="#i-brain"/></svg></div><div><strong>全局智能诊断</strong><span>当前页面上下文将自动带入</span></div><button class="icon-button" id="closeDrawer" aria-label="关闭"><svg class="icon"><use href="#i-x"/></svg></button></header>
+  <div class="drawer-body">
+    <div class="drawer-context"><strong id="drawerService">payment-service</strong><span id="drawerPath">prod / payment · Arthas connected · 5 Ready Pods</span></div>
+    <div class="drawer-message agent">我已识别当前服务上下文。你可以直接描述问题，也可以从告警、任务或诊断结果继续追问。</div>
+    <div class="drawer-quick">
+      <button data-drawer-problem="CPU">分析当前 CPU 告警<br><small>自动关联 Pod 与 JVM</small></button>
+      <button data-drawer-problem="REPORT">解释最新诊断报告<br><small>基于当前 Evidence</small></button>
+      <button data-drawer-problem="PLAN">生成低风险诊断计划<br><small>执行前仍需确认</small></button>
+      <button data-drawer-problem="HISTORY">对比历史案例<br><small>读取服务知识候选</small></button>
+    </div>
+    <textarea class="drawer-input" id="drawerInput" placeholder="例如：为什么今天 CPU 告警比昨天更频繁？"></textarea>
+    <div class="drawer-message agent" id="drawerReply" hidden></div>
+  </div>
+  <footer class="drawer-footer"><button class="button" id="openFullWorkbench">在完整工作台打开</button><button class="button primary" id="drawerSend"><svg class="icon icon-sm"><use href="#i-arrow"/></svg>继续诊断</button></footer>
+</aside>
+
+<dialog class="confirm-dialog" id="confirmDialog" aria-labelledby="confirmTitle">
+  <div class="confirm-head"><div class="agent-orb"><svg class="icon"><use href="#i-shield"/></svg></div><div><strong id="confirmTitle">确认诊断动作</strong><span>Agent 不能绕过安全边界直接执行影响性动作</span></div></div>
+  <div class="confirm-body">
+    <div class="confirm-warning" id="confirmWarning">该动作会在目标 Pod 内进行短时 CPU 采样，预计产生低额外负载，不修改业务数据。</div>
+    <div class="confirm-grid">
+      <div class="confirm-item"><span>目标服务 / Pod</span><b id="confirmTarget">payment-service / payment-service-7f8f66c98b-kp2js</b></div>
+      <div class="confirm-item"><span>能力</span><b id="confirmCapability">profiler.cpu_flamegraph</b></div>
+      <div class="confirm-item"><span>执行参数</span><b id="confirmParameters">event=cpu, duration=30s, format=html</b></div>
+      <div class="confirm-item"><span>证据产出</span><b id="confirmOutput">CPU 火焰图 + run_id + 执行日志</b></div>
+    </div>
+  </div>
+  <div class="confirm-actions"><button class="button" id="cancelConfirm">取消</button><button class="button primary" id="approveConfirm"><svg class="icon icon-sm"><use href="#i-shield"/></svg>确认并执行</button></div>
+</dialog>
+
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+<script>
+(function () {
+  'use strict';
+  var $ = function (selector, root) { return (root || document).querySelector(selector); };
+  var $$ = function (selector, root) { return Array.from((root || document).querySelectorAll(selector)); };
+  var sleep = function (ms) { return new Promise(function (resolve) { setTimeout(resolve, ms); }); };
+  var timeline = $('#timeline');
+  var planGrid = $('#planGrid');
+  var startButton = $('#startDiagnosis');
+  var status = $('#runStatus');
+  var confirmDialog = $('#confirmDialog');
+  var toastTimer;
+  var activeStepId = null;
+  var selectedEvidenceId = null;
+  var currentPod = 'payment-service-7f8f66c98b-kp2js';
+  var reportDirty = false;
+  var planSteps = [];
+  var evidenceRecords = [];
+
+  var icons = {
+    scope: 'layers', analysis: 'brain', expert: 'spark', plan: 'shield', evidence: 'evidence', running: 'clock', complete: 'report'
+  };
+
+  var problemSamples = {
+    CPU: 'payment-service 从 14:20 开始 CPU 持续超过 80%，接口 /pay/confirm 的 P99 同时升高，请定位最可能的 JVM 原因并给出可执行诊断计划。',
+    GC: 'payment-service Old GC 在最近 20 分钟显著增多，请判断是内存泄漏、晋升失败还是流量变化，并生成低风险证据采集计划。',
+    THREAD: 'payment-service 请求线程大量 WAITING，线程池队列持续增加，请定位阻塞点并关联可执行的 Arthas 诊断能力。',
+    LATENCY: 'payment-service 的 /pay/confirm P99 从 180ms 上升到 1.6s，请结合 JVM、Pod 和历史案例分析原因。'
+  };
+
+  function icon(name) {
+    return '<svg class="icon icon-sm"><use href="#i-' + name + '"></use></svg>';
+  }
+
+  function showToast(message) {
+    var node = $('#toast');
+    node.textContent = message;
+    node.classList.add('show');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(function () { node.classList.remove('show'); }, 2200);
+  }
+
+  function createPlanSteps() {
+    return [
+      {
+        id: 'step-01', title: '热点线程快照', body: '运行 thread -n 5，确认 CPU 消耗线程与栈顶方法。',
+        source: 'arthas.thread_snapshot', risk: 'LOW', riskLabel: '低', tone: 'low', state: 'complete', stateLabel: '已形成证据 E-01',
+        duration: '约 3 秒', impact: '只读采集', output: '线程快照', evidenceId: 'E-01'
+      },
+      {
+        id: 'step-02', title: 'CPU 火焰图采样', body: '采样 30 秒并保存 HTML 产物，验证热点代码路径占比。',
+        source: 'profiler.cpu_flamegraph', risk: 'MEDIUM', riskLabel: '中', tone: 'medium', state: 'pending', stateLabel: '等待人工确认', confirm: true,
+        duration: '约 35 秒', impact: '低负载 CPU 采样', output: 'HTML 火焰图', parameters: 'event=cpu, duration=30s, format=html'
+      },
+      {
+        id: 'step-03', title: '方法调用链验证', body: '对 PriceRuleEngine.evaluate 进行低频 trace，确认调用次数和表达式缓存命中情况。',
+        source: 'arthas.trace_method', risk: 'LOW', riskLabel: '低', tone: 'low', state: 'locked', stateLabel: '等待火焰图证据', confirm: false,
+        duration: '约 20 秒', impact: '低频 trace', output: '调用链与耗时样本', parameters: 'method=PriceRuleEngine.evaluate, samples=20, rate=1/s'
+      }
+    ];
+  }
+
+  function createInitialEvidence() {
+    return [
+      {
+        id: 'E-01', icon: 'cpu', title: '热点线程采样', runId: 'run-arthas-2f8a9', stepId: 'step-01', stepLabel: 'STEP 01 · 热点线程快照',
+        target: currentPod, command: 'arthas.thread_snapshot · thread -n 5', capturedAt: '14:32:03', verdict: '支持核心假设', verdictTone: 'support',
+        summary: 'http-nio-8080-exec-43 占用进程 CPU 46.8%，栈顶集中在 PriceRuleEngine.evaluate。',
+        conclusion: 'CPU 消耗来自业务请求线程，热点栈进入 PriceRuleEngine.evaluate → AviatorEvaluator.execute，支持“价格规则计算路径异常”的假设。',
+        raw: 'thread -n 5\n"http-nio-8080-exec-43" Id=43 cpuUsage=46.8% deltaTime=221ms\n  at com.acme.payment.PriceRuleEngine.evaluate(PriceRuleEngine.java:184)\n  at com.googlecode.aviator.AviatorEvaluator.execute(AviatorEvaluator.java:132)\n  at com.acme.payment.PayConfirmService.confirm(PayConfirmService.java:97)',
+        artifact: 'task://run-arthas-2f8a9/stdout'
+      },
+      {
+        id: 'E-02', icon: 'pulse', title: 'JVM / Pod 指标快照', runId: 'run-metrics-61d03', stepId: 'precheck', stepLabel: 'PRECHECK · 服务指标关联',
+        target: 'service:prod/payment/payment-service', command: 'service.metrics_snapshot · window=14:20-14:32', capturedAt: '14:32:05', verdict: '排除 GC 主因', verdictTone: 'exclude',
+        summary: 'CPU 抬升期间 Old GC 无明显增长，堆内存、线程数和容器限流均保持稳定。',
+        conclusion: '告警窗口内 Old GC 频率仅 0.02/s，Heap 使用率稳定在 61%～64%，未发生 CPU throttling，暂时排除 GC、内存压力和容器限流。',
+        raw: 'window=14:20:00..14:32:00\nprocess_cpu_p95=82.4%\nold_gc_rate=0.02/s\nheap_used=61.2%..64.1%\nthread_count=186..191\ncontainer_cpu_throttled=0.0%\npod_ready=5/5',
+        artifact: 'task://run-metrics-61d03/result.json'
+      }
+    ];
+  }
+
+  function addEvent(kind, title, body, meta, tone, shouldScroll) {
+    var article = document.createElement('article');
+    article.className = 'event-card';
+    article.innerHTML = '<div class="event-icon ' + (tone || '') + '">' + icon(icons[kind] || 'evidence') + '</div>' +
+      '<div class="event-copy"><strong></strong><p></p></div><div class="event-meta"></div>';
+    $('strong', article).textContent = title;
+    $('p', article).textContent = body;
+    $('.event-meta', article).textContent = meta || 'NOW';
+    timeline.appendChild(article);
+    if (shouldScroll !== false) article.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  }
+
+  function renderPlan() {
+    planGrid.innerHTML = '';
+    planSteps.forEach(function (step, index) {
+      var card = document.createElement('article');
+      card.id = step.id;
+      card.className = 'plan-card ' + (step.state === 'complete' ? 'is-complete' : step.state === 'locked' ? 'is-locked' : step.state === 'running' ? 'is-active' : 'is-active');
+      card.innerHTML = '<header><span class="plan-index">STEP 0' + (index + 1) + '</span><span class="risk ' + step.tone + '">' + step.risk + '</span></header>' +
+        '<h3></h3><p></p><div class="plan-state"></div><div class="plan-source"></div><button class="button small"></button>';
+      $('h3', card).textContent = step.title;
+      $('p', card).textContent = step.body;
+      $('.plan-state', card).textContent = step.stateLabel;
+      $('.plan-source', card).textContent = 'CAPABILITY · ' + step.source;
+      var button = $('button', card);
+      if (step.state === 'complete') {
+        button.textContent = '查看关联证据';
+        button.addEventListener('click', function () { selectTab('evidence'); selectEvidence(step.evidenceId); });
+      } else if (step.state === 'locked') {
+        button.textContent = '等待前置证据';
+        button.disabled = true;
+      } else if (step.state === 'running') {
+        button.textContent = '执行中';
+        button.disabled = true;
+      } else {
+        button.textContent = step.confirm ? '查看风险并确认' : '执行低风险验证';
+        button.addEventListener('click', function () { requestStepExecution(step); });
+      }
+      planGrid.appendChild(card);
+    });
+  }
+
+  function requestStepExecution(step) {
+    if (!step || step.state !== 'pending') return;
+    if (step.confirm) {
+      activeStepId = step.id;
+      $('#confirmTitle').textContent = '确认执行：' + step.title;
+      $('#confirmWarning').textContent = '该动作会在目标 Pod 内进行短时 CPU 采样，预计产生低额外负载，不修改业务数据。若服务负载继续升高，可在任务中心中止。';
+      $('#confirmTarget').textContent = 'payment-service / ' + currentPod;
+      $('#confirmCapability').textContent = step.source;
+      $('#confirmParameters').textContent = step.parameters;
+      $('#confirmOutput').textContent = step.output + ' + run_id + 执行日志';
+      if (typeof confirmDialog.showModal === 'function') confirmDialog.showModal();
+      else confirmDialog.setAttribute('open', '');
+      return;
+    }
+    executePlanStep(step);
+  }
+
+  async function executePlanStep(step) {
+    if (!step || step.state !== 'pending') return;
+    step.state = 'running';
+    step.stateLabel = 'Task Center 受控执行中';
+    renderPlan();
+    updateDecisionCenter();
+    status.textContent = '执行中 · Task Center 正在受控执行';
+    status.classList.add('running');
+    addEvent('running', step.title + '已进入 Task Center', 'SafetyGate 已校验目标、参数与风险；Agent 未直接执行命令。', 'RUNNING', 'amber');
+    await sleep(1350);
+    var evidence = buildEvidenceForStep(step);
+    step.state = 'complete';
+    step.stateLabel = '已形成证据 ' + evidence.id;
+    step.evidenceId = evidence.id;
+    if (step.id === 'step-02') {
+      var traceStep = planSteps.find(function (item) { return item.id === 'step-03'; });
+      traceStep.state = 'pending';
+      traceStep.stateLabel = '可执行低风险验证';
+    }
+    evidenceRecords.unshift(evidence);
+    reportDirty = true;
+    renderPlan();
+    renderEvidenceList();
+    updateMetrics();
+    updateReportState();
+    updateDecisionCenter();
+    status.textContent = '证据已更新 · 新 Evidence 已关联报告';
+    status.classList.remove('running');
+    addEvent('evidence', '诊断证据 ' + evidence.id + ' 已回写', evidence.runId + ' 已关联原始输出、产物和计划步骤。', 'COMPLETED', 'green');
+    selectTab('evidence');
+    selectEvidence(evidence.id);
+    showToast('执行完成：已生成可验证诊断证据 ' + evidence.id);
+  }
+
+  function buildEvidenceForStep(step) {
+    if (step.id === 'step-02') {
+      return {
+        id: 'E-03', icon: 'report', title: 'CPU 火焰图采样', runId: 'run-profiler-bf021', stepId: step.id, stepLabel: 'STEP 02 · CPU 火焰图采样',
+        target: currentPod, command: 'profiler.cpu_flamegraph · event=cpu, duration=30s', capturedAt: '14:35:41', verdict: '强化核心假设', verdictTone: 'support',
+        summary: 'PriceRuleEngine.evaluate → AviatorEvaluator.execute 占 CPU 样本 39.2%，与热点线程结论一致。',
+        conclusion: '火焰图显示 39.2% CPU 样本落在价格规则表达式执行路径，其中 compileExpression 占 24.7%，确认重复编译是主要热点。',
+        raw: 'async-profiler summary (30s)\n39.2%  PriceRuleEngine.evaluate\n  31.6%  AviatorEvaluator.execute\n    24.7%  ExpressionCompiler.compileExpression\n8.4%   JsonRuleDeserializer.deserialize\n3.1%   ConcurrentHashMap.get\nartifact=/data/profiler/profiler-cpu-payment-service-20260722143541.html',
+        artifact: '/data/profiler/profiler-cpu-payment-service-20260722143541.html'
+      };
+    }
+    return {
+      id: 'E-04', icon: 'evidence', title: '方法调用链验证', runId: 'run-arthas-trace-8c214', stepId: step.id, stepLabel: 'STEP 03 · 方法调用链验证',
+      target: currentPod, command: 'arthas.trace_method · PriceRuleEngine.evaluate', capturedAt: '14:36:18', verdict: '确认根因机制', verdictTone: 'support',
+      summary: '20 个低频样本中 18 次发生表达式重新编译，缓存命中率仅 9%，单次编译耗时 P95 为 41ms。',
+      conclusion: '调用链证据确认动态规则版本号被拼入缓存键，导致相同表达式无法复用编译结果；这是 CPU 抬升与接口 P99 同时升高的直接机制。',
+      raw: 'trace PriceRuleEngine evaluate -n 20\nsamples=20\ncompileExpression.calls=18\nexpression_cache.hit_rate=9.0%\ncompileExpression.p95=41ms\nrule_version_cardinality=18\nresult=cache-key contains volatile ruleVersion',
+      artifact: 'task://run-arthas-trace-8c214/stdout'
+    };
+  }
+
+  function renderEvidenceList() {
+    var list = $('#evidenceList');
+    list.innerHTML = '';
+    evidenceRecords.forEach(function (record) {
+      var card = document.createElement('button');
+      card.type = 'button';
+      card.className = 'evidence-card' + (record.id === selectedEvidenceId ? ' selected' : '') + (record.id === 'E-03' || record.id === 'E-04' ? ' new' : '');
+      card.dataset.evidenceId = record.id;
+      card.innerHTML = '<div class="evidence-head"><div class="evidence-kind">' + icon(record.icon) + '</div><div><strong></strong><span></span></div></div><p></p><span class="evidence-verdict ' + (record.verdictTone === 'exclude' ? 'exclude' : '') + '"></span>';
+      $('.evidence-head strong', card).textContent = record.id + ' · ' + record.title;
+      $('.evidence-head span', card).textContent = record.runId + ' · ' + record.capturedAt;
+      $('p', card).textContent = record.summary;
+      $('.evidence-verdict', card).textContent = record.verdict;
+      card.addEventListener('click', function () { selectEvidence(record.id); });
+      list.appendChild(card);
+    });
+  }
+
+  function selectEvidence(evidenceId) {
+    var record = evidenceRecords.find(function (item) { return item.id === evidenceId; });
+    if (!record) return;
+    selectedEvidenceId = evidenceId;
+    $$('.evidence-card').forEach(function (card) { card.classList.toggle('selected', card.dataset.evidenceId === evidenceId); });
+    $('#evidenceTitle').textContent = record.id + ' · ' + record.title;
+    $('#evidenceIdentity').textContent = record.runId + ' · 采集时间 ' + record.capturedAt;
+    $('#evidenceStrength').textContent = record.verdict;
+    $('#evidenceStrength').className = record.verdictTone === 'exclude' ? 'badge ai' : 'badge good';
+    $('#evidenceConclusion').textContent = record.conclusion;
+    $('#evidenceRun').textContent = record.runId;
+    $('#evidenceStep').textContent = record.stepLabel;
+    $('#evidenceTarget').textContent = record.target;
+    $('#evidenceCommand').textContent = record.command;
+    $('#rawEvidence').textContent = record.raw;
+    $('#rawEvidence').hidden = true;
+    $('#toggleRawEvidence').textContent = '查看原始输出';
+  }
+
+  function updateMetrics() {
+    var count = evidenceRecords.length;
+    var confidence = evidenceRecords.some(function (item) { return item.id === 'E-04'; }) ? 93 : evidenceRecords.some(function (item) { return item.id === 'E-03'; }) ? 86 : 72;
+    $('#evidenceCount').textContent = count;
+    $('#runCount').textContent = count;
+    $('#confidenceValue').textContent = confidence + '%';
+    $('#coverageValue').textContent = '证据覆盖 ' + count + ' / 4';
+    $('#confidenceMeter').style.width = confidence + '%';
+  }
+
+  function updateReportState() {
+    if (!reportDirty) return;
+    $('#reportBadge').textContent = 'Evidence 已更新 · 待重生成';
+    $('#reportBadge').className = 'badge warn';
+    $('#reportState').textContent = '需更新';
+    $('#reportState').className = 'badge warn';
+  }
+
+  function updateDecisionCenter() {
+    var step = planSteps.find(function (item) { return item.state === 'pending'; });
+    var running = planSteps.find(function (item) { return item.state === 'running'; });
+    var button = $('#executeRecommendedAction');
+    var pendingCount = planSteps.filter(function (item) { return item.state === 'pending' || item.state === 'locked'; }).length;
+    $('#pendingActionCount').textContent = pendingCount + ' 项';
+    if (running) {
+      $('#decisionTitle').textContent = running.title + '正在执行';
+      $('#decisionDescription').textContent = 'Task Center 正在执行受控诊断任务，完成后会自动生成不可变 Evidence。';
+      $('#decisionRisk').textContent = running.riskLabel;
+      $('#decisionDuration').textContent = running.duration;
+      $('#decisionImpact').textContent = running.impact;
+      $('#decisionOutput').textContent = running.output;
+      button.textContent = '执行中';
+      button.disabled = true;
+      return;
+    }
+    button.disabled = false;
+    if (step) {
+      $('#decisionTitle').textContent = (step.confirm ? '确认执行 ' : '执行 ') + step.title;
+      $('#decisionDescription').textContent = step.confirm ? '热点线程已定位，下一步需要确认代码路径占比。该动作不会修改业务状态。' : '火焰图已确认热点路径，建议低频验证调用机制并补齐根因证据。';
+      $('#decisionRisk').textContent = step.riskLabel;
+      $('#decisionDuration').textContent = step.duration;
+      $('#decisionImpact').textContent = step.impact;
+      $('#decisionOutput').textContent = step.output;
+      button.innerHTML = (step.confirm ? icon('shield') + '查看风险并确认' : icon('arrow') + '执行低风险验证');
+      return;
+    }
+    $('#pendingActionCount').textContent = '0 项';
+    $('#decisionTitle').textContent = reportDirty ? '证据链已完整，生成最终诊断报告' : '本轮诊断闭环已完成';
+    $('#decisionDescription').textContent = reportDirty ? '4 条证据已覆盖热点、排除项、代码路径和根因机制，可以生成带引用的最终报告。' : '报告已关联全部 Evidence，可进入知识候选审核或继续追问 Agent。';
+    $('#decisionRisk').textContent = '无执行风险';
+    $('#decisionDuration').textContent = '约 2 秒';
+    $('#decisionImpact').textContent = '不访问目标 Pod';
+    $('#decisionOutput').textContent = '引用证据的报告';
+    button.innerHTML = icon('file') + (reportDirty ? '查看并生成报告' : '查看最终报告');
+  }
+
+  function initialState() {
+    planSteps = createPlanSteps();
+    evidenceRecords = createInitialEvidence();
+    selectedEvidenceId = 'E-01';
+    reportDirty = false;
+    timeline.innerHTML = '';
+    addEvent('scope', '服务范围已解析', '按 service:prod/payment/payment-service 绑定当前 Ready Pod 与 Arthas 连接。', '14:32:03', 'green', false);
+    addEvent('analysis', '问题分析完成', '识别症状：CPU pressure + endpoint latency；排除纯 Kubernetes 调度问题。', '14:32:04', '', false);
+    addEvent('expert', '已路由 2 位内部专家', 'CPU Performance Expert 与 JVM Runtime Expert 输出假设，专家角色对用户透明。', '14:32:05', 'blue', false);
+    addEvent('plan', '诊断计划已生成', '优先低风险证据采集；中风险 profiler 动作需要用户明确确认。', '14:32:06', 'amber', false);
+    renderPlan();
+    renderEvidenceList();
+    selectEvidence('E-01');
+    updateMetrics();
+    updateDecisionCenter();
+    window.scrollTo(0, 0);
+    $('.workspace').scrollTop = 0;
+  }
+
+  async function runDiagnosis() {
+    if (startButton.disabled) return;
+    startButton.disabled = true;
+    planGrid.innerHTML = '';
+    timeline.innerHTML = '';
+    status.textContent = 'ANALYZING · 正在组装服务上下文';
+    status.classList.add('running');
+    addEvent('scope', '正在解析服务范围', '根据入口上下文和问题文本确认 cluster / namespace / service。', 'NOW', 'amber');
+    await sleep(650);
+    addEvent('analysis', '问题分析完成', '已提取症状、影响范围、时间窗口和需要验证的 JVM 假设。', '+0.6s', '');
+    await sleep(720);
+    addEvent('expert', '专家任务已完成', 'CPU 与 JVM 专家返回结构化假设；专家只有分析权限，没有直接工具执行权限。', '+1.3s', 'blue');
+    await sleep(720);
+    addEvent('plan', '低风险优先计划已生成', 'CapabilityRegistry 与 SafetyGate 已补全来源、风险和证据预期。', '+2.0s', 'green');
+    planSteps = createPlanSteps();
+    evidenceRecords = createInitialEvidence();
+    selectedEvidenceId = 'E-01';
+    reportDirty = false;
+    renderPlan();
+    renderEvidenceList();
+    selectEvidence('E-01');
+    updateMetrics();
+    updateDecisionCenter();
+    status.textContent = '计划已就绪 · 等待执行或人工确认';
+    status.classList.remove('running');
+    startButton.disabled = false;
+    showToast('诊断计划已生成');
+  }
+
+  function selectTab(name) {
+    $$('.insight-tab').forEach(function (tab) { var active = tab.dataset.tab === name; tab.classList.toggle('active', active); tab.setAttribute('aria-selected', String(active)); });
+    $$('.tab-panel').forEach(function (panel) { panel.classList.toggle('active', panel.id === 'panel-' + name); });
+  }
+
+  function openDrawer() {
+    document.body.classList.add('drawer-open');
+    $('#drawerInput').focus();
+  }
+  function closeDrawer() {
+    document.body.classList.remove('drawer-open');
+    $('#openDrawer').focus();
+  }
+
+  function appendMessage(kind, text) {
+    var message = document.createElement('div');
+    message.className = 'message ' + kind;
+    message.textContent = text;
+    $('#conversation').appendChild(message);
+    message.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  }
+
+  async function sendFollowup(question) {
+    var value = (question || $('#followupInput').value).trim();
+    if (!value) { showToast('请先输入需要追问的问题'); return; }
+    appendMessage('user', value);
+    $('#followupInput').value = '';
+    $('#sendFollowup').disabled = true;
+    await sleep(520);
+    var answer;
+    if (/GC|垃圾回收|排除/.test(value)) {
+      answer = '暂时排除 GC，是因为告警窗口内 Old GC 仅 0.02/s、Heap 稳定在 61%～64%，且没有容器 CPU 限流。这个判断来自证据 E-02，而不是模型猜测。';
+    } else if (/为什么|需要|火焰图|下一步/.test(value)) {
+      answer = '证据 E-01 只能说明热点线程进入价格规则路径，不能量化各方法的 CPU 占比。30 秒火焰图用于确认 compileExpression 是否真的是主要热点，因此被设置为需要确认的下一步。';
+    } else if (/结论|根因|依据/.test(value)) {
+      answer = evidenceRecords.some(function (item) { return item.id === 'E-04'; }) ? '当前根因已经由 E-01、E-03、E-04 串联确认：动态规则版本进入缓存键，导致表达式重复编译；E-02 排除了 GC 和资源限流。' : '当前只是高概率假设：E-01 指向价格规则路径，E-02 排除 GC；仍需要 E-03 火焰图补齐代码路径占比。';
+    } else {
+      answer = '我会只基于当前服务上下文和已采集 Evidence 回答。现阶段可验证事实包括热点线程 E-01、排除性指标 E-02，以及后续执行生成的 E-03/E-04。';
+    }
+    appendMessage('agent', answer);
+    $('#sendFollowup').disabled = false;
+  }
+
+  $$('.insight-tab').forEach(function (tab) { tab.addEventListener('click', function () { selectTab(tab.dataset.tab); }); });
+  $$('.chip').forEach(function (chip) { chip.addEventListener('click', function () { $('#problemInput').value = problemSamples[chip.dataset.problem]; }); });
+  $$('.session-item').forEach(function (item) { item.addEventListener('click', function () { $$('.session-item').forEach(function (node) { node.classList.remove('active'); }); item.classList.add('active'); $('#runTitle').textContent = '诊断过程 · ' + item.dataset.session; showToast('已切换诊断会话'); }); });
+  $$('[data-drawer-problem]').forEach(function (button) { button.addEventListener('click', function () { var map = { CPU: problemSamples.CPU, REPORT: '解释最新报告中“表达式重复编译”的证据是否充分。', PLAN: '请生成一个不影响业务流量的低风险诊断计划。', HISTORY: '对比 payment-service 最近三次 CPU 诊断案例。' }; $('#drawerInput').value = map[button.dataset.drawerProblem]; }); });
+
+  startButton.addEventListener('click', runDiagnosis);
+  $('#simulateIncident').addEventListener('click', function () { $('#problemInput').value = problemSamples.CPU; runDiagnosis(); });
+  $('#newSession').addEventListener('click', function () {
+    $('#problemInput').value = '';
+    timeline.innerHTML = '';
+    planGrid.innerHTML = '';
+    planSteps = [];
+    evidenceRecords = [];
+    renderEvidenceList();
+    updateMetrics();
+    status.textContent = '新会话 · 等待问题描述';
+    $('#decisionTitle').textContent = '描述问题后由 Agent 生成诊断计划';
+    $('#decisionDescription').textContent = '系统会自动绑定当前服务，先采集低风险证据，再提示需要确认的影响性动作。';
+    $('#executeRecommendedAction').textContent = '等待问题描述';
+    $('#executeRecommendedAction').disabled = true;
+    $('#pendingActionCount').textContent = '0 项';
+    $('#problemInput').focus();
+  });
+  $('#openDrawer').addEventListener('click', openDrawer);
+  $('#closeDrawer').addEventListener('click', closeDrawer);
+  $('#drawerScrim').addEventListener('click', closeDrawer);
+  $('#openFullWorkbench').addEventListener('click', function () { closeDrawer(); $('#problemInput').focus(); $('#problemInput').scrollIntoView({ behavior: 'smooth', block: 'center' }); });
+  $('#drawerSend').addEventListener('click', async function () {
+    var value = $('#drawerInput').value.trim();
+    if (!value) { showToast('请先描述需要诊断的问题'); return; }
+    var reply = $('#drawerReply');
+    reply.hidden = false;
+    reply.textContent = '正在读取当前服务上下文并判断是否复用已有 Evidence…';
+    await sleep(700);
+    reply.textContent = '已识别为 payment-service 的 CPU 性能问题。当前有 2 条可验证证据，影响性动作仍需你在完整工作台确认。';
+  });
+  $('#executeRecommendedAction').addEventListener('click', function () {
+    var step = planSteps.find(function (item) { return item.state === 'pending'; });
+    if (step) { requestStepExecution(step); return; }
+    selectTab('report');
+    $('#panel-report').scrollIntoView({ behavior: 'smooth', block: 'start' });
+    if (reportDirty) $('#regenerateReport').click();
+  });
+  $('#askWhyAction').addEventListener('click', function () {
+    sendFollowup('为什么需要执行推荐的下一步？');
+    $('.followup-panel').scrollIntoView({ behavior: 'smooth', block: 'center' });
+  });
+  $('#sendFollowup').addEventListener('click', function () { sendFollowup(); });
+  $('#followupInput').addEventListener('keydown', function (event) { if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); sendFollowup(); } });
+  $('#cancelConfirm').addEventListener('click', function () { confirmDialog.close(); activeStepId = null; });
+  $('#approveConfirm').addEventListener('click', function () {
+    var step = planSteps.find(function (item) { return item.id === activeStepId; });
+    confirmDialog.close();
+    activeStepId = null;
+    executePlanStep(step);
+  });
+  $('#toggleRawEvidence').addEventListener('click', function () {
+    var raw = $('#rawEvidence');
+    raw.hidden = !raw.hidden;
+    this.textContent = raw.hidden ? '查看原始输出' : '收起原始输出';
+  });
+  $('#locatePlanStep').addEventListener('click', function () {
+    var record = evidenceRecords.find(function (item) { return item.id === selectedEvidenceId; });
+    var target = record && $('#' + record.stepId);
+    if (!target) { showToast('该证据来自诊断前置检查，没有独立计划步骤'); return; }
+    target.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    target.classList.add('is-active');
+    setTimeout(function () { renderPlan(); }, 900);
+  });
+  $('#downloadEvidence').addEventListener('click', function () {
+    var record = evidenceRecords.find(function (item) { return item.id === selectedEvidenceId; });
+    if (record) showToast('证据产物：' + record.artifact);
+  });
+  document.addEventListener('click', function (event) {
+    var citation = event.target.closest('[data-evidence-ref]');
+    if (!citation) return;
+    selectTab('evidence');
+    selectEvidence(citation.dataset.evidenceRef);
+    $('#evidenceInspector').scrollIntoView({ behavior: 'smooth', block: 'start' });
+  });
+  $('#simulatePodRestart').addEventListener('click', async function () {
+    var button = this;
+    button.disabled = true;
+    $('#podBindingBadge').textContent = '正在重新解析 Ready Pod';
+    $('#podBindingBadge').className = 'badge warn';
+    $('#contextPath').textContent = 'service:prod/payment/payment-service · 原 Pod 已不可达，正在按服务重新绑定…';
+    await sleep(900);
+    currentPod = 'payment-service-6d9c7f8479-n7x4m';
+    $('#contextPath').textContent = 'service:prod/payment/payment-service · 当前 Pod: ' + currentPod;
+    $('#podBindingBadge').textContent = '已自动重绑新 Pod';
+    $('#podBindingBadge').className = 'badge good';
+    $('#drawerPath').textContent = 'prod / payment · 已自动重绑 ' + currentPod;
+    evidenceRecords.forEach(function (record) { if (record.target.indexOf('payment-service-') === 0) record.target = currentPod; });
+    addEvent('scope', '服务运行目标已自动重绑', '原 Pod 重建后，Agent 通过 service scope 解析新 Ready Pod，无需重新配置 MCP。', 'REBIND', 'green');
+    button.disabled = false;
+    showToast('已按服务上下文自动重绑新 Pod');
+  });
+  $('#regenerateReport').addEventListener('click', async function () {
+    var button = this;
+    button.disabled = true;
+    $('#reportState').textContent = '生成中';
+    $('#reportState').className = 'badge warn';
+    $('#reportBadge').textContent = '报告生成中';
+    $('#reportBadge').className = 'badge warn';
+    await sleep(1100);
+    var hasTrace = evidenceRecords.some(function (item) { return item.id === 'E-04'; });
+    var hasProfiler = evidenceRecords.some(function (item) { return item.id === 'E-03'; });
+    $('#reportVersion').textContent = hasTrace ? '最终诊断报告 v3' : hasProfiler ? '诊断报告 v2' : '初步诊断报告 v1';
+    $('#reportGeneratedAt').textContent = '基于 ' + evidenceRecords.length + ' 条 Evidence · 刚刚更新';
+    $('#reportConclusion').textContent = hasTrace ? 'CPU 异常根因是动态规则版本进入缓存键，造成相同表达式重复编译。' : hasProfiler ? 'CPU 火焰图确认价格规则表达式重复编译是主要热点，建议再用低频 trace 确认缓存键机制。' : 'CPU 热点集中在价格规则计算路径，仍需火焰图补证。';
+    $('#reportRecommendation').textContent = hasTrace ? '修正表达式缓存键，移除易变 ruleVersion；上线前使用同一诊断计划回归验证 CPU 与接口 P99。' : hasProfiler ? '执行低频 trace 确认缓存命中机制，再给出代码修复建议。' : '先执行 30 秒 CPU 火焰图采样。';
+    $$('.dynamic-citation').forEach(function (node) { node.remove(); });
+    if (hasProfiler) {
+      var citation3 = document.createElement('button');
+      citation3.className = 'evidence-citation dynamic-citation'; citation3.dataset.evidenceRef = 'E-03'; citation3.textContent = '证据 E-03';
+      $('#reportConclusion').parentElement.appendChild(citation3);
+    }
+    if (hasTrace) {
+      var citation4 = document.createElement('button');
+      citation4.className = 'evidence-citation dynamic-citation'; citation4.dataset.evidenceRef = 'E-04'; citation4.textContent = '证据 E-04';
+      $('#reportConclusion').parentElement.appendChild(citation4);
+    }
+    reportDirty = false;
+    $('#reportState').textContent = '已生成';
+    $('#reportState').className = 'badge good';
+    $('#reportBadge').textContent = hasTrace ? '最终报告已生成' : '报告已更新';
+    $('#reportBadge').className = 'badge good';
+    button.disabled = false;
+    updateDecisionCenter();
+    showToast('报告已基于最新 Evidence 重新生成');
+  });
+  document.addEventListener('keydown', function (event) { if (event.key === 'Escape' && document.body.classList.contains('drawer-open')) closeDrawer(); });
+
+  initialState();
+}());
+</script>
+</body>
+</html>

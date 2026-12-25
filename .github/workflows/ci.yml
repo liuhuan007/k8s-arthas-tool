@@ -1,0 +1,257 @@
+name: CI
+
+on:
+  push:
+    branches: [master, main]
+  pull_request:
+    branches: [master, main]
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install -r requirements-test.txt
+      - run: python tools/check_python_runtime.py
+      - run: make lint
+      - run: git diff --check
+
+  test-builtin:
+    runs-on: ubuntu-latest
+    env:
+      FLASK_ENV: testing
+      DB_FILE: /tmp/phase65-builtin.db
+      SECRET_KEY: phase65-ci-secret-key
+      ADMIN_PASSWORD: phase65-ci-admin-password
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      # Two frontend contract test modules fail collection without node on PATH.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - run: python -m pip install -r requirements-lock.txt -r requirements-test.txt
+      - run: python tools/check_python_runtime.py
+      - run: python -c "import importlib.util; assert importlib.util.find_spec('agentscope') is None"
+      - run: make test-builtin
+      - run: python tools/check_docs_integrity.py --root docs --fail-on-broken-links --fail-on-active-duplicates
+
+  test-agentscope:
+    runs-on: ubuntu-latest
+    env:
+      FLASK_ENV: testing
+      DB_FILE: /tmp/phase65-agentscope.db
+      SECRET_KEY: phase65-ci-secret-key
+      ADMIN_PASSWORD: phase65-ci-admin-password
+      AGENT_ROLE_RUNTIME: agentscope
+      CI_REQUIRE_AGENTSCOPE_RUNTIME: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - run: python -m pip install -r requirements-lock.txt -r requirements-test.txt
+      - name: Download exact AgentScope wheel
+        run: |
+          python -m pip download --no-deps agentscope==2.0.4.post1 -d /tmp/agentscope-wheel
+          python - <<'PY'
+          from pathlib import Path
+          wheels = list(Path('/tmp/agentscope-wheel').glob('agentscope-2.0.4.post1-*.whl'))
+          assert len(wheels) == 1, wheels
+          PY
+      - name: Install authenticated runtime
+        run: |
+          mkdir -p /tmp/agentscope-runtime
+          wheel_path="$(find /tmp/agentscope-wheel -maxdepth 1 -type f -name 'agentscope-2.0.4.post1-*.whl' -print -quit)"
+          test -n "$wheel_path"
+          python -m pip install --target /tmp/agentscope-runtime "$wheel_path"
+          echo "AGENTSCOPE_RUNTIME_DIR=/tmp/agentscope-runtime" >> "$GITHUB_ENV"
+          echo "AGENTSCOPE_WHEEL_PATH=$wheel_path" >> "$GITHUB_ENV"
+      - run: python tools/verify_agentscope_contract.py
+      - run: python -m pip install -r requirements-agentscope.txt
+      - run: make test-agentscope
+
+  coverage:
+    runs-on: ubuntu-latest
+    needs: [test-builtin]
+    env:
+      FLASK_ENV: testing
+      DB_FILE: /tmp/phase65-coverage.db
+      OUTPUT_DIR: /tmp/phase65-coverage-profiler
+      SECRET_KEY: phase65-ci-secret-key
+      ADMIN_PASSWORD: phase65-ci-admin-password
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      # make cov runs the full suite, which includes node-dependent frontend contracts.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - run: python -m pip install -r requirements-lock.txt -r requirements-test.txt
+      - name: Enforce coverage floor
+        run: make cov
+
+  browser-e2e:
+    runs-on: ubuntu-latest
+    needs: [test-builtin]
+    env:
+      FLASK_ENV: testing
+      DB_FILE: /tmp/phase65-browser-e2e.db
+      OUTPUT_DIR: /tmp/phase65-browser-e2e-profiler
+      SECRET_KEY: phase65-ci-secret-key
+      ADMIN_PASSWORD: phase65-ci-admin-password
+      TEST_USER: admin
+      TEST_PASS: phase65-ci-admin-password
+      BASE_URL: http://127.0.0.1:5005
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: npm
+          cache-dependency-path: e2e-test/package-lock.json
+      - run: python -m pip install -r requirements-lock.txt -r requirements-test.txt
+      - name: Start isolated server in the background
+        run: |
+          nohup python server.py --host 127.0.0.1 --port 5005 > /tmp/browser-e2e-server.log 2>&1 &
+          for i in $(seq 1 60); do
+            if curl -fsS http://127.0.0.1:5005/api/health >/dev/null 2>&1; then
+              echo "server ready after ${i}s"; exit 0
+            fi
+            sleep 1
+          done
+          echo "server did not become ready"; tail -50 /tmp/browser-e2e-server.log; exit 1
+      - name: Install browser and run Playwright
+        run: make e2e-browser-install e2e-browser
+      - name: Upload Playwright report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-report
+          path: e2e-test/test-results
+          if-no-files-found: ignore
+      - name: Print sanitized server log on failure
+        if: failure()
+        run: sed -E 's/(password|secret|token|authorization|cookie|connection_id)[^[:space:]]*/[REDACTED]/Ig' /tmp/browser-e2e-server.log | tail -80
+
+  docker-builtin:
+    runs-on: ubuntu-latest
+    needs: [test-builtin]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Build and smoke builtin image
+        run: make docker-smoke-builtin IMAGE=k8s-arthas-tool:phase65 DOCKER_PORT=5005
+      - name: Export image to an archive
+        # syft and trivy resolve images via stereoscope, which prefers containerd
+        # on current ubuntu runners and fails with "permission denied" on its
+        # socket; scanning an exported archive sidesteps the daemon entirely.
+        run: docker save k8s-arthas-tool:phase65-builtin -o /tmp/k8s-arthas-tool-phase65-builtin.tar
+      - name: Prepare SBOM output directory
+        run: mkdir -p sbom
+      - name: Generate SBOM (SPDX)
+        uses: anchore/sbom-action@v0
+        with:
+          image: docker-archive:/tmp/k8s-arthas-tool-phase65-builtin.tar
+          format: spdx-json
+          output-file: sbom/k8s-arthas-tool-phase65.spdx.json
+          upload-artifact: false
+          upload-release-assets: false
+      - name: Install pinned Trivy
+        shell: bash
+        run: |
+          archive="$RUNNER_TEMP/trivy_0.77.0_Linux-64bit.tar.gz"
+          curl --fail --silent --show-error --location --retry 3 \
+            --output "$archive" https://github.com/aquasecurity/trivy/releases/download/v0.77.0/trivy_0.77.0_Linux-64bit.tar.gz
+          printf '%s  %s\n' 'c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6' "$archive" | sha256sum --check --strict
+          mkdir -p "$RUNNER_TEMP/trivy-bin"
+          tar -xzf "$archive" -C "$RUNNER_TEMP/trivy-bin" trivy
+          "$RUNNER_TEMP/trivy-bin/trivy" --version
+          echo "$RUNNER_TEMP/trivy-bin" >> "$GITHUB_PATH"
+      - name: Scan image for fixable CRITICAL vulnerabilities
+        shell: bash
+        run: |
+          trivy --version
+          scan_status=0
+          trivy image --exit-code 42 --severity CRITICAL --ignore-unfixed --input /tmp/k8s-arthas-tool-phase65-builtin.tar \
+            --output trivy-report.json --format json || scan_status=$?
+          case "$scan_status" in
+            0)
+              test -s trivy-report.json
+              ;;
+            42)
+              echo "::error::Trivy reported CRITICAL findings"
+              exit 42
+              ;;
+            *)
+              echo "::error::Trivy scan failed to execute successfully (exit $scan_status)"
+              exit "$scan_status"
+              ;;
+          esac
+      - name: Install pinned Kubeconform
+        shell: bash
+        run: |
+          archive="$RUNNER_TEMP/kubeconform-linux-amd64.tar.gz"
+          curl --fail --silent --show-error --location --retry 3 \
+            --output "$archive" https://github.com/yannh/kubeconform/releases/download/v0.8.0/kubeconform-linux-amd64.tar.gz
+          printf '%s  %s\n' '9bc2bffbf71f261128533edaf912153948b7ff238f9a531ae6d34466ec287883' "$archive" | sha256sum --check --strict
+          mkdir -p "$RUNNER_TEMP/kubeconform-bin"
+          tar -xzf "$archive" -C "$RUNNER_TEMP/kubeconform-bin" kubeconform
+          "$RUNNER_TEMP/kubeconform-bin/kubeconform" -v
+          echo "$RUNNER_TEMP/kubeconform-bin" >> "$GITHUB_PATH"
+      - name: Validate Kubernetes manifest (strict schema, no cluster)
+        shell: bash
+        run: |
+          kubeconform -strict -summary -kubernetes-version 1.36.3 \
+            -schema-location 'https://raw.githubusercontent.com/yannh/kubernetes-json-schema/d1c4696e4196b30341bd6831f1eaead0585ce936/{{.NormalizedKubernetesVersion}}-standalone{{.StrictSuffix}}/{{.ResourceKind}}{{.KindSuffix}}.json' \
+            deploy/k8s/phase65-single-instance.yaml
+      - name: Upload SBOM and scan report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: supply-chain-builtin
+          path: |
+            sbom/
+            trivy-report.json
+          if-no-files-found: warn
+      - name: Print sanitized builtin container logs on failure
+        if: failure()
+        run: docker logs arthas-phase65-builtin-smoke 2>&1 | sed -E 's/(password|secret|token|authorization|cookie|connection_id)[^[:space:]]*/[REDACTED]/Ig' || true
+      - name: Clean builtin smoke container
+        if: always()
+        run: docker rm -f arthas-phase65-builtin-smoke || true
+
+  docker-agentscope:
+    runs-on: ubuntu-latest
+    needs: [test-agentscope]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Build and smoke AgentScope image
+        run: make docker-smoke-agentscope IMAGE=k8s-arthas-tool:phase65 DOCKER_PORT=5005
+      - name: Print sanitized AgentScope container logs on failure
+        if: failure()
+        run: docker logs arthas-phase65-agentscope-smoke 2>&1 | sed -E 's/(password|secret|token|authorization|cookie|connection_id)[^[:space:]]*/[REDACTED]/Ig' || true
+      - name: Clean AgentScope smoke container
+        if: always()
+        run: docker rm -f arthas-phase65-agentscope-smoke || true

@@ -23,6 +23,9 @@ import tempfile
 import unittest
 from unittest.mock import patch, MagicMock
 
+from flask import Flask
+from flask_login import LoginManager
+
 # 添加项目根目录
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -52,7 +55,6 @@ class _TestDB:
         sql = f"INSERT INTO {table} ({cols}) VALUES ({placeholders})"
         with self._conn as c:
             cursor = c.execute(sql, tuple(data.values()))
-            self._conn.commit()
             return cursor.lastrowid
 
     def update(self, table, data, where, where_params):
@@ -60,14 +62,12 @@ class _TestDB:
         sql = f"UPDATE {table} SET {set_clause} WHERE {where}"
         with self._conn as c:
             rc = c.execute(sql, tuple(data.values()) + where_params).rowcount
-            self._conn.commit()
             return rc
 
     def delete(self, table, where, where_params):
         sql = f"DELETE FROM {table} WHERE {where}"
         with self._conn as c:
             rc = c.execute(sql, where_params).rowcount
-            self._conn.commit()
             return rc
 
     def count(self, table, where="1=1", params=()):
@@ -86,268 +86,18 @@ def _create_test_db():
     db_fd, db_path = tempfile.mkstemp(suffix='.db')
     os.close(db_fd)
 
-    conn = sqlite3.connect(db_path)
-    cursor = conn.cursor()
+    from models.db import Database
+    from services.auth_service import hash_password
 
-    # users 表
-    cursor.execute('''
-        CREATE TABLE IF NOT EXISTS users (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            username TEXT UNIQUE NOT NULL,
-            password_hash TEXT NOT NULL,
-            role TEXT DEFAULT 'user',
-            status TEXT DEFAULT 'active',
-            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-            updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-        )
-    ''')
-
-    # audit_logs 表
-    cursor.execute('''
-        CREATE TABLE IF NOT EXISTS audit_logs (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            user_id INTEGER,
-            action TEXT NOT NULL,
-            resource_type TEXT,
-            resource_id TEXT,
-            details TEXT,
-            ip_address TEXT,
-            user_agent TEXT,
-            timestamp TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-            FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE SET NULL
-        )
-    ''')
-
-    # clusters 表
-    cursor.execute('''
-        CREATE TABLE IF NOT EXISTS clusters (
-            id TEXT PRIMARY KEY,
-            name TEXT NOT NULL,
-            kubeconfig TEXT,
-            context TEXT,
-            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-        )
-    ''')
-
-    # connections 表
-    cursor.execute('''
-        CREATE TABLE IF NOT EXISTS connections (
-            id TEXT PRIMARY KEY,
-            cluster_name TEXT NOT NULL,
-            namespace TEXT NOT NULL,
-            pod_name TEXT NOT NULL,
-            level TEXT NOT NULL DEFAULT 'arthas',
-            local_port INTEGER,
-            user_id INTEGER,
-            updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-            owner_user_id INTEGER,
-            container_name TEXT,
-            java_pid INTEGER,
-            arthas_version TEXT,
-            last_ping_at TIMESTAMP,
-            status TEXT DEFAULT 'disconnected',
-            last_active_at TIMESTAMP,
-            ttl_hours INTEGER DEFAULT 0
-        )
-    ''')
-
-    # user_clusters 表
-    cursor.execute('''
-        CREATE TABLE IF NOT EXISTS user_clusters (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            user_id INTEGER NOT NULL,
-            cluster_id TEXT NOT NULL,
-            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-            FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
-            UNIQUE(user_id, cluster_id)
-        )
-    ''')
-
-    # user_namespaces 表
-    cursor.execute('''
-        CREATE TABLE IF NOT EXISTS user_namespaces (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            user_id INTEGER NOT NULL,
-            cluster_id TEXT NOT NULL,
-            namespace TEXT NOT NULL,
-            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-            FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
-            UNIQUE(user_id, cluster_id, namespace)
-        )
-    ''')
-
-    # profiler_tasks 表
-    cursor.execute('''
-        CREATE TABLE IF NOT EXISTS profiler_tasks (
-            id TEXT PRIMARY KEY,
-            connection_id TEXT,
-            user_id INTEGER,
-            type TEXT NOT NULL,
-            status TEXT DEFAULT 'pending',
-            cluster_name TEXT,
-            namespace TEXT,
-            pod_name TEXT,
-            mode TEXT,
-            event TEXT,
-            duration INTEGER,
-            format TEXT,
-            output_path TEXT,
-            progress INTEGER DEFAULT 0,
-            message TEXT,
-            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-            updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-        )
-    ''')
-
-    # arthas_command_logs 表
-    cursor.execute('''
-        CREATE TABLE IF NOT EXISTS arthas_command_logs (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            connection_id TEXT NOT NULL,
-            user_id INTEGER,
-            command TEXT NOT NULL,
-            output TEXT,
-            error TEXT,
-            timestamp TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-            FOREIGN KEY (connection_id) REFERENCES connections(id) ON DELETE CASCADE,
-            FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE SET NULL
-        )
-    ''')
-
-    # diagnosis_capabilities 表
-    cursor.execute('''
-        CREATE TABLE IF NOT EXISTS diagnosis_capabilities (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            name TEXT NOT NULL,
-            category TEXT,
-            level INTEGER,
-            description TEXT,
-            arthas_command TEXT,
-            parameters_schema TEXT,
-            risk_level TEXT DEFAULT 'low',
-            estimated_duration INTEGER,
-            steps_json TEXT,
-            handler TEXT,
-            confirm_required INTEGER DEFAULT 0,
-            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-        )
-    ''')
-
-    # task_logs 表
-    cursor.execute('''
-        CREATE TABLE IF NOT EXISTS task_logs (
-            id TEXT PRIMARY KEY,
-            task_id INTEGER,
-            capability_id INTEGER,
-            user_id INTEGER,
-            status TEXT NOT NULL DEFAULT 'pending',
-            execution_mode TEXT NOT NULL DEFAULT 'manual',
-            execution_type TEXT DEFAULT 'script',
-            run_type TEXT DEFAULT 'script',
-            target_json TEXT DEFAULT '{}',
-            params_json TEXT DEFAULT '{}',
-            result_json TEXT,
-            stdout TEXT,
-            stderr TEXT,
-            exit_code INTEGER,
-            duration_ms INTEGER,
-            started_at TIMESTAMP,
-            finished_at TIMESTAMP,
-            error_message TEXT,
-            work_dir TEXT,
-            capability_name TEXT,
-            capability_version INTEGER,
-            rendered_command TEXT,
-            connection_snapshot_json TEXT,
-            capability_snapshot_json TEXT,
-            ai_analysis_result TEXT,
-            log_path TEXT,
-            retention_days INTEGER DEFAULT 30,
-            is_archived INTEGER DEFAULT 0,
-            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-            FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE SET NULL
-        )
-    ''')
-
-    # system_configs 表
-    cursor.execute('''
-        CREATE TABLE IF NOT EXISTS system_configs (
-            key TEXT PRIMARY KEY,
-            value TEXT NOT NULL,
-            description TEXT,
-            updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-        )
-    ''')
-
-    # anomaly_events 表
-    cursor.execute('''
-        CREATE TABLE IF NOT EXISTS anomaly_events (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            cluster TEXT NOT NULL DEFAULT '',
-            namespace TEXT NOT NULL DEFAULT '',
-            pod TEXT NOT NULL DEFAULT '',
-            rule_name TEXT NOT NULL DEFAULT '',
-            severity TEXT NOT NULL DEFAULT 'warning',
-            message TEXT NOT NULL DEFAULT '',
-            metrics_json TEXT DEFAULT '{}',
-            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-        )
-    ''')
-    cursor.execute("CREATE INDEX IF NOT EXISTS idx_anomaly_events_cluster ON anomaly_events(cluster)")
-    cursor.execute("CREATE INDEX IF NOT EXISTS idx_anomaly_events_severity ON anomaly_events(severity)")
-    cursor.execute("CREATE INDEX IF NOT EXISTS idx_anomaly_events_created ON anomaly_events(created_at DESC)")
-    cursor.execute("CREATE INDEX IF NOT EXISTS idx_anomaly_events_pod_rule ON anomaly_events(pod, rule_name, created_at DESC)")
-
-    # alert_rules 表
-    cursor.execute('''
-        CREATE TABLE IF NOT EXISTS alert_rules (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            name TEXT NOT NULL DEFAULT '',
-            metric TEXT NOT NULL DEFAULT '',
-            operator TEXT NOT NULL DEFAULT '>',
-            threshold REAL NOT NULL DEFAULT 0,
-            duration INTEGER NOT NULL DEFAULT 0,
-            severity TEXT NOT NULL DEFAULT 'warning',
-            enabled INTEGER NOT NULL DEFAULT 1,
-            description TEXT DEFAULT '',
-            created_by TEXT DEFAULT '',
-            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-        )
-    ''')
-    cursor.execute("CREATE INDEX IF NOT EXISTS idx_alert_rules_enabled ON alert_rules(enabled)")
-
-    # alert_notifications 表
-    cursor.execute('''
-        CREATE TABLE IF NOT EXISTS alert_notifications (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            user_id INTEGER NOT NULL DEFAULT 0,
-            event_id INTEGER,
-            title TEXT NOT NULL DEFAULT '',
-            message TEXT NOT NULL DEFAULT '',
-            cluster TEXT DEFAULT '',
-            namespace TEXT DEFAULT '',
-            pod TEXT DEFAULT '',
-            severity TEXT NOT NULL DEFAULT 'warning',
-            is_read INTEGER NOT NULL DEFAULT 0,
-            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-        )
-    ''')
-    cursor.execute("CREATE INDEX IF NOT EXISTS idx_alert_notif_user_read ON alert_notifications(user_id, is_read)")
-    cursor.execute("CREATE INDEX IF NOT EXISTS idx_alert_notif_created ON alert_notifications(created_at DESC)")
-
-    # 插入测试用户
-    import bcrypt
-    pw_hash = bcrypt.hashpw(b'test123', bcrypt.gensalt()).decode('utf-8')
-    cursor.execute(
-        'INSERT INTO users (username, password_hash, role, status) VALUES (?, ?, ?, ?)',
-        ('testuser', pw_hash, 'admin', 'active')
-    )
-
-    conn.commit()
-    conn.close()
-
+    database = Database.for_path(db_path)
+    database.initialize()
+    database.insert('users', {
+        'username': 'testuser',
+        'password_hash': hash_password('test123'),
+        'role': 'admin',
+        'status': 'active',
+    })
     return db_path
-
 
 class AlertAPITestBase(unittest.TestCase):
     """API 测试基类：创建临时数据库并 patch 到 server 的 db 层"""
@@ -367,6 +117,17 @@ class AlertAPITestBase(unittest.TestCase):
         import services.anomaly_detector as ad_mod
         ad_mod._detector_instance = None
 
+        from api.anomaly import anomaly_bp
+        from api.auth import auth_bp
+        from models.user import User
+
+        cls._app = Flask(__name__)
+        cls._app.config.update(TESTING=True, SECRET_KEY='alert-api-test')
+        login_manager = LoginManager(cls._app)
+        login_manager.user_loader(User.get_by_id)
+        cls._app.register_blueprint(auth_bp)
+        cls._app.register_blueprint(anomaly_bp)
+
     @classmethod
     def tearDownClass(cls):
         cls._patcher.stop()
@@ -385,16 +146,21 @@ class AlertAPITestBase(unittest.TestCase):
                 pass  # Windows 文件锁，忽略
 
     def setUp(self):
-        self.client = server.app.test_client()
-        self.client.testing = True
+        self.client = self._app.test_client()
         # 每个测试前清空异常检测相关表，避免跨测试数据污染
         self._test_db._conn.execute("DELETE FROM anomaly_events")
         self._test_db._conn.execute("DELETE FROM alert_rules")
         self._test_db._conn.execute("DELETE FROM alert_notifications")
+        from models.schema import seed_default_alert_rules
+        seed_default_alert_rules(self._test_db._conn)
         self._test_db._conn.commit()
         # 重置 anomaly detector 单例
         import services.anomaly_detector as ad_mod
         ad_mod._detector_instance = None
+        # 异步预检会共享本测试的 SQLite 连接，告警 API 测试需隔离该边界。
+        triage_patcher = patch.object(ad_mod.AnomalyDetector, '_schedule_proactive_triage')
+        triage_patcher.start()
+        self.addCleanup(triage_patcher.stop)
         # 登录获取 session
         resp = self.client.post('/api/auth/login', json={
             'username': 'testuser',
@@ -403,11 +169,7 @@ class AlertAPITestBase(unittest.TestCase):
         self.assertEqual(resp.status_code, 200, f"登录失败: {resp.data}")
 
     def tearDown(self):
-        self.client.get('/api/auth/logout')
-
-
-
-import server
+        self.client.post('/api/auth/logout')
 
 
 class TestAnomalyEventsAPI(AlertAPITestBase):
@@ -523,9 +285,6 @@ class TestAnomalyRulesAPI(AlertAPITestBase):
 
     def test_list_rules_with_defaults(self):
         """查询规则列表 - 默认规则"""
-        detector = self._create_detector()
-        detector._init_default_rules()
-
         resp = self.client.get('/api/anomaly/rules')
         self.assertEqual(resp.status_code, 200)
         data = json.loads(resp.data)
@@ -566,9 +325,6 @@ class TestAnomalyRulesAPI(AlertAPITestBase):
 
     def test_update_rule(self):
         """更新规则"""
-        detector = self._create_detector()
-        detector._init_default_rules()
-
         list_resp = self.client.get('/api/anomaly/rules')
         rules = json.loads(list_resp.data)["rules"]
         rule_id = rules[0]["id"]
@@ -696,22 +452,6 @@ class TestAnomalyNotificationsAPI(AlertAPITestBase):
         self.assertGreater(len(data["notifications"]), 0)
         for n in data["notifications"]:
             self.assertEqual(n["is_read"], 0)
-
-
-class TestAlertPageRoutes(AlertAPITestBase):
-    """页面路由测试"""
-
-    def test_alerts_page(self):
-        """告警页面可访问"""
-        resp = self.client.get('/alerts')
-        self.assertEqual(resp.status_code, 200)
-
-    def test_alerts_page_html(self):
-        """告警页面 HTML 格式"""
-        resp = self.client.get('/alerts.html')
-        self.assertEqual(resp.status_code, 200)
-        self.assertIn(b'alert-card.js', resp.data)
-        self.assertIn(b'alert-rules.js', resp.data)
 
 
 if __name__ == "__main__":

@@ -183,11 +183,24 @@ class ArthasConnection:
             self.target.arthas_http_port,
         )
 
+        def _abort_stale_port_forward(reason: str) -> Tuple[bool, str]:
+            rc = self._pf_proc.returncode if self._pf_proc else None
+            failed_port = self.local_port
+            self._stop_port_forward()
+            self._release_port(failed_port)
+            self.local_port = 0
+            log.error("%s (rc=%s) for local port %d; port is likely held by another host process", reason, rc, failed_port)
+            return False, f"port-forward 进程已退出 (rc={rc})，{reason}，本地端口 {failed_port} 可能被其他进程占用"
+
         # Wait for TCP port to accept connections (up to 15s)
         deadline = time.monotonic() + 15
         while time.monotonic() < deadline:
+            if self._pf_proc.poll() is not None:
+                return _abort_stale_port_forward("kubectl exited before the port accepted connections")
             try:
                 with socket.create_connection(("127.0.0.1", self.local_port), timeout=1):
+                    if self._pf_proc.poll() is not None:
+                        return _abort_stale_port_forward("kubectl exited; refusing a foreign listener")
                     return True, f"port-forward 就绪: 本地:{self.local_port} → Pod:{self.target.arthas_http_port}"
             except OSError:
                 time.sleep(0.5)

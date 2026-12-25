@@ -529,7 +529,7 @@ class AppConfig:
     """应用配置"""
     debug: bool = False
     host: str = "0.0.0.0"
-    port: int = 5000
+    port: int = 5005
     database: DatabaseConfig = None
     agent: AgentConfig = None
 
@@ -573,12 +573,12 @@ class ConfigManager:
 
 | 文档类型 | 存放位置 | 说明 |
 |---------|---------|------|
-| **架构文档** | `docs/superpowers/specs/` | 系统架构设计 |
-| **实施计划** | `docs/superpowers/plans/` | 项目实施计划 |
-| **评审报告** | `docs/superpowers/review/` | 架构评审记录 |
-| **API文档** | `docs/api/` | API接口文档 |
-| **用户手册** | `docs/user/` | 用户使用手册 |
-| **运维手册** | `docs/ops/` | 运维操作手册 |
+| **架构文档** | `docs/specs/`（active 权威）；历史 `docs/archive/specs/` 已于 2026-08-02 清空，备份见仓库根 `_docs_archive_backup_20260802.tar.gz` | 系统架构设计 |
+| **实施计划** | `docs/specs/`（active 权威）；历史 `docs/archive/plans/` 已于 2026-08-02 清空 | 项目实施计划 |
+| **评审报告** | 历史 `docs/archive/review/` 已于 2026-08-02 清空 | 架构评审记录 |
+| **API文档** | `docs/specs/` | API 接口设计，以 `docs/specs/07-api-design.md` 为权威 |
+| **用户手册** | `docs/references/` | 用户使用说明，暂无独立目录，统一归入 references |
+| **运维手册** | `docs/references/` | 运维操作说明，暂无独立目录，统一归入 references；部署见 `docs/references/deployment-guide.md` |
 
 ### 4.2 文档模板
 

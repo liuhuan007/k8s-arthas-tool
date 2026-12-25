@@ -3,10 +3,8 @@
 <head>
     <meta charset="UTF-8">
     <title>告警中心 - K8s Arthas Tool</title>
-    <script>
-    (function(){try{if(localStorage.getItem('ops_ui_theme')==='devops')document.documentElement.setAttribute('data-ops-theme','devops');}catch(e){}})();
-    </script>
-    <link rel="stylesheet" href="css/app.css?v=20260619c">
+    <script src="js/theme-init.js"></script>
+<link rel="stylesheet" href="css/app.css?v=20260619c">
     <style>
         /* ── 告警中心页面样式 ─────────────────────────────────────── */
         body {
@@ -23,8 +21,8 @@
             flex: 1;
             overflow: auto;
             padding: 18px;
-            background: radial-gradient(circle at 18% 10%, rgba(0, 122, 255, 0.06), transparent 28%),
-                        radial-gradient(circle at 88% 0%, rgba(0, 92, 196, 0.05), transparent 26%);
+            background: radial-gradient(circle at 18% 10%, var(--soft-bg), transparent 28%),
+                        radial-gradient(circle at 88% 0%, var(--hover-bg), transparent 26%);
         }
         .alerts-page::-webkit-scrollbar { width: 6px; }
         .alerts-page::-webkit-scrollbar-thumb { background: var(--ln2); border-radius: 3px; }
@@ -36,10 +34,10 @@
             gap: 16px;
             padding: 18px 20px;
             margin-bottom: 14px;
-            border: 1px solid rgba(0, 122, 255, 0.15);
+            border: 1px solid var(--ln);
             border-radius: 14px;
-            background: linear-gradient(135deg, rgba(16, 22, 31, 0.96), rgba(20, 28, 40, 0.82));
-            box-shadow: 0 18px 50px rgba(0, 0, 0, 0.18);
+            background: linear-gradient(135deg, var(--bg1), var(--bg2));
+            box-shadow: var(--shadow);
         }
         .alerts-kicker {
             font-size: 9px;
@@ -81,7 +79,7 @@
             border: 1px solid var(--ln);
             border-radius: 10px;
             padding: 14px 16px;
-            background: rgba(16, 22, 31, 0.88);
+            background: var(--bg1);
             text-align: center;
         }
         .alert-stat-card .stat-num {
@@ -97,10 +95,10 @@
             text-transform: uppercase;
             letter-spacing: 1px;
         }
-        .stat-emergency .stat-num { color: #FF3B30; }
-        .stat-critical .stat-num { color: #FF9500; }
-        .stat-warning .stat-num  { color: #FFD60A; }
-        .stat-info .stat-num     { color: #007AFF; }
+        .stat-emergency .stat-num { color: var(--err); }
+        .stat-critical .stat-num { color: var(--err); }
+        .stat-warning .stat-num  { color: var(--warn); }
+        .stat-info .stat-num     { color: var(--a); }
 
         /* 内容区域：左右分栏 */
         .alerts-content {
@@ -119,8 +117,8 @@
         .alert-panel {
             border: 1px solid var(--ln);
             border-radius: 12px;
-            background: rgba(16, 22, 31, 0.88);
-            box-shadow: 0 12px 34px rgba(0, 0, 0, 0.16);
+            background: var(--bg1);
+            box-shadow: var(--shadow);
             overflow: hidden;
             display: flex;
             flex-direction: column;
@@ -131,7 +129,7 @@
             justify-content: space-between;
             padding: 12px 14px;
             border-bottom: 1px solid var(--ln);
-            background: linear-gradient(180deg, rgba(255, 255, 255, 0.025), transparent);
+            background: linear-gradient(180deg, var(--bg2), transparent);
         }
         .alert-panel-title {
             font-size: 13px;
@@ -177,12 +175,12 @@
             align-items: flex-start;
             gap: 10px;
             padding: 10px 14px;
-            border-bottom: 1px solid rgba(30, 45, 66, 0.5);
+            border-bottom: 1px solid var(--ln);
             cursor: default;
             transition: background 0.15s;
         }
         .event-item:hover {
-            background: rgba(0, 122, 255, 0.04);
+            background: var(--hover-bg);
         }
         .event-severity-dot {
             width: 8px;
@@ -191,10 +189,10 @@
             flex-shrink: 0;
             margin-top: 5px;
         }
-        .event-severity-dot.info     { background: #007AFF; box-shadow: 0 0 6px #007AFF; }
-        .event-severity-dot.warning  { background: #FFD60A; box-shadow: 0 0 6px #FFD60A; }
-        .event-severity-dot.critical { background: #FF9500; box-shadow: 0 0 6px #FF9500; }
-        .event-severity-dot.emergency { background: #FF3B30; box-shadow: 0 0 6px #FF3B30; }
+        .event-severity-dot.info     { background: var(--a); box-shadow: 0 0 6px var(--a); }
+        .event-severity-dot.warning  { background: var(--warn); box-shadow: 0 0 6px var(--warn); }
+        .event-severity-dot.critical { background: var(--err); box-shadow: 0 0 6px var(--err); }
+        .event-severity-dot.emergency { background: var(--err); box-shadow: 0 0 6px var(--err); }
 
         .event-info { flex: 1; min-width: 0; }
         .event-title {
@@ -234,9 +232,9 @@
             transition: all 0.15s;
         }
         .event-actions button:hover {
-            border-color: var(--a5);
-            color: var(--a5);
-            background: rgba(255, 59, 48, 0.08);
+            border-color: var(--err);
+            color: var(--err);
+            background: var(--err-soft);
         }
 
         /* 分页 */
@@ -276,15 +274,15 @@
             align-items: flex-start;
             gap: 10px;
             padding: 10px 14px;
-            border-bottom: 1px solid rgba(30, 45, 66, 0.5);
+            border-bottom: 1px solid var(--ln);
             cursor: pointer;
             transition: background 0.15s;
         }
         .notif-item:hover {
-            background: rgba(0, 122, 255, 0.04);
+            background: var(--hover-bg);
         }
         .notif-item.unread {
-            background: rgba(0, 122, 255, 0.06);
+            background: var(--soft-bg);
         }
         .notif-content {
             flex: 1;
@@ -352,9 +350,9 @@
             color: var(--a);
         }
         .btn-alert.primary {
-            background: linear-gradient(135deg, var(--a), #4DA3FF);
-            border-color: rgba(77, 163, 255, 0.55);
-            color: #fff;
+            background: linear-gradient(135deg, var(--a), var(--a2));
+            border-color: var(--a2);
+            color: var(--on-accent);
             font-weight: 700;
         }
         .btn-alert.primary:hover {
@@ -398,10 +396,10 @@
             font-weight: 700;
             line-height: 1;
         }
-        .badge-red { background: #FF3B30; color: #fff; }
-        .badge-orange { background: #FF9500; color: #000; }
-        .badge-yellow { background: #FFD60A; color: #000; }
-        .badge-blue { background: #007AFF; color: #fff; }
+        .badge-info { background: var(--a); color: var(--on-accent); }
+        .badge-warning { background: var(--warn); color: var(--on-accent); }
+        .badge-critical,
+        .badge-emergency { background: var(--err); color: var(--on-accent); }
 
         /* 规则卡片 */
         .rule-item {
@@ -410,7 +408,7 @@
             justify-content: space-between;
             gap: 10px;
             padding: 10px 14px;
-            border-bottom: 1px solid rgba(30, 45, 66, 0.5);
+            border-bottom: 1px solid var(--ln);
         }
         .rule-info { flex: 1; min-width: 0; }
         .rule-name {
@@ -426,7 +424,7 @@
         .rule-metric {
             font-size: 10px;
             color: var(--a);
-            background: rgba(0, 122, 255, 0.08);
+            background: var(--soft-bg);
             padding: 2px 6px;
             border-radius: 4px;
             display: inline-block;
@@ -444,8 +442,8 @@
             flex-shrink: 0;
         }
         .rule-toggle.on {
-            background: var(--a3);
-            border-color: var(--a3);
+            background: var(--ok);
+            border-color: var(--ok);
         }
         .rule-toggle::after {
             content: '';
@@ -455,7 +453,7 @@
             width: 14px;
             height: 14px;
             border-radius: 50%;
-            background: #fff;
+            background: var(--on-accent);
             transition: transform 0.2s;
         }
         .rule-toggle.on::after {
@@ -471,7 +469,7 @@
             display: none;
             position: fixed;
             top: 0; left: 0; right: 0; bottom: 0;
-            background: rgba(0, 0, 0, 0.6);
+            background: var(--scrim);
             z-index: 1000;
             align-items: center;
             justify-content: center;
@@ -484,7 +482,7 @@
             padding: 20px;
             width: 420px;
             max-width: 90vw;
-            box-shadow: 0 20px 60px rgba(0, 0, 0, 0.5);
+            box-shadow: var(--shadow);
         }
         .modal-title {
             font-size: 14px;

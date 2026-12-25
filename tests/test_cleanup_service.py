@@ -138,8 +138,13 @@ class TestCleanupService(unittest.TestCase):
         self.assertIn('timedelta(days=', self.source)
 
     def test_log_cleanup_deletes_records(self):
-        """测试日志清理删除数据库记录"""
-        self.assertIn("db.delete('profiler_logs'", self.source)
+        """测试日志清理删除数据库记录
+
+        注意: 项目中不存在独立的 profiler_logs 表, 采样日志实际存储在
+        profiler_tasks 表中(见 server.py 的 clear_profiler_logs 路由),
+        因此 log 清理逻辑直接清理 profiler_tasks。
+        """
+        self.assertIn('db.delete("profiler_tasks"', self.source)
 
     # ── 磁盘监控逻辑 ───────────────────────────────────────────────
 

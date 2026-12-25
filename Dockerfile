@@ -1,39 +1,53 @@
-FROM python:3.11
+FROM python:3.11-slim
 
 WORKDIR /app
 
-# 安装 kubectl
-RUN apt-get update && apt-get install -y curl && \
-    curl -LO "https://dl.k8s.io/release/$(curl -L -s https://dl.k8s.io/release/stable.txt)/bin/linux/amd64/kubectl" && \
-    chmod +x kubectl && mv kubectl /usr/local/bin/ && \
-    apt-get clean && rm -rf /var/lib/apt/lists/*
+ARG INSTALL_AGENTSCOPE=false
+# Pinned so image builds are reproducible; bump deliberately and re-run release gates.
+ARG KUBECTL_VERSION=v1.36.3
 
-# 安装 Python 依赖
-COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates curl \
+    && curl -fsSLo /usr/local/bin/kubectl "https://dl.k8s.io/release/${KUBECTL_VERSION}/bin/linux/amd64/kubectl" \
+    && curl -fsSLo /tmp/kubectl.sha512 "https://dl.k8s.io/release/${KUBECTL_VERSION}/bin/linux/amd64/kubectl.sha512" \
+    && echo "$(cat /tmp/kubectl.sha512)  /usr/local/bin/kubectl" | sha512sum -c - \
+    && rm -f /tmp/kubectl.sha512 \
+    && chmod 0755 /usr/local/bin/kubectl \
+    && rm -rf /var/lib/apt/lists/*
 
-# 复制项目文件（新的目录结构）
-COPY server.py ./
+COPY requirements-lock.txt requirements-agentscope.txt ./
+RUN python -m pip install --no-cache-dir -r requirements-lock.txt \
+    && if [ "$INSTALL_AGENTSCOPE" = "true" ]; then \
+         python -m pip install --no-cache-dir -r requirements-agentscope.txt; \
+       fi
+
+COPY server.py rbac.yaml ./
 COPY api ./api
 COPY models ./models
 COPY services ./services
 COPY backend ./backend
 COPY static ./static
-COPY openspec ./openspec
-COPY config ./config
-COPY rbac.yaml ./
+COPY tools ./tools
+COPY data/config ./data/config
 
-# 创建输出目录
-RUN mkdir -p profiler_output
+RUN addgroup --system arthas \
+    && adduser --system --ingroup arthas --home /app arthas \
+    && mkdir -p /app/data/db /app/data/profiler \
+    && chown -R arthas:arthas /app/data
 
-ENV ARTHAS_HOST=0.0.0.0
-ENV ARTHAS_PORT=5005
+ENV ARTHAS_HOST=0.0.0.0 \
+    ARTHAS_PORT=5005 \
+    DB_FILE=/app/data/db/arthas.db \
+    OUTPUT_DIR=/app/data/profiler \
+    CONFIG_DIR=/app/data/config \
+    AGENT_ROLE_RUNTIME=builtin \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1
 
+USER arthas
 EXPOSE 5005
 
-# 健康检查
-HEALTHCHECK --interval=30s --timeout=5s --retries=3 \
-    CMD curl -f http://localhost:5005/api/health || exit 1
+HEALTHCHECK --interval=15s --timeout=5s --start-period=30s --retries=5 \
+    CMD curl -fsS http://localhost:5005/api/health >/dev/null || exit 1
 
-# 服务端同时 serve 静态文件
-CMD python server.py --host ${ARTHAS_HOST} --port ${ARTHAS_PORT}
+CMD ["python", "server.py", "--host", "0.0.0.0", "--port", "5005"]

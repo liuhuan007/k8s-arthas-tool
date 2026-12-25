@@ -37,57 +37,54 @@ class TaskLogsCleanupService:
         """清理过期的 task_logs"""
         try:
             retention_days = int(get_cleanup_config('task_logs.retention_days', '30'))
-            
-            # 1. 查询过期日志数量
+
             count_result = db.fetch_one(
                 """
-                SELECT COUNT(*) as cnt FROM task_logs 
-                WHERE is_archived = 0 
-                  AND finished_at < datetime('now', '-' || ? || ' days')
+                SELECT COUNT(*) as cnt FROM task_logs
+                WHERE finished_at < datetime('now', '-' || ? || ' days')
+                  AND status NOT IN ('pending', 'running', 'starting')
                 """,
                 (retention_days,)
             )
             expired_count = count_result['cnt'] if count_result else 0
-            
+
             if expired_count == 0:
                 log.info("没有过期的 task_logs 需要清理")
                 return
-            
+
             log.info("发现 %d 条过期的 task_logs，开始归档...", expired_count)
-            
-            # 2. 归档到历史表
-            db.execute(
-                """
-                INSERT OR IGNORE INTO task_logs_archive 
-                SELECT *, CURRENT_TIMESTAMP as archived_at
-                FROM task_logs 
-                WHERE is_archived = 0 
-                  AND finished_at < datetime('now', '-' || ? || ' days')
-                """,
-                (retention_days,)
-            )
-            
-            # 3. 标记为已归档
-            db.execute(
-                """
-                UPDATE task_logs SET is_archived = 1 
-                WHERE is_archived = 0 
-                  AND finished_at < datetime('now', '-' || ? || ' days')
-                """,
-                (retention_days,)
-            )
-            
-            # 4. 删除已归档的旧日志（可选，保留 is_archived=1 的记录用于查询）
-            # db.execute(
-            #     """
-            #     DELETE FROM task_logs 
-            #     WHERE is_archived = 1 
-            #       AND finished_at < datetime('now', '-' || ? || ' days')
-            #     """,
-            #     (retention_days,)
-            # )
-            
-            # 5. 清理孤立的 arthas_command_logs（独立清理）
+
+            with db.connection() as connection:
+                connection.execute(
+                    """
+                    INSERT OR REPLACE INTO task_logs_archive (
+                        id, task_id, capability_id, user_id, session_id, plan_step_id,
+                        action_id, status, execution_mode, execution_type, target_json,
+                        params_json, result_json, exit_code, duration_ms, started_at,
+                        finished_at, error_message, log_path, connection_snapshot_json,
+                        capability_snapshot_json, created_at, archived_at
+                    )
+                    SELECT
+                        id, task_id, capability_id, user_id, session_id, plan_step_id,
+                        action_id, status, execution_mode, execution_type, target_json,
+                        params_json, result_json, exit_code, duration_ms, started_at,
+                        finished_at, error_message, log_path, connection_snapshot_json,
+                        capability_snapshot_json, created_at, CURRENT_TIMESTAMP
+                    FROM task_logs
+                    WHERE finished_at < datetime('now', '-' || ? || ' days')
+                      AND status NOT IN ('pending', 'running', 'starting')
+                    """,
+                    (retention_days,)
+                )
+                connection.execute(
+                    """
+                    DELETE FROM task_logs
+                    WHERE finished_at < datetime('now', '-' || ? || ' days')
+                      AND status NOT IN ('pending', 'running', 'starting')
+                    """,
+                    (retention_days,)
+                )
+
             arthas_retention_days = int(get_cleanup_config('arthas_command_logs.retention_days', '30'))
             db.execute(
                 """
@@ -107,32 +104,30 @@ class TaskLogsCleanupService:
         """清理旧的归档日志"""
         try:
             retention_days = int(get_cleanup_config('task_logs_archive.retention_days', '365'))
-            
-            # 查询过期归档数量
+
             count_result = db.fetch_one(
                 """
                 SELECT COUNT(*) as cnt FROM task_logs_archive
-                WHERE archived_at < datetime('now', '-' || ? || ' days')
+                WHERE COALESCE(archived_at, finished_at) < datetime('now', '-' || ? || ' days')
                 """,
                 (retention_days,)
             )
             expired_count = count_result['cnt'] if count_result else 0
-            
+
             if expired_count == 0:
                 log.info("没有过期的归档日志需要清理")
                 return
-            
+
             log.info("发现 %d 条过期的归档日志，开始清理...", expired_count)
-            
-            # 删除过期归档
+
             db.execute(
                 """
                 DELETE FROM task_logs_archive
-                WHERE archived_at < datetime('now', '-' || ? || ' days')
+                WHERE COALESCE(archived_at, finished_at) < datetime('now', '-' || ? || ' days')
                 """,
                 (retention_days,)
             )
-            
+
             log.info("归档日志清理完成，删除 %d 条记录", expired_count)
             
         except Exception as e:
@@ -141,14 +136,12 @@ class TaskLogsCleanupService:
     def get_cleanup_stats(self) -> dict:
         """获取清理统计信息"""
         try:
-            active_logs = db.fetch_one("SELECT COUNT(*) as cnt FROM task_logs WHERE is_archived = 0")
-            archived_logs = db.fetch_one("SELECT COUNT(*) as cnt FROM task_logs WHERE is_archived = 1")
-            archive_total = db.fetch_one("SELECT COUNT(*) as cnt FROM task_logs_archive")
-            
+            active_logs = db.fetch_one("SELECT COUNT(*) as cnt FROM task_logs")
+            archived_logs = db.fetch_one("SELECT COUNT(*) as cnt FROM task_logs_archive")
+
             return {
                 'active_logs': active_logs['cnt'] if active_logs else 0,
                 'archived_logs': archived_logs['cnt'] if archived_logs else 0,
-                'archive_total': archive_total['cnt'] if archive_total else 0,
                 'retention_days': int(get_cleanup_config('task_logs.retention_days', '30')),
                 'archive_retention_days': int(get_cleanup_config('task_logs_archive.retention_days', '365')),
             }

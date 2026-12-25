@@ -148,7 +148,7 @@
       + '<h3>' + _esc(capName || '诊断执行') + '</h3>'
       + '<div class="exec-progress-body" id="execProgressBody">'
       + '<div style="display:flex;align-items:center;gap:12px;padding:24px 0">'
-      + '<div class="spinner" style="width:24px;height:24px;border:3px solid rgba(0,122,255,.2);border-top-color:var(--a);border-radius:50%;animation:spin 1s linear infinite"></div>'
+      + '<div class="spinner" style="width:24px;height:24px;border:3px solid color-mix(in srgb,var(--a) 20%,transparent);border-top-color:var(--a);border-radius:50%;animation:spin 1s linear infinite"></div>'
       + '<span style="color:var(--tx2)">正在执行，请稍候...</span>'
       + '</div>'
       + '</div>'
@@ -187,11 +187,11 @@
     }
 
     body.innerHTML = '<div style="display:flex;align-items:center;gap:12px;margin-bottom:12px">'
-      + '<div class="spinner" style="width:20px;height:20px;border:3px solid rgba(0,122,255,.2);border-top-color:var(--a);border-radius:50%;animation:spin 1s linear infinite"></div>'
+      + '<div class="spinner" style="width:20px;height:20px;border:3px solid color-mix(in srgb,var(--a) 20%,transparent);border-top-color:var(--a);border-radius:50%;animation:spin 1s linear infinite"></div>'
       + '<span style="font-size:13px;color:var(--tx)">执行中...</span>'
       + (duration ? '<span style="font-size:11px;color:var(--tx3);margin-left:auto">已耗时 ' + duration + '</span>' : '')
       + '</div>'
-      + (run.error_message ? '<div style="padding:8px 12px;background:rgba(255,59,48,.06);border:1px solid rgba(255,59,48,.2);border-radius:6px;font-size:11px;color:var(--a5);margin-bottom:8px">' + _esc(run.error_message) + '</div>' : '')
+      + (run.error_message ? '<div style="padding:8px 12px;background:var(--err-soft);border:1px solid color-mix(in srgb,var(--err) 20%,transparent);border-radius:6px;font-size:11px;color:color-mix(in srgb,var(--a5) 90%,var(--tx));margin-bottom:8px">' + _esc(run.error_message) + '</div>' : '')
       + stepsHtml;
   }
 

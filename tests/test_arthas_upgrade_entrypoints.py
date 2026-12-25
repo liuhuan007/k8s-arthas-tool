@@ -69,6 +69,11 @@ class TestArthasUpgradeEntrypoints(unittest.TestCase):
         self.assertIn('/runtime[：:]\\s*(\\w+)/i', extract_block)
         self.assertNotIn('/(java|node|python|go|unknown)/i', extract_block)
 
+    def test_error_notification_accepts_plain_error_message(self):
+        self.assertIn("if (typeof errorCode === 'string' && !ErrorMessages[errorCode])", self.error_js)
+        self.assertIn("details: context.details || errorMessage", self.error_js)
+        self.assertIn("message: context.message || errorMessage", self.error_js)
+
 
 if __name__ == '__main__':
     unittest.main()

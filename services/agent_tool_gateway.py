@@ -17,6 +17,18 @@ import logging
 from typing import Optional, Dict, Any, List, Callable
 from datetime import datetime
 
+from services.agent_harness.entry_safety import GOVERNED_ACTION_REQUIRED
+
+
+def _retired_arthas_command_result() -> Dict[str, Any]:
+    return {
+        "success": False,
+        "error": "Direct Arthas command execution is retired; use the governed diagnosis action chain.",
+        "reason_code": GOVERNED_ACTION_REQUIRED,
+        "status_code": 410,
+    }
+
+
 log = logging.getLogger(__name__)
 
 
@@ -29,15 +41,12 @@ class AgentToolGateway:
         self.tools: Dict[str, Dict[str, Any]] = {}
         self._register_default_tools()
 
-    def _get_connection(self, connection_id: str, user_id: int = None):
-        """获取当前用户有权访问的活跃 Arthas 连接"""
+    def _get_connection(self, connection_id: str):
+        """获取活跃的 Arthas 连接"""
         try:
-            from backend.app_context import get_connection_entry
-            entry = get_connection_entry(connection_id)
-            if not entry:
-                return None
-            if not self._is_admin(user_id) and entry.get('user_id') != user_id:
-                return None
+            from backend.app_context import connections, connections_lock
+            with connections_lock:
+                entry = connections.get(connection_id)
             if entry and entry.get('conn'):
                 conn = entry['conn']
                 # 验证连接是否存活
@@ -45,42 +54,7 @@ class AgentToolGateway:
                     return conn
             return None
         except Exception:
-            log.exception("Failed to authorize Agent connection access")
             return None
-
-    def _is_admin(self, user_id: int = None) -> bool:
-        if not user_id:
-            return False
-        user = self.db.fetch_one(
-            'SELECT is_admin FROM users WHERE id = ?',
-            (user_id,)
-        )
-        return bool(user and user.get('is_admin'))
-
-    def _check_connection_access(self, connection_id: str, user_id: int) -> bool:
-        try:
-            from backend.app_context import get_connection_entry
-            entry = get_connection_entry(connection_id)
-            if not entry:
-                return False
-            return self._is_admin(user_id) or entry.get('user_id') == user_id
-        except Exception:
-            log.exception("Failed to authorize Agent connection access")
-            return False
-
-    def _log_security_event(self, tool_name: str, user_id: int,
-                            outcome: str, reason: str) -> None:
-        try:
-            from services.audit_service import AuditService
-            AuditService.log_event(
-                user_id,
-                action=f"agent_tool:{tool_name}",
-                resource_type='agent_tool',
-                resource_id=tool_name,
-                details=json.dumps({"outcome": outcome, "reason": reason})
-            )
-        except Exception:
-            log.exception("Failed to record Agent tool security event: %s", tool_name)
 
     def _register_default_tools(self):
         """注册默认工具"""
@@ -299,51 +273,22 @@ class AgentToolGateway:
     def execute_tool(self, tool_name: str, params: Dict[str, Any],
                     user_id: int = None, context: Dict[str, Any] = None) -> Dict[str, Any]:
         """执行工具"""
+        if tool_name == 'execute_arthas_command':
+            return _retired_arthas_command_result()
+
         tool = self.tools.get(tool_name)
         if not tool:
             return {"success": False, "error": f"Tool '{tool_name}' not found"}
 
-        if not user_id:
-            self._log_security_event(
-                tool_name, None, "denied", "missing_authenticated_user")
-            return {"success": False, "error": "Authenticated user is required"}
-
         # 检查权限
-        risk_level = tool.get('risk_level', 'low')
-        if tool_name == 'start_profiler':
-            task_type = params.get('type', 'cpu')
-            raw_duration = params.get('duration', 60)
-            if isinstance(raw_duration, bool):
-                return {"success": False, "error": "Profiler duration must be an integer"}
-            try:
-                duration = int(raw_duration)
-            except (TypeError, ValueError):
-                return {"success": False, "error": "Profiler duration must be an integer"}
-            if duration < 0 or duration > 1800:
-                return {"success": False, "error": "Profiler duration must be between 0 and 1800 seconds"}
-            if task_type == 'heapdump' or duration > 120:
-                self._log_security_event(
-                    tool_name, user_id, "denied", "human_confirmation_required")
-                return {
-                    "success": False,
-                    "error": "Heap Dump and sampling over 120 seconds require per-run confirmation in the UI",
-                    "requires_confirmation": True,
-                }
-        if not self._check_permission(tool_name, user_id, risk_level=risk_level):
-            self._log_security_event(
-                tool_name, user_id, "denied", "tool_permission_denied")
-            return {"success": False, "error": "Permission denied"}
-
-        context = context or {}
-        connection_id = params.get('connection_id') or context.get('connection_id')
-        if connection_id and not self._check_connection_access(connection_id, user_id):
-            self._log_security_event(
-                tool_name, user_id, "denied", "connection_access_denied")
+        if not self._check_permission(tool_name, user_id):
             return {"success": False, "error": "Permission denied"}
 
         # 执行工具
         try:
-            result = tool['handler'](params, context)
+            handler_context = dict(context or {})
+            handler_context['user_id'] = user_id
+            result = tool['handler'](params, handler_context)
 
             # 记录审计日志
             self._log_audit(tool_name, params, user_id, context)
@@ -351,52 +296,71 @@ class AgentToolGateway:
             return {"success": True, "result": result}
         except Exception as e:
             log.error(f"Tool execution failed: {tool_name}, error: {e}")
-            self._log_security_event(tool_name, user_id, "failed", str(e))
             return {"success": False, "error": str(e)}
 
     def get_tool_definitions(self) -> List[Dict[str, Any]]:
-        """获取工具定义（供 Agent 使用）"""
+        """获取兼容工具定义，不暴露执行 handler。"""
+        return self.get_sanitized_tool_metadata()
+
+    def get_sanitized_tool_metadata(self) -> List[Dict[str, Any]]:
+        """返回只读工具元数据；执行仍必须通过受控网关。"""
         definitions = []
         for name, tool in self.tools.items():
             definitions.append({
+                "id": name,
+                "source": "platform_tool",
                 "name": name,
                 "description": tool["description"],
-                "parameters": tool["parameters"]
+                "category": "platform",
+                "version": "1",
+                "status": "available",
+                "parameters": json.loads(json.dumps(tool["parameters"])),
+                "parameters_schema": json.loads(json.dumps(tool["parameters"])),
+                "evidence_expectation": ["task_log"],
+                "risk_level": tool.get("risk_level", "low"),
             })
         return definitions
 
-    def _check_permission(self, tool_name: str, user_id: int = None,
-                          risk_level: str = None) -> bool:
+    def _check_permission(self, tool_name: str, user_id: int = None) -> bool:
         """检查权限：high 风险工具仅 admin 可用"""
         tool = self.tools.get(tool_name)
         if not tool:
             return False
-        risk_level = risk_level or tool.get('risk_level', 'low')
+        risk_level = tool.get('risk_level', 'low')
         if risk_level != 'high':
             return True
+        if not user_id:
+            return False
         try:
-            return self._is_admin(user_id)
+            from models.db import db
+            user = db.fetch_one('SELECT is_admin FROM users WHERE id = ?', (user_id,))
+            return bool(user and user.get('is_admin'))
         except Exception:
             return False
 
     def _log_audit(self, tool_name: str, params: Dict[str, Any],
                   user_id: int = None, context: Dict[str, Any] = None):
         """记录审计日志"""
-        from services.audit_service import AuditService
-        AuditService.log_event(
-            user_id,
-            action=f"agent_tool:{tool_name}",
-            resource_type='agent_tool',
-            resource_id=tool_name,
-            details=json.dumps({
-                "params": params,
-                "context": context
-            })
-        )
+        try:
+            from services.audit_service import AuditService
+            AuditService._log_raw(
+                user_id,
+                f"agent_tool:{tool_name}",
+                "agent_tool",
+                tool_name,
+                json.dumps({
+                    "params": params,
+                    "user_id": user_id,
+                    "context": context,
+                }, ensure_ascii=False),
+            )
+        except Exception as exc:
+            log.warning("Agent tool audit failed for %s: %s", tool_name, exc)
 
     def _execute_capability(self, params: Dict[str, Any], context: Dict[str, Any]) -> Any:
-        """执行诊断能力"""
-        from services.workflow_engine import get_workflow_engine
+        """委托受管治理链；网关自身不再运行模拟 Workflow Engine。"""
+        from api.task_center import GovernedExecutionError, governed_capability_execution
+        from services.user_service import UserService
 
         capability_id = params.get('capability_id')
         skill_params = params.get('params', {})
@@ -408,24 +372,24 @@ class AgentToolGateway:
         if not connection_id:
             raise ValueError("connection_id is required in context")
 
-        engine = get_workflow_engine()
-        run_id = engine.execute_skill(
-            capability_id=capability_id,
-            params=skill_params,
-            connection_id=connection_id,
-            user_id=user_id
-        )
+        user = UserService.get_by_id(user_id) if user_id else None
+        if user is None:
+            raise PermissionError("no authenticated identity for capability execution")
 
-        return {"run_id": run_id}
+        try:
+            body, _status = governed_capability_execution(capability_id, connection_id, skill_params, user)
+        except GovernedExecutionError as exc:
+            raise ValueError(str(exc)) from exc
+        return body
 
     def _get_pod_status(self, params: Dict[str, Any], context: Dict[str, Any]) -> Any:
         """获取Pod状态"""
-        connection_id = params.get('connection_id')
+        connection_id = params.get('connection_id') or context.get('connection_id')
         detail = params.get('detail', 'basic')
         if not connection_id:
             raise ValueError("connection_id is required")
 
-        conn = self._get_connection(connection_id, context.get('user_id'))
+        conn = self._get_connection(connection_id)
         if not conn:
             return {"error": f"连接 {connection_id} 不可用"}
 
@@ -452,11 +416,11 @@ class AgentToolGateway:
 
     def _get_pod_metrics(self, params: Dict[str, Any], context: Dict[str, Any]) -> Any:
         """获取Pod指标"""
-        connection_id = params.get('connection_id')
+        connection_id = params.get('connection_id') or context.get('connection_id')
         if not connection_id:
             raise ValueError("connection_id is required")
 
-        conn = self._get_connection(connection_id, context.get('user_id'))
+        conn = self._get_connection(connection_id)
         if not conn:
             return {"error": f"连接 {connection_id} 不可用"}
 
@@ -513,8 +477,7 @@ class AgentToolGateway:
             (connection_id,)
         )
 
-        if not connection or not self._check_connection_access(
-                connection_id, context.get('user_id')):
+        if not connection:
             return {"error": f"Connection {connection_id} not found"}
 
         return {
@@ -533,14 +496,27 @@ class AgentToolGateway:
         if not run_id:
             raise ValueError("run_id is required")
 
-        run = self.db.fetch_one(
-            "SELECT * FROM task_logs WHERE id = ?",
-            (run_id,)
-        )
-
         user_id = context.get('user_id')
-        if not run or (
-                run.get('user_id') != user_id and not self._is_admin(user_id)):
+        if not user_id:
+            raise PermissionError('authenticated user is required')
+
+        user = self.db.fetch_one(
+            'SELECT role FROM users WHERE id = ?', (user_id,),
+        )
+        is_admin = bool(user and user.get('role') == 'admin')
+
+        if is_admin:
+            run = self.db.fetch_one(
+                "SELECT * FROM task_logs WHERE id = ?",
+                (run_id,)
+            )
+        else:
+            run = self.db.fetch_one(
+                "SELECT * FROM task_logs WHERE id = ? AND user_id = ?",
+                (run_id, user_id)
+            )
+
+        if not run:
             return {"error": f"Execution {run_id} not found"}
 
         # 获取步骤日志
@@ -549,62 +525,40 @@ class AgentToolGateway:
             (run_id,)
         )
 
+        def parse_json(value: Any, default: Any) -> Any:
+            if isinstance(value, (dict, list)):
+                return value
+            try:
+                return json.loads(value or '')
+            except (TypeError, json.JSONDecodeError):
+                return default
+
         return {
             "run_id": run["id"],
             "status": run["status"],
+            "execution_type": run.get("execution_type"),
+            "exit_code": run.get("exit_code"),
             "started_at": run.get("started_at"),
             "finished_at": run.get("finished_at"),
             "error_message": run.get("error_message"),
+            "log_path": run.get("log_path"),
+            "result": parse_json(run.get("result_json"), {}),
             "steps": [
                 {
                     "step_number": s["step_number"],
                     "step_name": s.get("step_name"),
                     "status": s["status"],
-                    "output": s.get("output")
+                    "result": parse_json(s.get("result_json"), {}),
+                    "log_path": s.get("log_path"),
+                    "evidence_refs": parse_json(s.get("evidence_refs_json"), []),
                 }
                 for s in steps
             ]
         }
 
     def _execute_arthas_command(self, params: Dict[str, Any], context: Dict[str, Any]) -> Any:
-        """执行 Arthas 命令"""
-        command = params.get('command')
-        connection_id = params.get('connection_id')
-
-        if not command:
-            raise ValueError("command is required")
-        if not connection_id:
-            raise ValueError("connection_id is required")
-
-        # 命令安全校验
-        forbidden = ["redefine", "retransform", "ognl", "reset", "shutdown"]
-        cmd_name = command.split()[0].lower()
-        if cmd_name in forbidden:
-            return {"error": f"Forbidden command: {cmd_name}"}
-
-        conn = self._get_connection(connection_id, context.get('user_id'))
-        if not conn:
-            return {"error": f"连接 {connection_id} 不可用"}
-
-        try:
-            from backend.core.arthas_executor import ArthasCommandExecutor
-            result = ArthasCommandExecutor.execute(conn, command, timeout_ms=60000)
-
-            state = result.get('state', '')
-            body = result.get('body', [])
-
-            if isinstance(body, list):
-                output = '\n'.join(str(line) for line in body)
-            else:
-                output = str(body)
-
-            # 截断过长输出
-            if len(output) > 8000:
-                output = output[:8000] + f'\n... (输出已截断，共 {len(output)} 字符)'
-
-            return {"state": state, "output": output, "command": command}
-        except Exception as e:
-            return {"error": str(e)}
+        """Fail closed even if a caller bypasses ``execute_tool``."""
+        return _retired_arthas_command_result()
 
     def _get_jvm_status(self, params: Dict[str, Any], context: Dict[str, Any]) -> Any:
         """获取 JVM 状态（通过 Arthas dashboard 命令）"""
@@ -612,7 +566,7 @@ class AgentToolGateway:
         if not connection_id:
             raise ValueError("connection_id is required")
 
-        conn = self._get_connection(connection_id, context.get('user_id'))
+        conn = self._get_connection(connection_id)
         if not conn:
             return {"error": f"连接 {connection_id} 不可用"}
 
@@ -644,7 +598,7 @@ class AgentToolGateway:
         if not connection_id:
             raise ValueError("connection_id is required")
 
-        conn = self._get_connection(connection_id, context.get('user_id'))
+        conn = self._get_connection(connection_id)
         if not conn:
             return {"error": f"连接 {connection_id} 不可用"}
 
@@ -715,8 +669,7 @@ class AgentToolGateway:
             )
 
             # 启动任务
-            result = service.start_task(
-                task_id, user_id=user_id, is_admin=self._is_admin(user_id))
+            result = service.start_task(task_id)
 
             return {
                 "task_id": task_id,
@@ -739,9 +692,7 @@ class AgentToolGateway:
         try:
             from services.profiler_service import get_profiler_service
             service = get_profiler_service()
-            user_id = context.get('user_id')
-            result = service.stop_task(
-                task_id, user_id=user_id, is_admin=self._is_admin(user_id))
+            result = service.stop_task(task_id)
 
             if result.get('success'):
                 return {
@@ -767,9 +718,7 @@ class AgentToolGateway:
         try:
             from services.profiler_service import get_profiler_service
             service = get_profiler_service()
-            user_id = context.get('user_id')
-            result = service.get_task_status(
-                task_id, user_id=user_id, is_admin=self._is_admin(user_id))
+            result = service.get_task_status(task_id)
 
             if result.get('success'):
                 task = result.get('task', {})
@@ -799,3 +748,8 @@ def get_agent_tool_gateway() -> AgentToolGateway:
     if _agent_tool_gateway is None:
         _agent_tool_gateway = AgentToolGateway()
     return _agent_tool_gateway
+
+
+def list_sanitized_agent_tool_metadata(user_id: int = None) -> List[Dict[str, Any]]:
+    """Compatibility provider for CapabilityRegistry discovery only."""
+    return get_agent_tool_gateway().get_sanitized_tool_metadata()

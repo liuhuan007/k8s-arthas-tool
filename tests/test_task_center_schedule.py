@@ -1,7 +1,4 @@
-import sys
 from datetime import datetime, timedelta
-
-sys.path.insert(0, r'e:/tmp/k8s-arthas-tool')
 
 from api.task_center import _compute_next_run_at, _normalize_schedule_interval
 

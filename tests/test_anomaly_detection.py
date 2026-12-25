@@ -35,8 +35,11 @@ from services.anomaly_detector import (
     SEVERITY_EMERGENCY,
     SEVERITY_ORDER,
     OPERATORS,
-    DEFAULT_RULES,
 )
+from models.schema import DEFAULT_ALERT_RULES, install_schema
+
+
+DEFAULT_RULES = DEFAULT_ALERT_RULES
 
 
 class MockDatabase:
@@ -48,67 +51,10 @@ class MockDatabase:
         self._init_tables()
 
     def _init_tables(self):
-        c = self._conn.cursor()
-        c.execute("""
-            CREATE TABLE IF NOT EXISTS alert_rules (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                name TEXT NOT NULL DEFAULT '',
-                metric TEXT NOT NULL DEFAULT '',
-                operator TEXT NOT NULL DEFAULT '>',
-                threshold REAL NOT NULL DEFAULT 0,
-                duration INTEGER NOT NULL DEFAULT 0,
-                severity TEXT NOT NULL DEFAULT 'warning',
-                enabled INTEGER NOT NULL DEFAULT 1,
-                description TEXT DEFAULT '',
-                created_by TEXT DEFAULT '',
-                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-            )
-        """)
-        c.execute("""
-            CREATE TABLE IF NOT EXISTS anomaly_events (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                cluster TEXT NOT NULL DEFAULT '',
-                namespace TEXT NOT NULL DEFAULT '',
-                pod TEXT NOT NULL DEFAULT '',
-                rule_name TEXT NOT NULL DEFAULT '',
-                severity TEXT NOT NULL DEFAULT 'warning',
-                message TEXT NOT NULL DEFAULT '',
-                metrics_json TEXT DEFAULT '{}',
-                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-            )
-        """)
-        c.execute("""
-            CREATE TABLE IF NOT EXISTS alert_notifications (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                user_id INTEGER NOT NULL DEFAULT 0,
-                event_id INTEGER,
-                title TEXT NOT NULL DEFAULT '',
-                message TEXT NOT NULL DEFAULT '',
-                cluster TEXT DEFAULT '',
-                namespace TEXT DEFAULT '',
-                pod TEXT DEFAULT '',
-                severity TEXT NOT NULL DEFAULT 'warning',
-                is_read INTEGER NOT NULL DEFAULT 0,
-                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-            )
-        """)
-        c.execute("""
-            CREATE TABLE IF NOT EXISTS users (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                username TEXT UNIQUE NOT NULL,
-                password_hash TEXT NOT NULL,
-                role TEXT DEFAULT 'user',
-                status TEXT DEFAULT 'active',
-                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-                updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-            )
-        """)
-        # 插入一个测试用户
-        c.execute(
-            "INSERT INTO users (username, password_hash, role, status) VALUES (?, ?, ?, ?)",
-            ("testuser", "hash", "admin", "active"),
-        )
-        self._conn.commit()
+        install_schema(self._conn)
+
+    def close(self):
+        self._conn.close()
 
     def connection(self):
         """上下文管理器，与 Database 接口兼容。"""
@@ -260,18 +206,16 @@ class TestAnomalyDetectorInit(unittest.TestCase):
 
     def setUp(self):
         self.db = MockDatabase()
+        self.addCleanup(self.db.close)
         self.detector = AnomalyDetector(db=self.db)
 
-    def test_init_tables(self):
-        """初始化表应该成功创建所有表"""
-        self.detector.init_tables()
-        # 验证表存在
+    def test_schema_initialization_provides_anomaly_tables(self):
+        """Schema 初始化后异常检测器应直接消费现有表。"""
         rules = self.detector.get_all_rules()
         self.assertIsInstance(rules, list)
 
-    def test_default_rules_created_on_get_when_empty(self):
-        """get_all_rules 在表为空时应自动初始化默认规则"""
-        self.detector.init_tables()
+    def test_default_rules_are_seeded_by_schema(self):
+        """Schema 初始化应提供默认规则。"""
         rules = self.detector.get_all_rules()
         self.assertEqual(len(rules), len(DEFAULT_RULES))
 
@@ -281,10 +225,8 @@ class TestAnomalyDetectorRuleCRUD(unittest.TestCase):
 
     def setUp(self):
         self.db = MockDatabase()
+        self.addCleanup(self.db.close)
         self.detector = AnomalyDetector(db=self.db)
-        self.detector.init_tables()
-        # 手动插入默认规则
-        self.detector._init_default_rules()
 
     def test_init_default_rules_count(self):
         """应该创建 5 条默认规则"""
@@ -390,8 +332,8 @@ class TestAnomalyDetectorEvents(unittest.TestCase):
 
     def setUp(self):
         self.db = MockDatabase()
+        self.addCleanup(self.db.close)
         self.detector = AnomalyDetector(db=self.db)
-        self.detector.init_tables()
 
     def test_record_and_get_events(self):
         """记录并查询事件"""
@@ -490,8 +432,8 @@ class TestAnomalyDetectorNotifications(unittest.TestCase):
 
     def setUp(self):
         self.db = MockDatabase()
+        self.addCleanup(self.db.close)
         self.detector = AnomalyDetector(db=self.db)
-        self.detector.init_tables()
 
     def _insert_notification(self, user_id=1, is_read=0, severity="warning"):
         return self.db.insert("alert_notifications", {
@@ -565,8 +507,8 @@ class TestAnomalyDetectorDurationBuffer(unittest.TestCase):
 
     def setUp(self):
         self.db = MockDatabase()
+        self.addCleanup(self.db.close)
         self.detector = AnomalyDetector(db=self.db)
-        self.detector.init_tables()
         self.detector._interval_seconds = 10  # 10秒检测间隔
 
     def test_duration_buffer_stores_timestamps(self):
@@ -607,8 +549,8 @@ class TestAnomalyDetectorDeduplication(unittest.TestCase):
 
     def setUp(self):
         self.db = MockDatabase()
+        self.addCleanup(self.db.close)
         self.detector = AnomalyDetector(db=self.db)
-        self.detector.init_tables()
 
     def test_is_duplicate_within_window(self):
         """去重窗口内的重复事件"""
@@ -652,6 +594,8 @@ class TestAnomalyDetectorSingleton(unittest.TestCase):
         try:
             db1 = MockDatabase()
             db2 = MockDatabase()
+            self.addCleanup(db1.close)
+            self.addCleanup(db2.close)
             d1 = AnomalyDetector(db=db1)
             mod._detector_instance = d1
             d2 = mod.get_anomaly_detector(db=db2)

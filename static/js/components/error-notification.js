@@ -29,6 +29,80 @@ const ErrorCodes = {
   UNKNOWN_ERROR: 'UNKNOWN_ERROR'
 };
 
+// ── 批次失败分类码 → 中文提示 + 建议动作（P0-07 / P1-06） ────────────────────
+// 语义标签与后端 services/batch_failure.py 的 8 个 failure_code 一一对应，
+// 不定义第三套错误码体系。既有 showApiError/showPodError/showArthasError 不改。
+
+const BatchFailureMessages = {
+  target_not_found: {
+    title: '目标不存在',
+    message: '目标 Pod / Namespace 在展开后、执行前已被删除或不存在',
+    suggestion: '不重试该目标；重新展开预览并复核目标快照后再下发',
+    icon: '❌', type: 'error', retryable: false
+  },
+  forbidden: {
+    title: '权限不足',
+    message: 'RBAC 拒绝了对该集群 / namespace 的操作',
+    suggestion: '不重试该目标；请联系管理员补充集群与 namespace 两级 RBAC 权限',
+    icon: '🔒', type: 'error', retryable: false
+  },
+  connection_lost: {
+    title: '连接中断',
+    message: '集群 API Server 不可达或目标连接已断开',
+    suggestion: '可有限重试该失败目标；检查网络与集群连通性，避免重连风暴',
+    icon: '⚠️', type: 'warning', retryable: true
+  },
+  timeout: {
+    title: '执行超时',
+    message: '单目标超过超时时间（默认 60s）或批次总超时',
+    suggestion: '可重试该失败目标；检查命令耗时或调大单目标 / 批次总超时',
+    icon: '⏱', type: 'warning', retryable: true
+  },
+  credential_invalid: {
+    title: '集群凭据失效',
+    message: 'kubeconfig 过期、context 不存在或认证失败（整批快速失败）',
+    suggestion: '不逐目标重试；请管理员更新集群配置后重新发起批次',
+    icon: '🔑', type: 'error', retryable: false
+  },
+  cancelled: {
+    title: '已取消',
+    message: '批次或目标已被用户取消，取消传播后不产生孤儿任务',
+    suggestion: '取消不重试；如需继续请新建批次',
+    icon: '⏹', type: 'info', retryable: false
+  },
+  unsupported: {
+    title: '暂不支持该能力',
+    message: '本迭代不支持 node 直连执行，请改用 node 作为筛选条件',
+    suggestion: '不重试；把 node 作为筛选维度展开为该节点上的 Pod 后重新下发（绝不静默降级）',
+    icon: '⛔', type: 'warning', retryable: false
+  },
+  unknown: {
+    title: '未知执行失败',
+    message: '未能归类到已知失败场景',
+    suggestion: '请查看该目标的 log_ref 与审计记录定位原因',
+    icon: '❓', type: 'error', retryable: false
+  }
+};
+
+/** 按后端 failure_code 显示批次失败提示；返回通知节点（既有 show*Error 不变）。 */
+function showBatchFailure(failureCode, context) {
+  const code = BatchFailureMessages[failureCode] ? failureCode : 'unknown';
+  const info = BatchFailureMessages[code];
+  const ctx = context || {};
+  const details = ctx.details ? `（${ctx.details}）` : '';
+  const retryHint = info.retryable ? '可重试' : '不建议重试';
+  // 复用既有 showErrorNotification（其 errorInfo 来自下方 Object.assign 扩展）
+  return showErrorNotification(code, {
+    message: info.message + details,
+    suggestion: `${info.suggestion}｜${retryHint}`,
+    details: ctx.raw || ''
+  });
+}
+
+/** 暴露到全局，供 batch-dashboard.js / batch-target-selector.js 组合复用。 */
+window.BatchFailureMessages = BatchFailureMessages;
+window.showBatchFailure = showBatchFailure;
+
 // ── 错误信息映射 ──────────────────────────────────────────────────────────────
 
 const ErrorMessages = {
@@ -137,6 +211,19 @@ const ErrorMessages = {
     type: 'error'
   }
 };
+
+// 把批次失败分类码并入既有错误映射表（只做加法，不改既有键、不改三个 show*Error）
+Object.keys(BatchFailureMessages).forEach(function (code) {
+  if (!ErrorMessages[code]) {
+    ErrorMessages[code] = {
+      title: BatchFailureMessages[code].title,
+      message: BatchFailureMessages[code].message,
+      suggestion: BatchFailureMessages[code].suggestion,
+      icon: BatchFailureMessages[code].icon,
+      type: BatchFailureMessages[code].type
+    };
+  }
+});
 
 // ── 错误检测函数 ──────────────────────────────────────────────────────────────
 

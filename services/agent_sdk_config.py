@@ -1,10 +1,9 @@
 #!/usr/bin/env python3
-"""
-Agent SDK配置管理器 - 复用数据库ai_config表
-"""
+"""Agent SDK configuration backed by the shared model-config boundary."""
 
 from typing import Dict, Any, Optional
 from models.db import db
+from services.model_config_compat import load_default_model_config
 
 class AgentSDKConfig:
     """Agent SDK配置管理"""
@@ -20,22 +19,17 @@ class AgentSDKConfig:
     def get_config(user_id: int) -> Dict[str, Any]:
         """获取用户的Agent SDK配置"""
         
-        # 从数据库读取LLM配置
-        ai_config = db.fetch_one(
-            'SELECT * FROM ai_config WHERE user_id = ?',
-            (user_id,)
-        )
+        model_config = load_default_model_config(user_id, database=db)
         
-        if not ai_config:
+        if not model_config:
             return AgentSDKConfig.DEFAULT_CONFIG
         
         # 构建Agent SDK配置
         config = {
-            # 复用ai_config中的配置
-            "model": ai_config.get("model", "deepseek-v3.1"),
-            "api_key": ai_config.get("api_key", ""),
-            "base_url": ai_config.get("base_url", ""),
-            "provider": ai_config.get("provider", "openai"),
+            "model": model_config.get("model", "deepseek-v3.1"),
+            "api_key": model_config.get("api_key", ""),
+            "base_url": model_config.get("base_url", ""),
+            "provider": model_config.get("provider", "openai"),
             
             # Agent SDK特有配置（使用默认值）
             "permission_mode": AgentSDKConfig.DEFAULT_CONFIG["permission_mode"],

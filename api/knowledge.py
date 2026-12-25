@@ -299,3 +299,56 @@ def get_stats():
     except Exception as e:
         log.error("Get stats failed: %s", e)
         return jsonify({'ok': False, 'error': str(e)}), 500
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# Service Memory Candidates Review & Promotion (T3.1)
+# ═══════════════════════════════════════════════════════════════════════════════
+
+@knowledge_bp.route('/memory-candidates', methods=['GET'])
+@login_required
+def list_memory_candidates():
+    """列出服务记忆候选（支持 cluster/namespace/service_name/status 过滤）"""
+    from services.agent_harness.memory_candidate_extractor import MemoryCandidateExtractor
+
+    try:
+        items = MemoryCandidateExtractor().list_candidates(
+            cluster_name=request.args.get('cluster_name', '').strip(),
+            namespace=request.args.get('namespace', '').strip(),
+            service_name=request.args.get('service_name', '').strip(),
+            status=request.args.get('status', 'pending_review').strip(),
+        )
+        return jsonify({'ok': True, 'candidates': items, 'total': len(items)})
+    except Exception as e:
+        log.error("List memory candidates failed: %s", e)
+        return jsonify({'ok': False, 'error': str(e)}), 500
+
+
+@knowledge_bp.route('/memory-candidates/<candidate_id>/promote', methods=['POST'])
+@login_required
+def promote_memory_candidate(candidate_id: str):
+    """审核并晋升候选记忆到稳定 MEMORY.md / PLAYBOOKS.md"""
+    from services.agent_harness.memory_candidate_extractor import (
+        MemoryCandidateError,
+        MemoryCandidateExtractor,
+    )
+
+    data = request.get_json(silent=True) or {}
+    reviewer = getattr(current_user, 'username', '') or str(current_user.id)
+    try:
+        result = MemoryCandidateExtractor().promote_candidate(
+            candidate_id,
+            target_doc=str(data.get('target_doc') or 'MEMORY.md'),
+            reviewer=reviewer,
+            edited_content=str(data.get('edited_content') or ''),
+        )
+        AuditService.log_action(
+            current_user.id, 'memory_candidate_promote', 'memory_candidate',
+            candidate_id, f"Promoted to {result.get('promoted_to')}",
+        )
+        return jsonify(result)
+    except MemoryCandidateError as exc:
+        return jsonify({'ok': False, 'error': str(exc)}), 404
+    except Exception as e:
+        log.error("Promote memory candidate failed: %s", e)
+        return jsonify({'ok': False, 'error': str(e)}), 500

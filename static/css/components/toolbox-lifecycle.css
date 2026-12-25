@@ -1,0 +1,705 @@
+/* Self-contained tool lifecycle workbench; no global page selectors. */
+.toolbox-lifecycle {
+  --tlc-bg: var(--bg, #061426);
+  --tlc-panel: var(--bg1, #0b1f38);
+  --tlc-raised: var(--bg2, #0f2d4f);
+  --tlc-line: var(--ln, #1d4f7a);
+  --tlc-line-strong: var(--ln2, #2d6fa3);
+  --tlc-text: var(--tx, #e6f4ff);
+  --tlc-muted: var(--tx2, #a9c6df);
+  --tlc-subtle: var(--tx3, #82a5c0);
+  --tlc-accent: var(--a, #0ea5ff);
+  --tlc-accent-soft: var(--soft-bg, rgba(14, 165, 255, 0.08));
+  --tlc-success: var(--ok, #34d399);
+  --tlc-success-soft: var(--ok-soft, rgba(52, 211, 153, 0.1));
+  --tlc-warning: var(--warn, #f59e0b);
+  --tlc-warning-soft: var(--warn-soft, rgba(245, 158, 11, 0.1));
+  --tlc-danger: var(--err, #f87171);
+  --tlc-danger-soft: var(--err-soft, rgba(248, 113, 113, 0.1));
+  --tlc-mono: var(--mono, "IBM Plex Mono", monospace);
+  --tlc-display: var(--sans, "Syne", sans-serif);
+  --tlc-radius: 14px;
+  --tlc-shadow: var(--shadow, 0 18px 44px rgba(0, 0, 0, 0.26));
+  color-scheme: dark;
+  min-width: 0;
+  min-height: 100%;
+  overflow: auto;
+  padding: clamp(14px, 2.2vw, 28px);
+  color: var(--tlc-text);
+  background:
+    radial-gradient(circle at 8% 0%, color-mix(in srgb, var(--tlc-accent) 12%, transparent), transparent 32rem),
+    linear-gradient(180deg, var(--tlc-bg), color-mix(in srgb, var(--tlc-bg) 88%, var(--tlc-panel)));
+  font-family: var(--tlc-mono);
+  line-height: 1.6;
+  container-type: inline-size;
+}
+
+.toolbox-lifecycle *,
+.toolbox-lifecycle *::before,
+.toolbox-lifecycle *::after {
+  box-sizing: border-box;
+}
+
+.toolbox-lifecycle [hidden] {
+  display: none !important;
+}
+
+.toolbox-lifecycle .tlc-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 24px;
+  padding: clamp(18px, 3vw, 30px);
+  border: 1px solid color-mix(in srgb, var(--tlc-accent) 32%, var(--tlc-line));
+  border-radius: var(--tlc-radius);
+  background:
+    linear-gradient(115deg, color-mix(in srgb, var(--tlc-accent) 9%, transparent), transparent 55%),
+    var(--tlc-panel);
+  box-shadow: var(--tlc-shadow);
+}
+
+.toolbox-lifecycle .tlc-eyebrow {
+  display: block;
+  margin-bottom: 8px;
+  color: var(--tlc-accent);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.16em;
+}
+
+.toolbox-lifecycle .tlc-header h1 {
+  margin: 0 0 8px;
+  font-family: var(--tlc-display);
+  font-size: clamp(23px, 3vw, 36px);
+  line-height: 1.15;
+  letter-spacing: -0.035em;
+}
+
+.toolbox-lifecycle .tlc-header p {
+  max-width: 780px;
+  margin: 0;
+  color: var(--tlc-muted);
+  font-size: 12px;
+}
+
+.toolbox-lifecycle .tlc-nav {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(112px, 1fr));
+  gap: 8px;
+  margin: 16px 0;
+  padding: 7px;
+  overflow-x: auto;
+  border: 1px solid var(--tlc-line);
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--tlc-panel) 94%, transparent);
+}
+
+.toolbox-lifecycle .tlc-nav-button {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  min-height: 52px;
+  padding: 9px 12px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  color: var(--tlc-muted);
+  background: transparent;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 700;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: border-color 160ms ease, background 160ms ease, color 160ms ease;
+}
+
+.toolbox-lifecycle .tlc-nav-button:hover {
+  color: var(--tlc-text);
+  border-color: var(--tlc-line-strong);
+  background: var(--tlc-accent-soft);
+}
+
+.toolbox-lifecycle .tlc-nav-button.is-active {
+  color: var(--tlc-accent);
+  border-color: color-mix(in srgb, var(--tlc-accent) 48%, var(--tlc-line));
+  background: var(--tlc-accent-soft);
+  box-shadow: inset 3px 0 0 var(--tlc-accent);
+}
+
+.toolbox-lifecycle .tlc-nav-hint {
+  color: var(--tlc-subtle);
+  font-size: 9px;
+  font-weight: 400;
+  letter-spacing: 0.04em;
+}
+
+.toolbox-lifecycle .tlc-main {
+  min-width: 0;
+}
+
+.toolbox-lifecycle .tlc-section {
+  min-width: 0;
+  animation: tlc-section-in 180ms ease both;
+}
+
+.toolbox-lifecycle .tlc-section-heading {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 16px;
+  margin: 22px 2px 12px;
+}
+
+.toolbox-lifecycle .tlc-section-heading h2 {
+  margin: 0;
+  font-family: var(--tlc-display);
+  font-size: 19px;
+  letter-spacing: -0.02em;
+}
+
+.toolbox-lifecycle .tlc-section-heading > span {
+  color: var(--tlc-subtle);
+  font-size: 10px;
+}
+
+.toolbox-lifecycle .tlc-region {
+  min-width: 0;
+}
+
+.toolbox-lifecycle .tlc-explainer,
+.toolbox-lifecycle .tlc-boundary {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-bottom: 14px;
+  padding: 12px 15px;
+  border: 1px solid var(--tlc-line);
+  border-left: 3px solid var(--tlc-accent);
+  border-radius: 9px;
+  color: var(--tlc-muted);
+  background: var(--tlc-accent-soft);
+  font-size: 11px;
+}
+
+.toolbox-lifecycle .tlc-explainer strong {
+  color: var(--tlc-text);
+  font-size: 12px;
+}
+
+.toolbox-lifecycle .tlc-metrics {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  margin-bottom: 14px;
+}
+
+.toolbox-lifecycle .tlc-metric {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  padding: 15px 17px;
+  border: 1px solid var(--tlc-line);
+  border-radius: 11px;
+  background: linear-gradient(145deg, var(--tlc-panel), color-mix(in srgb, var(--tlc-panel) 82%, var(--tlc-bg)));
+}
+
+.toolbox-lifecycle .tlc-metric-label {
+  overflow-wrap: anywhere;
+  color: var(--tlc-muted);
+  font-size: 10px;
+}
+
+.toolbox-lifecycle .tlc-metric-value {
+  margin: 5px 0 2px;
+  color: var(--tlc-text);
+  font-family: var(--tlc-display);
+  font-size: clamp(21px, 3vw, 31px);
+  line-height: 1.2;
+}
+
+.toolbox-lifecycle .tlc-metric-detail {
+  color: var(--tlc-subtle);
+  font-size: 9px;
+}
+
+.toolbox-lifecycle .tlc-library-toolbar,
+.toolbox-lifecycle .tlc-artifact-toolbar {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 14px;
+  padding: 13px;
+  border: 1px solid var(--tlc-line);
+  border-radius: 11px;
+  background: var(--tlc-panel);
+}
+
+.toolbox-lifecycle .tlc-search-label,
+.toolbox-lifecycle .tlc-artifact-toolbar label {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 180px;
+  color: var(--tlc-muted);
+  font-size: 10px;
+}
+
+.toolbox-lifecycle input,
+.toolbox-lifecycle select {
+  width: 100%;
+  min-height: 38px;
+  padding: 8px 11px;
+  border: 1px solid var(--tlc-line-strong);
+  border-radius: 7px;
+  color: var(--tlc-text);
+  background: var(--tlc-bg);
+  font: inherit;
+  font-size: 12px;
+}
+
+.toolbox-lifecycle input::placeholder {
+  color: var(--tlc-subtle);
+}
+
+.toolbox-lifecycle input:disabled,
+.toolbox-lifecycle select:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.toolbox-lifecycle .tlc-stage-grid,
+.toolbox-lifecycle .tlc-card-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.toolbox-lifecycle .tlc-stage-card,
+.toolbox-lifecycle .tlc-card,
+.toolbox-lifecycle .tlc-list-panel {
+  min-width: 0;
+  padding: 16px;
+  border: 1px solid var(--tlc-line);
+  border-radius: 12px;
+  background: var(--tlc-panel);
+  box-shadow: 0 10px 24px rgba(0, 0, 0, 0.09);
+}
+
+.toolbox-lifecycle .tlc-stage-card {
+  position: relative;
+  overflow: hidden;
+}
+
+.toolbox-lifecycle .tlc-stage-card::after {
+  position: absolute;
+  top: 0;
+  right: 0;
+  width: 72px;
+  height: 72px;
+  border-radius: 0 0 0 72px;
+  background: color-mix(in srgb, var(--tlc-accent) 5%, transparent);
+  content: "";
+  pointer-events: none;
+}
+
+.toolbox-lifecycle .tlc-stage-card.is-unavailable {
+  border-style: dashed;
+  background: color-mix(in srgb, var(--tlc-panel) 88%, var(--tlc-bg));
+}
+
+.toolbox-lifecycle .tlc-step {
+  display: block;
+  margin-bottom: 7px;
+  color: var(--tlc-accent);
+  font-family: var(--tlc-display);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+}
+
+.toolbox-lifecycle .tlc-stage-card h3,
+.toolbox-lifecycle .tlc-card h3,
+.toolbox-lifecycle .tlc-list-heading h3 {
+  margin: 0;
+  overflow-wrap: anywhere;
+  font-family: var(--tlc-display);
+  font-size: 15px;
+  line-height: 1.4;
+}
+
+.toolbox-lifecycle .tlc-stage-card p,
+.toolbox-lifecycle .tlc-description {
+  margin: 8px 0 12px;
+  color: var(--tlc-muted);
+  font-size: 11px;
+  line-height: 1.75;
+}
+
+.toolbox-lifecycle .tlc-card-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.toolbox-lifecycle .tlc-badge {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  max-width: 140px;
+  padding: 2px 7px;
+  overflow-wrap: anywhere;
+  border: 1px solid var(--tlc-line-strong);
+  border-radius: 999px;
+  color: var(--tlc-muted);
+  background: var(--tlc-raised);
+  font-size: 9px;
+  line-height: 1.5;
+}
+
+.toolbox-lifecycle .tlc-badge.is-success {
+  color: var(--tlc-success);
+  border-color: color-mix(in srgb, var(--tlc-success) 42%, var(--tlc-line));
+  background: var(--tlc-success-soft);
+}
+
+.toolbox-lifecycle .tlc-badge.is-error {
+  color: var(--tlc-danger);
+  border-color: color-mix(in srgb, var(--tlc-danger) 42%, var(--tlc-line));
+  background: var(--tlc-danger-soft);
+}
+
+.toolbox-lifecycle .tlc-badge.is-pending {
+  color: var(--tlc-warning);
+  border-color: color-mix(in srgb, var(--tlc-warning) 42%, var(--tlc-line));
+  background: var(--tlc-warning-soft);
+}
+
+.toolbox-lifecycle .tlc-facts {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  margin: 0 0 13px;
+}
+
+.toolbox-lifecycle .tlc-facts > div {
+  min-width: 0;
+  padding: 8px;
+  border-radius: 7px;
+  background: var(--tlc-bg);
+}
+
+.toolbox-lifecycle .tlc-facts dt {
+  color: var(--tlc-subtle);
+  font-size: 9px;
+}
+
+.toolbox-lifecycle .tlc-facts dd {
+  margin: 3px 0 0;
+  overflow-wrap: anywhere;
+  color: var(--tlc-text);
+  font-size: 10px;
+}
+
+.toolbox-lifecycle .tlc-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+  margin-top: 12px;
+}
+
+.toolbox-lifecycle .tlc-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 34px;
+  padding: 7px 11px;
+  border: 1px solid var(--tlc-line-strong);
+  border-radius: 7px;
+  color: var(--tlc-text);
+  background: var(--tlc-raised);
+  font: inherit;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1.4;
+  text-decoration: none;
+  cursor: pointer;
+  transition: transform 140ms ease, border-color 140ms ease, background 140ms ease;
+}
+
+.toolbox-lifecycle .tlc-button:hover:not(:disabled) {
+  border-color: var(--tlc-accent);
+  background: var(--tlc-accent-soft);
+  transform: translateY(-1px);
+}
+
+.toolbox-lifecycle .tlc-button-primary {
+  color: var(--on-accent, var(--tlc-bg));
+  border-color: var(--tlc-accent);
+  background: var(--tlc-accent);
+}
+
+.toolbox-lifecycle .tlc-button-primary:hover:not(:disabled) {
+  color: var(--on-accent, var(--tlc-bg));
+  background: color-mix(in srgb, var(--tlc-accent) 86%, var(--tlc-text));
+}
+
+.toolbox-lifecycle .tlc-button:disabled,
+.toolbox-lifecycle .tlc-button[aria-disabled="true"] {
+  opacity: 0.48;
+  cursor: not-allowed;
+  transform: none;
+}
+
+.toolbox-lifecycle .tlc-endpoint,
+.toolbox-lifecycle .tlc-table code {
+  display: block;
+  max-width: 100%;
+  padding: 7px 9px;
+  overflow-wrap: anywhere;
+  border: 1px solid var(--tlc-line);
+  border-radius: 6px;
+  color: var(--tlc-accent);
+  background: var(--tlc-bg);
+  font-family: var(--tlc-mono);
+  font-size: 9px;
+}
+
+.toolbox-lifecycle .tlc-list-panel {
+  margin-top: 14px;
+  padding: 0;
+  overflow: hidden;
+  box-shadow: none;
+}
+
+.toolbox-lifecycle .tlc-list-heading {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 13px 15px;
+  border-bottom: 1px solid var(--tlc-line);
+}
+
+.toolbox-lifecycle .tlc-list-heading > span {
+  color: var(--tlc-subtle);
+  font-size: 9px;
+  text-align: right;
+}
+
+.toolbox-lifecycle .tlc-list-panel > .tlc-region,
+.toolbox-lifecycle .tlc-list-panel > .tlc-card-grid,
+.toolbox-lifecycle .tlc-list-panel > .tlc-state,
+.toolbox-lifecycle .tlc-list-panel > .tlc-table-wrap {
+  margin: 13px;
+}
+
+.toolbox-lifecycle .tlc-state {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  min-height: 116px;
+  padding: 20px;
+  color: var(--tlc-muted);
+  font-size: 11px;
+  text-align: center;
+}
+
+.toolbox-lifecycle .tlc-state.is-error {
+  color: var(--tlc-danger);
+  border: 1px solid color-mix(in srgb, var(--tlc-danger) 30%, var(--tlc-line));
+  border-radius: 9px;
+  background: var(--tlc-danger-soft);
+}
+
+.toolbox-lifecycle .tlc-state.is-error strong {
+  font-size: 13px;
+}
+
+.toolbox-lifecycle .tlc-pager {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 13px;
+  color: var(--tlc-subtle);
+  font-size: 10px;
+}
+
+.toolbox-lifecycle .tlc-pager > span {
+  margin-right: auto;
+}
+
+.toolbox-lifecycle .tlc-table-wrap {
+  max-width: 100%;
+  overflow-x: auto;
+  border: 1px solid var(--tlc-line);
+  border-radius: 9px;
+}
+
+.toolbox-lifecycle .tlc-table {
+  width: 100%;
+  min-width: 680px;
+  border-collapse: collapse;
+  font-size: 10px;
+}
+
+.toolbox-lifecycle .tlc-table th {
+  padding: 10px 12px;
+  color: var(--tlc-subtle);
+  background: var(--tlc-bg);
+  font-size: 9px;
+  font-weight: 400;
+  text-align: left;
+  white-space: nowrap;
+}
+
+.toolbox-lifecycle .tlc-table td {
+  padding: 11px 12px;
+  border-top: 1px solid var(--tlc-line);
+  color: var(--tlc-muted);
+  vertical-align: middle;
+}
+
+.toolbox-lifecycle .tlc-table td strong {
+  display: block;
+  overflow-wrap: anywhere;
+  color: var(--tlc-text);
+  font-size: 11px;
+}
+
+.toolbox-lifecycle .tlc-cell-sub {
+  display: block;
+  margin-top: 3px;
+  overflow-wrap: anywhere;
+  color: var(--tlc-subtle);
+  font-size: 9px;
+}
+
+.toolbox-lifecycle .tlc-table .tlc-actions {
+  flex-wrap: nowrap;
+  margin-top: 0;
+}
+
+.toolbox-lifecycle .tlc-select {
+  min-width: min(440px, 100%);
+}
+
+.toolbox-lifecycle .tlc-notice {
+  position: sticky;
+  bottom: 0;
+  z-index: 2;
+  margin-top: 16px;
+  padding: 10px 13px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: var(--tlc-panel);
+  font-size: 11px;
+}
+
+.toolbox-lifecycle .tlc-notice:empty {
+  display: none;
+}
+
+.toolbox-lifecycle .tlc-notice.is-success {
+  color: var(--tlc-success);
+  border-color: var(--tlc-success);
+  background: var(--tlc-success-soft);
+}
+
+.toolbox-lifecycle .tlc-notice.is-error {
+  color: var(--tlc-danger);
+  border-color: var(--tlc-danger);
+  background: var(--tlc-danger-soft);
+}
+
+.toolbox-lifecycle :focus-visible {
+  outline: 2px solid var(--tlc-accent);
+  outline-offset: 3px;
+}
+
+@container (max-width: 980px) {
+  .toolbox-lifecycle .tlc-nav {
+    grid-template-columns: repeat(3, minmax(130px, 1fr));
+  }
+
+  .toolbox-lifecycle .tlc-card-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+@container (max-width: 700px) {
+  .toolbox-lifecycle .tlc-header,
+  .toolbox-lifecycle .tlc-library-toolbar,
+  .toolbox-lifecycle .tlc-artifact-toolbar,
+  .toolbox-lifecycle .tlc-section-heading,
+  .toolbox-lifecycle .tlc-list-heading {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .toolbox-lifecycle .tlc-header > .tlc-button {
+    align-self: flex-start;
+  }
+
+  .toolbox-lifecycle .tlc-nav {
+    grid-template-columns: repeat(2, minmax(130px, 1fr));
+  }
+
+  .toolbox-lifecycle .tlc-metrics,
+  .toolbox-lifecycle .tlc-stage-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .toolbox-lifecycle .tlc-facts {
+    grid-template-columns: 1fr;
+  }
+
+  .toolbox-lifecycle .tlc-list-heading > span {
+    text-align: left;
+  }
+
+  .toolbox-lifecycle .tlc-pager {
+    flex-wrap: wrap;
+  }
+}
+
+@container (max-width: 420px) {
+  .toolbox-lifecycle {
+    padding: 10px;
+  }
+
+  .toolbox-lifecycle .tlc-nav {
+    grid-template-columns: 1fr;
+  }
+
+  .toolbox-lifecycle .tlc-nav-button {
+    min-height: 44px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .toolbox-lifecycle *,
+  .toolbox-lifecycle *::before,
+  .toolbox-lifecycle *::after {
+    scroll-behavior: auto !important;
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+@keyframes tlc-section-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}

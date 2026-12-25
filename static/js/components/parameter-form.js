@@ -137,7 +137,7 @@
         inputHtml = '<textarea name="' + _esc(name) + '" class="form-input" placeholder="' + _esc(placeholder) + '" '
           + required + ' rows="' + (field.rows || 3) + '" '
           + (field.min_length ? 'minlength="' + field.min_length + '" ' : '')
-          + (field.max_length ? 'maxlength="' + field.max_length + '" ')
+          + (field.max_length ? 'maxlength="' + field.max_length + '" ' : '')
           + '>' + _esc(String(defaultValue)) + '</textarea>';
         break;
 
@@ -154,7 +154,7 @@
         inputHtml = '<label style="display:flex;align-items:center;gap:8px;cursor:pointer">'
           + '<input type="checkbox" name="' + _esc(name) + '" ' + (defaultValue === true || defaultValue === 'true' ? 'checked ' : '') + ' '
           + 'style="width:16px;height:16px" />'
-          + '<span style="font-size:13px;color:var(--text-secondary)">' + _esc(label) + '</span>'
+          + '<span style="font-size:13px;color:var(--tx2)">' + _esc(label) + '</span>'
           + '</label>';
         break;
 
@@ -170,7 +170,7 @@
           + required + ' '
           + (field.pattern ? 'pattern="' + _esc(field.pattern) + '" ' : '')
           + (field.min_length ? 'minlength="' + field.min_length + '" ' : '')
-          + (field.max_length ? 'maxlength="' + field.max_length + '" ')
+          + (field.max_length ? 'maxlength="' + field.max_length + '" ' : '')
           + '/>';
     }
 

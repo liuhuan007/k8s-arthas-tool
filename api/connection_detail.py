@@ -31,10 +31,10 @@ def _check_permission(connection_id: str) -> bool:
     if current_user.is_admin:
         return True
     row = db.fetch_one(
-        "SELECT user_id FROM connections WHERE id = ?",
+        "SELECT owner_user_id FROM connections WHERE id = ?",
         (connection_id,),
     )
-    return row is not None and row.get("user_id") == current_user.id
+    return row is not None and row.get("owner_user_id") == current_user.id
 
 
 def _error_response(message: str, code: int = 400):
@@ -64,7 +64,7 @@ def get_connection_detail(connection_id: str):
         "SELECT id, cluster_name, namespace, pod_name, container_name, "
         "level, local_port, java_pid, arthas_version, status, "
         "last_ping_at, last_active_at, ttl_hours, health_status, "
-        "last_health_check, user_id, created_at, updated_at "
+        "last_health_check, owner_user_id, created_at, updated_at "
         "FROM connections WHERE id = ?",
         (connection_id,),
     )
@@ -107,7 +107,7 @@ def get_connection_detail(connection_id: str):
         "last_active_at": row.get("last_active_at"),
         "last_health_check": row.get("last_health_check"),
         "ttl_hours": row.get("ttl_hours", 0),
-        "user_id": row.get("user_id"),
+        "owner_user_id": row.get("owner_user_id"),
         "created_at": row.get("created_at"),
         "updated_at": row.get("updated_at"),
         "diagnostic_capabilities": diagnostic_capabilities,

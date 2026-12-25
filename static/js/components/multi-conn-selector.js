@@ -18,6 +18,9 @@ const MultiConnSelector = (function() {
   let _modal = null;
   let _connections = [];
   let _onSelect = null;
+  // P1-05：单选 → 多选（默认 multiple=false，既有单选调用方零回归）
+  let _multiple = false;
+  let _selectedTargets = new Set();
 
   /**
    * 初始化模态框 DOM
@@ -53,21 +56,29 @@ const MultiConnSelector = (function() {
    * @param {Array} connections - 连接列表
    * @param {Function} onSelect - 选择回调 function(connId)
    */
-  function show(connections, onSelect) {
+  function show(connections, onSelect, options) {
     init();
     _connections = connections || [];
     _onSelect = onSelect;
+    // options.multiple 默认 false：保持既有单选 API 与 DOM 结构向后兼容
+    _multiple = !!(options && options.multiple);
+    _selectedTargets = new Set();
 
     if (_connections.length === 0) {
       toast('没有活跃的连接', 'warn');
       return;
     }
 
-    // 只有 1 个活跃连接时,自动选中
+    // 只有 1 个活跃连接时,自动选中（多选模式下也直接回传数组形式由调用方决定）
     if (_connections.length === 1) {
       const conn = _connections[0];
       toast(`自动选中连接: ${conn.cluster_name || conn.cluster}/${conn.namespace}/${conn.pod_name || conn.pod}`, 'i');
-      if (onSelect) onSelect(conn.id);
+      if (_multiple) {
+        _selectedTargets.add(conn.id);
+        if (onSelect) onSelect([conn.id]);
+      } else if (onSelect) {
+        onSelect(conn.id);
+      }
       return;
     }
 
@@ -94,9 +105,20 @@ const MultiConnSelector = (function() {
       const runtime = getRuntimeInfo(conn);
       const isActive = conn.id === window._currentConnId;
 
+      const checked = _selectedTargets.has(conn.id) ? 'checked' : '';
+      // 多选模式下用 checkbox + indeterminate 模式（复用 connections.js /
+      // sampling-history.js 的全选 / 取消全选交互）；单选模式保持原卡片点击语义。
+      const checkbox = _multiple
+        ? `<input type="checkbox" class="mcs-check" data-conn-id="${esc(conn.id)}" ${checked}
+                  aria-label="选择连接 ${esc(conn.id)}" />`
+        : '';
+      const clickHandler = _multiple
+        ? ''
+        : `onclick="MultiConnSelector.select('${esc(conn.id)}')"`;
       return `
-        <div class="mcs-card ${isActive ? 'active' : ''}" onclick="MultiConnSelector.select('${esc(conn.id)}')">
+        <div class="mcs-card ${isActive ? 'active' : ''}" ${clickHandler}>
           <div class="mcs-card-header">
+            ${checkbox}
             <span class="mcs-level-badge ${level}">${levelIcon} ${levelLabel}</span>
             ${isActive ? '<span class="mcs-active-badge">✓ 当前</span>' : ''}
           </div>
@@ -135,12 +157,88 @@ const MultiConnSelector = (function() {
         </div>
       `;
     }).join('');
+
+    if (_multiple) {
+      // 全选 / 取消全选 + indeterminate 状态计算（P1-05）
+      const footer = _modal.querySelector('.mcs-footer');
+      if (footer && !footer.querySelector('#mcsSelectAll')) {
+        const selectAll = document.createElement('label');
+        selectAll.className = 'mcs-select-all';
+        selectAll.innerHTML = `<input type="checkbox" id="mcsSelectAll" /> 全选 <span id="mcsSelectedCount">0</span> 项`;
+        footer.insertBefore(selectAll, footer.firstChild);
+        const confirm = document.createElement('button');
+        confirm.className = 'mcs-btn mcs-btn-confirm';
+        confirm.id = 'mcsConfirmMulti';
+        confirm.textContent = '确认选择';
+        footer.appendChild(confirm);
+        footer.addEventListener('change', _onFooterChange);
+        footer.addEventListener('click', _onFooterClick);
+      }
+      list.querySelectorAll('.mcs-check').forEach(checkbox => {
+        checkbox.addEventListener('change', () => {
+          const connId = checkbox.dataset.connId;
+          if (checkbox.checked) _selectedTargets.add(connId);
+          else _selectedTargets.delete(connId);
+          _syncSelectAll();
+        });
+      });
+      _syncSelectAll();
+    }
+  }
+
+  function _onFooterChange(event) {
+    if (!event.target || event.target.id !== 'mcsSelectAll') return;
+    _selectedTargets = event.target.checked
+      ? new Set(_connections.map(conn => conn.id))
+      : new Set();
+    const list = document.getElementById('mcsConnList');
+    if (list) {
+      list.querySelectorAll('.mcs-check').forEach(checkbox => {
+        checkbox.checked = _selectedTargets.has(checkbox.dataset.connId);
+      });
+    }
+    _syncSelectAll();
+  }
+
+  function _onFooterClick(event) {
+    if (!event.target || event.target.id !== 'mcsConfirmMulti') return;
+    if (_onSelect) _onSelect(getSelectedTargets());
+    close();
+  }
+
+  function _syncSelectAll() {
+    const all = document.getElementById('mcsSelectAll');
+    const count = document.getElementById('mcsSelectedCount');
+    if (count) count.textContent = String(_selectedTargets.size);
+    if (all) {
+      const total = _connections.length;
+      all.checked = total > 0 && _selectedTargets.size === total;
+      // indeterminate 语义与 sampling-history.js:259-270 一致
+      all.indeterminate = _selectedTargets.size > 0 && _selectedTargets.size < total;
+    }
+  }
+
+  /** 返回 target_key[] / connection id[]，供 batch-target-selector.js 消费。 */
+  function getSelectedTargets() {
+    return Array.from(_selectedTargets);
+  }
+
+  /** 既有单选调用方保留：返回首个选中值。 */
+  function getSelected() {
+    return _selectedTargets.size ? Array.from(_selectedTargets)[0] : '';
   }
 
   /**
-   * 选择连接
+   * 选择连接（单选模式原语义不变）
    */
   function select(connId) {
+    if (_multiple) {
+      if (_selectedTargets.has(connId)) _selectedTargets.delete(connId);
+      else _selectedTargets.add(connId);
+      renderConnections();
+      return;
+    }
+    _selectedTargets = new Set([connId]);
     if (_onSelect) {
       _onSelect(connId);
     }
@@ -156,6 +254,8 @@ const MultiConnSelector = (function() {
     }
     _connections = [];
     _onSelect = null;
+    _multiple = false;
+    _selectedTargets = new Set();
   }
 
   /**
@@ -197,14 +297,43 @@ const MultiConnSelector = (function() {
       .replace(/'/g, '&#039;');
   }
 
-  // 暴露公共 API
+  // 暴露公共 API（既有 init/show/select/close 签名不变，新增多选能力）
   return {
     init,
     show,
     select,
-    close
+    close,
+    getSelectedTargets,
+    getSelected
   };
 })();
 
 // 暴露到全局
 window.MultiConnSelector = MultiConnSelector;
+
+// ── [batch] 新增批次组件的懒加载引导（index.html 冻结，不改） ────────────────
+// 架构设计要求「新增文件为主、既有文件最小增量」；static/index.html 不在本次
+// 允许修改的 5 个既有文件内，因此由此处一次性注入两个新增组件的 <script>，
+// 保证 window.BatchTargetSelector / window.BatchDashboard 真实可用且只加载一次。
+(function ensureBatchComponents() {
+  'use strict';
+  const sources = [
+    'js/components/batch-target-selector.js?v=20261107a',
+    'js/components/batch-dashboard.js?v=20261107a'
+  ];
+  function inject() {
+    sources.forEach(function (src) {
+      if (document.querySelector('script[src="' + src + '"]')) return;
+      const script = document.createElement('script');
+      script.src = src;
+      script.async = false;
+      document.head.appendChild(script);
+    });
+  }
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', inject, { once: true });
+  } else {
+    inject();
+  }
+  window.BatchComponents = window.BatchComponents || { reload: inject };
+})();

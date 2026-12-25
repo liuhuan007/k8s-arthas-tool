@@ -108,6 +108,26 @@ const SamplingHistory = (() => {
     if (searchEl.value !== expectedValue) searchEl.value = expectedValue;
   }
 
+  function hardenSamplingSearchInput(searchEl) {
+    if (!searchEl) return;
+    if (window.ConnectionPool && typeof window.ConnectionPool.hardenSearchInput === 'function') {
+      window.ConnectionPool.hardenSearchInput(searchEl);
+      return;
+    }
+    searchEl.setAttribute('name', '');
+    searchEl.setAttribute('autocomplete', 'off');
+    searchEl.setAttribute('autocorrect', 'off');
+    searchEl.setAttribute('autocapitalize', 'off');
+    searchEl.setAttribute('spellcheck', 'false');
+    searchEl.setAttribute('data-lpignore', 'true');
+    searchEl.setAttribute('data-1p-ignore', 'true');
+    searchEl.setAttribute('data-bwignore', 'true');
+    searchEl.setAttribute('data-form-type', 'other');
+    if (isLikelyBrowserAutofill(searchEl.value)) {
+      syncSearchInputValue(searchEl);
+    }
+  }
+
   function fmtTsShort(input) {
     if (!input) return '—';
     try {
@@ -283,9 +303,10 @@ const SamplingHistory = (() => {
             <span class="sh-search-icon" aria-hidden="true">${ICON.search}</span>
             <input type="search" class="sh-search-input" id="shSearchInput"
               placeholder="搜索 Pod / 命名空间 / 集群..." value=""
-              spellcheck="false" autocomplete="new-password" autocorrect="off" autocapitalize="off"
-              name="sh-q-${++_searchInputNonce}"
+              spellcheck="false" autocomplete="off" autocorrect="off" autocapitalize="off"
+              name=""
               data-lpignore="true" data-1p-ignore="true" data-bwignore="true"
+              data-form-type="other"
               inputmode="search" readonly onfocus="this.removeAttribute('readonly')"
               aria-label="搜索任务" />
             ${_search ? '<button class="sh-search-clear" id="shSearchClear" aria-label="清除搜索">&times;</button>' : ''}
@@ -639,6 +660,7 @@ const SamplingHistory = (() => {
     requestAnimationFrame(() => {
       const searchEl = _root?.querySelector('#shSearchInput');
       if (searchEl) {
+        hardenSamplingSearchInput(searchEl);
         searchEl.value = _search || '';
       }
     });
@@ -726,6 +748,7 @@ const SamplingHistory = (() => {
     if (searchInput) {
       let debounce = null;
       // Set initial value after DOM insertion
+      hardenSamplingSearchInput(searchInput);
       syncSearchInputValue(searchInput);
 
       searchInput.addEventListener('input', () => {

@@ -52,10 +52,41 @@
    * 搜索历史记录
    */
   window.diagHistorySearch = debounce(function (keyword) {
+    if (!_filterKeyword && _isLikelyBrowserAutofill(keyword)) {
+      _hardenHistorySearchInput();
+      return;
+    }
     _filterKeyword = (keyword || '').trim();
     _currentPage = 1;
     _loadHistory().then(_renderHistory);
   }, 300);
+
+  function _isLikelyBrowserAutofill(value) {
+    var text = (value || '').trim().toLowerCase();
+    return text === 'admin' || text === 'administrator' || text.indexOf('@') >= 0;
+  }
+
+  function _hardenHistorySearchInput() {
+    var input = document.querySelector('#dcHistoryContainer input[type=search][data-form-type="other"]');
+    if (!input) return;
+    if (window.ConnectionPool && typeof ConnectionPool.hardenSearchInput === 'function') {
+      window.ConnectionPool.hardenSearchInput(input);
+      return;
+    }
+    input.setAttribute('name', '');
+    input.setAttribute('autocomplete', 'off');
+    input.setAttribute('autocorrect', 'off');
+    input.setAttribute('autocapitalize', 'off');
+    input.setAttribute('spellcheck', 'false');
+    input.setAttribute('data-lpignore', 'true');
+    input.setAttribute('data-1p-ignore', 'true');
+    input.setAttribute('data-bwignore', 'true');
+    input.setAttribute('data-form-type', 'other');
+    if (_isLikelyBrowserAutofill(input.value)) {
+      input.value = '';
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+  }
 
   /**
    * 上一页
@@ -161,7 +192,9 @@
     var totalPages = Math.ceil(_totalCount / _pageSize) || 1;
 
     var filterBar = '<div style="display:flex;align-items:center;gap:8px;margin-bottom:16px;flex-wrap:wrap">'
-      + '<input type="text" class="dc-search-input" style="max-width:240px" placeholder="搜索任务名称..." '
+      + '<input type="search" class="dc-search-input" style="max-width:240px" placeholder="搜索任务名称..." '
+      + 'name="" inputmode="search" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" '
+      + 'data-lpignore="true" data-1p-ignore="true" data-bwignore="true" data-form-type="other" readonly onfocus="this.removeAttribute(&quot;readonly&quot;)" '
       + 'value="' + _esc(_filterKeyword) + '" '
       + 'oninput="diagHistorySearch(this.value)" />'
       + '<button class="dc-filter-btn ' + (!_filterStatus ? 'active' : '') + '" onclick="diagHistoryFilter(\'\')">全部</button>'
@@ -208,6 +241,9 @@
       + '<button class="btn btn-small" onclick="diagHistoryNextPage()" ' + (_currentPage >= totalPages ? 'disabled' : '') + '>下一页</button>'
       + '</div>'
       + '</div>';
+    _hardenHistorySearchInput();
+    setTimeout(_hardenHistorySearchInput, 250);
+    setTimeout(_hardenHistorySearchInput, 800);
   }
 
   function _renderEmptyState () {
@@ -278,10 +314,10 @@
 
   function _getLevelBadge (level) {
     var badges = {
-      1: '<span class="badge" style="font-size:10px;background:rgba(0,122,255,.1);color:var(--a)">⚡快捷</span>',
-      2: '<span class="badge" style="font-size:10px;background:rgba(167,139,250,.1);color:#a78bfa">🔍模板</span>',
-      3: '<span class="badge" style="font-size:10px;background:rgba(251,191,36,.1);color:#fbbf24">📋场景</span>',
-      4: '<span class="badge" style="font-size:10px;background:rgba(52,199,89,.1);color:var(--a3)">🤖AI</span>',
+      1: '<span class="badge" style="font-size:10px;background:var(--soft-bg);color:var(--a2)">⚡快捷</span>',
+      2: '<span class="badge" style="font-size:10px;background:var(--soft-bg);color:var(--a2)">🔍模板</span>',
+      3: '<span class="badge" style="font-size:10px;background:var(--warn-soft);color:var(--a6)">📋场景</span>',
+      4: '<span class="badge" style="font-size:10px;background:var(--ok-soft);color:var(--ok)">🤖AI</span>',
     };
     return badges[level] || '';
   }

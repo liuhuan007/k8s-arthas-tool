@@ -23,13 +23,13 @@
   };
 
   /**
-   * 严重级别 Badge 颜色
+   * 严重级别 Badge 样式
    */
   const SEVERITY_BADGE = {
-    info: 'badge-blue',
-    warning: 'badge-yellow',
-    critical: 'badge-orange',
-    emergency: 'badge-red',
+    info: 'badge-info',
+    warning: 'badge-warning',
+    critical: 'badge-critical',
+    emergency: 'badge-emergency',
   };
 
   /**
@@ -38,7 +38,7 @@
    * @returns {string} HTML 字符串
    */
   function severityBadge(severity) {
-    const cls = SEVERITY_BADGE[severity] || 'badge-blue';
+    const cls = SEVERITY_BADGE[severity] || 'badge-info';
     const label = SEVERITY_LABELS[severity] || severity;
     return `<span class="badge ${cls}">${esc(label)}</span>`;
   }

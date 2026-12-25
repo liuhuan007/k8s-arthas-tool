@@ -22,7 +22,7 @@ class TestConnectionsFieldsCompleteness(unittest.TestCase):
     REQUIRED_FIELDS = [
         'id', 'cluster_name', 'namespace', 'pod_name', 'container_name',
         'level', 'local_port', 'java_pid', 'arthas_version',
-        'last_ping_at', 'user_id', 'status', 'updated_at'
+        'last_ping_at', 'owner_user_id', 'status', 'updated_at'
     ]
 
     # ── server.py 写入路径 ─────────────────────────────────────────────────
@@ -107,7 +107,7 @@ class TestConnectionsFieldsCompleteness(unittest.TestCase):
         
         # 检查必需字段
         pod_required = ['cluster_name', 'namespace', 'pod_name', 'container_name', 
-                       'level', 'user_id', 'status', 'last_ping_at', 'updated_at']
+                       'level', 'owner_user_id', 'status', 'last_ping_at', 'updated_at']
         missing = []
         for field in pod_required:
             if f"'{field}'" not in data_body:

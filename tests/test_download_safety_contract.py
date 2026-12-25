@@ -2,7 +2,6 @@
 """下载安全合同测试 — 验证 SafetyService 路径安全、脱敏、风险分级、哈希。"""
 import hashlib
 import os
-import tempfile
 
 import pytest
 from pathlib import Path
@@ -17,9 +16,8 @@ from services.safety_service import SafetyService
 
 class TestPathTraversal:
     @pytest.fixture
-    def temp_root(self):
-        tmpdir = tempfile.mkdtemp()
-        yield tmpdir
+    def temp_root(self, tmp_path):
+        yield str(tmp_path)
 
     def test_rejects_double_dot_traversal(self, temp_root):
         with pytest.raises(ValueError) as exc_info:
@@ -218,34 +216,22 @@ class TestClassifyArthasCommand:
 # ═══════════════════════════════════════════════════════════════════════════
 
 class TestFileSha256:
-    def test_sha256_empty_file(self):
-        with tempfile.NamedTemporaryFile(delete=False) as f:
-            f.write(b'')
-            path = f.name
-        try:
-            expected = hashlib.sha256(b'').hexdigest()
-            assert SafetyService.file_sha256(path) == expected
-        finally:
-            os.unlink(path)
+    def test_sha256_empty_file(self, tmp_path):
+        path = tmp_path / "empty.bin"
+        path.write_bytes(b'')
+        expected = hashlib.sha256(b'').hexdigest()
+        assert SafetyService.file_sha256(str(path)) == expected
 
-    def test_sha256_known_content(self):
+    def test_sha256_known_content(self, tmp_path):
         content = b'Hello, World!'
-        with tempfile.NamedTemporaryFile(delete=False) as f:
-            f.write(content)
-            path = f.name
-        try:
-            expected = hashlib.sha256(content).hexdigest()
-            assert SafetyService.file_sha256(path) == expected
-        finally:
-            os.unlink(path)
+        path = tmp_path / "hello.txt"
+        path.write_bytes(content)
+        expected = hashlib.sha256(content).hexdigest()
+        assert SafetyService.file_sha256(str(path)) == expected
 
-    def test_sha256_large_file(self):
+    def test_sha256_large_file(self, tmp_path):
         content = b'A' * (65536 * 3 + 12345)
-        with tempfile.NamedTemporaryFile(delete=False) as f:
-            f.write(content)
-            path = f.name
-        try:
-            expected = hashlib.sha256(content).hexdigest()
-            assert SafetyService.file_sha256(path) == expected
-        finally:
-            os.unlink(path)
+        path = tmp_path / "large.bin"
+        path.write_bytes(content)
+        expected = hashlib.sha256(content).hexdigest()
+        assert SafetyService.file_sha256(str(path)) == expected

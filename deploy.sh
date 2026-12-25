@@ -96,11 +96,11 @@ check_deps() {
   for cmd in python3 python; do
     command -v "$cmd" &>/dev/null && { python_cmd="$cmd"; break; }
   done
-  [[ -z "$python_cmd" ]] && { error "未找到 Python，请安装 Python >= 3.10"; exit 1; }
-  local py_ver py_ok
+  [[ -z "$python_cmd" ]] && { error "未找到 Python，请安装 Python >= 3.11"; exit 1; }
+  local py_ver
   py_ver=$("$python_cmd" -c 'import sys; print("%d.%d" % sys.version_info[:2])')
-  py_ok=$("$python_cmd" -c 'import sys; print(sys.version_info >= (3,10))')
-  [[ "$py_ok" != "True" ]] && { error "Python 版本过低：$py_ver，需要 >= 3.10"; exit 1; }
+  "$python_cmd" "${SCRIPT_DIR}/tools/check_python_runtime.py" \
+    || { error "Python 版本过低：$py_ver，需要 >= 3.11"; exit 1; }
   success "Python $py_ver ($python_cmd)"
 
   if ! command -v kubectl &>/dev/null; then

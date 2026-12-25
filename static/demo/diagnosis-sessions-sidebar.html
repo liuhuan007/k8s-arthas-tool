@@ -1,0 +1,462 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>历史会话重设计 Demo - 左侧会话栏</title>
+<link rel="stylesheet" href="../css/app.css">
+<link rel="stylesheet" href="../css/components/diagnosis.css">
+<style>
+  /* ===== Demo 专用壳（不迁移） ===== */
+  body { overflow: auto !important; }
+  .demo-wrap { max-width: 1440px; margin: 0 auto; padding: 18px 22px 60px; }
+  .demo-bar {
+    position: sticky; top: 0; z-index: 50; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px;
+    margin: 0 -22px 14px; padding: 10px 22px; border-bottom: 1px solid var(--ln, #213746);
+    background: color-mix(in srgb, var(--bg, #071018) 86%, transparent); backdrop-filter: blur(10px);
+  }
+  .demo-bar strong { color: var(--tx, #edf5f8); font-size: 13px; letter-spacing: .04em; }
+  .demo-bar > span { color: var(--tx3, #627987); font-size: 12px; }
+  .demo-bar .spacer { flex: 1; }
+  .demo-bar button {
+    padding: 5px 12px; border: 1px solid var(--ln2, #315064); border-radius: 999px;
+    background: transparent; color: var(--tx2, #91a7b5); font: inherit; font-size: 12px; cursor: pointer;
+  }
+  .demo-bar button[aria-pressed="true"] { border-color: var(--a, #0ea5ff); color: var(--a2, #66c7ff); }
+  .demo-bar button:focus-visible { outline: 2px solid var(--a, #0ea5ff); outline-offset: 2px; }
+
+  /* ===== 以下为拟迁移到 diagnosis.css 的真实样式 ===== */
+
+  /* 工作台改为两列：左栏会话 + 右侧诊断主体 */
+  .diagnosis-agent-workbench.has-sidebar { padding: 0; overflow: visible; }
+  .diagnosis-agent-shell {
+    display: grid;
+    grid-template-columns: 268px minmax(0, 1fr);
+    min-height: 640px;
+  }
+  .diagnosis-agent-shell.is-collapsed { grid-template-columns: 0px minmax(0, 1fr); }
+  .diagnosis-agent-workbench.has-sidebar > .diagnosis-agent-body { padding: clamp(14px, 2vw, 22px); min-width: 0; }
+
+  /* 左栏会话栏 */
+  .diagnosis-agent-sessions {
+    position: sticky; top: 0; align-self: start;
+    display: flex; flex-direction: column; box-sizing: border-box;
+    max-height: calc(100vh - 80px);
+    margin: 0; padding: 10px 8px 8px;
+    border: 0; border-right: 1px solid var(--diagnosis-agent-border); border-radius: 0;
+    background: color-mix(in srgb, var(--diagnosis-agent-panel-muted) 60%, var(--diagnosis-agent-panel));
+    overflow: hidden;
+    transition: width .18s ease;
+  }
+  .diagnosis-agent-shell.is-collapsed .diagnosis-agent-sessions { padding: 0; border-right: 0; overflow: hidden; }
+  .diagnosis-agent-shell.is-collapsed .diagnosis-agent-sessions > * { display: none; }
+
+  .diagnosis-agent-sessions-head { display: flex; flex-direction: column; align-items: stretch; gap: 8px; padding: 0 0 8px; min-block-size: 0; }
+  .diagnosis-agent-sessions-top { display: flex; align-items: center; gap: 6px; }
+  .diagnosis-agent-sessions-title { flex: 1; display: flex; align-items: center; gap: 8px; min-block-size: 36px; color: var(--diagnosis-agent-text); font-weight: 700; font-size: 13px; letter-spacing: .02em; }
+  .diagnosis-agent-sessions-title .diagnosis-agent-count { color: var(--diagnosis-agent-text-subtle); font-family: var(--mono, "IBM Plex Mono", monospace); font-size: 11px; font-weight: 500; }
+
+  /* 新建诊断：会话栏主按钮 */
+  .diagnosis-agent-sessions-actions { display: flex; gap: 6px; }
+  .diagnosis-agent-sessions-actions > * { width: auto; flex: 1 1 auto; }
+  .diagnosis-agent-sessions-actions .diagnosis-agent-session-new {
+    flex: 1 1 auto; justify-content: flex-start; gap: 8px; padding: 0 10px 0 12px;
+    border-style: dashed; border-color: var(--diagnosis-agent-border-strong); background: transparent;
+    color: var(--diagnosis-agent-text); font-weight: 600;
+  }
+  .diagnosis-agent-sessions-actions .diagnosis-agent-session-new:hover { border-style: solid; border-color: var(--diagnosis-agent-accent); color: var(--diagnosis-agent-accent-soft); }
+  .diagnosis-agent-sessions-actions .diagnosis-agent-session-new .diagnosis-agent-plus { display: grid; place-items: center; width: 18px; height: 18px; border-radius: 50%; background: color-mix(in srgb, var(--diagnosis-agent-accent) 22%, transparent); color: var(--diagnosis-agent-accent-soft); font-size: 14px; line-height: 1; }
+  .diagnosis-agent-sessions-actions .diagnosis-agent-session-refresh { flex: 0 0 auto; min-inline-size: 44px; padding: 0 10px; }
+
+  /* 搜索 */
+  .diagnosis-agent-sessions-search { position: relative; }
+  .diagnosis-agent-sessions-search input {
+    box-sizing: border-box; width: 100%; min-block-size: 36px; padding: 6px 28px 6px 30px;
+    border: 1px solid var(--diagnosis-agent-border); border-radius: 8px;
+    background: var(--soft-bg); color: var(--diagnosis-agent-text); font: inherit; font-size: 12px;
+  }
+  .diagnosis-agent-sessions-search input::placeholder { color: var(--diagnosis-agent-text-subtle); }
+  .diagnosis-agent-sessions-search input:focus-visible { outline: 2px solid var(--diagnosis-agent-accent); outline-offset: 1px; border-color: var(--diagnosis-agent-accent); }
+  .diagnosis-agent-sessions-search::before { content: "⌕"; position: absolute; left: 10px; top: 50%; transform: translateY(-50%); color: var(--diagnosis-agent-text-subtle); font-size: 15px; pointer-events: none; }
+  .diagnosis-agent-sessions-search .diagnosis-agent-search-clear { position: absolute; right: 4px; top: 50%; transform: translateY(-50%); display: none; place-items: center; width: 28px; height: 28px; border: 0; border-radius: 6px; background: transparent; color: var(--diagnosis-agent-text-muted); font-size: 14px; cursor: pointer; }
+  .diagnosis-agent-sessions-search .diagnosis-agent-search-clear:hover { background: var(--hover-bg); color: var(--diagnosis-agent-text); }
+  .diagnosis-agent-sessions-search.has-query .diagnosis-agent-search-clear { display: grid; }
+
+  /* 列表：按时间分组 */
+  .diagnosis-agent-sessions-list { display: flex; flex-direction: column; gap: 2px; flex: 1 1 auto; min-height: 0; max-block-size: none; overflow-y: auto; overscroll-behavior: contain; padding: 2px 0 8px; scrollbar-width: thin; scrollbar-color: var(--diagnosis-agent-border-strong) transparent; }
+  .diagnosis-agent-sessions-group { display: flex; flex-direction: column; gap: 1px; padding: 8px 0 2px; }
+  .diagnosis-agent-sessions-group-label { padding: 4px 10px 4px; color: var(--diagnosis-agent-text-subtle); font-size: 11px; font-weight: 600; letter-spacing: .04em; }
+
+  /* 单行紧凑条目（主 Agent 工具范式：一行一标题，悬停出现操作） */
+  .diagnosis-agent-session-card {
+    position: relative; display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 0 4px;
+    padding: 0 4px 0 0; border: 0; border-radius: 8px; background: transparent;
+    transition: background-color .12s ease;
+  }
+  .diagnosis-agent-session-card:hover, .diagnosis-agent-session-card:focus-within { background: var(--hover-bg); }
+  .diagnosis-agent-session-card.is-active { background: color-mix(in srgb, var(--diagnosis-agent-accent) 14%, transparent); box-shadow: none; }
+  .diagnosis-agent-session-card.is-active::before { content: ""; position: absolute; left: 0; top: 7px; bottom: 7px; width: 3px; border-radius: 3px; background: var(--diagnosis-agent-accent); }
+  .diagnosis-agent-session-card.is-unavailable { border: 0; opacity: .55; }
+  .diagnosis-agent-session-card.is-unavailable .diagnosis-agent-session-problem { text-decoration: line-through; text-decoration-color: var(--diagnosis-agent-text-subtle); }
+
+  .diagnosis-agent-session-select {
+    display: flex; flex-direction: column; align-items: stretch; gap: 1px; min-inline-size: 0; min-block-size: 44px; padding: 6px 8px 6px 12px; border: 0; border-radius: 8px; background: transparent; color: var(--diagnosis-agent-text); font: inherit; text-align: left; cursor: pointer;
+  }
+  .diagnosis-agent-session-select:focus-visible { outline: 2px solid var(--diagnosis-agent-accent); outline-offset: -2px; }
+  .diagnosis-agent-session-select:active { background: color-mix(in srgb, var(--diagnosis-agent-accent) 20%, transparent); }
+  .diagnosis-agent-session-problem { overflow: hidden; font-size: 13px; font-weight: 600; line-height: 1.35; text-overflow: ellipsis; white-space: nowrap; }
+  .diagnosis-agent-session-scope { overflow: hidden; color: var(--diagnosis-agent-text-subtle); font-size: 11px; line-height: 1.3; text-overflow: ellipsis; white-space: nowrap; font-family: var(--mono, "IBM Plex Mono", monospace); }
+  .diagnosis-agent-session-meta { display: flex; flex-direction: column; align-items: flex-end; justify-content: center; gap: 2px; min-width: 0; padding: 0 2px; }
+  .diagnosis-agent-session-meta time { color: var(--diagnosis-agent-text-subtle); font-size: 11px; white-space: nowrap; }
+  .diagnosis-agent-session-meta .diagnosis-agent-status-pill { min-height: 0; padding: 1px 6px; font-size: 10.5px; border-radius: 999px; }
+  .diagnosis-agent-session-meta .diagnosis-agent-status-pill:empty { display: none; }
+
+  /* 操作：悬停/聚焦出现，删除为图标按钮，二步确认原地完成 */
+  .diagnosis-agent-session-controls { display: flex; align-items: center; justify-content: flex-end; gap: 2px; grid-column: auto; position: absolute; right: 6px; top: 50%; transform: translateY(-50%); background: inherit; }
+  .diagnosis-agent-session-card:not(:hover):not(:focus-within) .diagnosis-agent-session-controls { display: none; }
+  .diagnosis-agent-session-card:not(:hover):not(:focus-within) .diagnosis-agent-session-meta { display: flex; }
+  .diagnosis-agent-session-card:hover .diagnosis-agent-session-meta, .diagnosis-agent-session-card:focus-within .diagnosis-agent-session-meta { display: none; }
+  .diagnosis-agent-session-controls .diagnosis-agent-button { min-inline-size: 32px; min-block-size: 32px; width: 32px; height: 32px; padding: 0; border: 0; border-radius: 7px; background: transparent; color: var(--diagnosis-agent-text-muted); font-size: 12px; }
+  .diagnosis-agent-session-controls .diagnosis-agent-button:hover { background: var(--soft-bg); color: var(--diagnosis-agent-text); }
+  .diagnosis-agent-session-controls .diagnosis-agent-session-delete:hover { color: var(--diagnosis-agent-danger); }
+  .diagnosis-agent-session-controls .diagnosis-agent-session-delete-confirm { width: auto; min-inline-size: 44px; padding: 0 10px; border: 1px solid var(--diagnosis-agent-danger); background: var(--err-soft); color: var(--diagnosis-agent-danger); font-size: 12px; }
+  .diagnosis-agent-session-controls .diagnosis-agent-session-cancel { width: auto; min-inline-size: 36px; font-size: 12px; }
+  .diagnosis-agent-session-card.is-confirming { background: color-mix(in srgb, var(--diagnosis-agent-danger) 12%, transparent); }
+  .diagnosis-agent-session-card.is-confirming:hover .diagnosis-agent-session-controls,
+  .diagnosis-agent-session-card.is-confirming:not(:hover) .diagnosis-agent-session-controls { display: flex; background: transparent; }
+  .diagnosis-agent-session-card.is-confirming .diagnosis-agent-session-meta { display: none; }
+  .diagnosis-agent-session-card.is-confirming .diagnosis-agent-session-select { padding-right: 112px; }
+
+  /* 折叠为细条 */
+  .diagnosis-agent-sessions-collapse { display: grid; place-items: center; width: 32px; height: 32px; border: 0; border-radius: 7px; background: transparent; color: var(--diagnosis-agent-text-muted); cursor: pointer; }
+  .diagnosis-agent-sessions-collapse:hover { background: var(--soft-bg); color: var(--diagnosis-agent-text); }
+  .diagnosis-agent-shell.is-collapsed + .diagnosis-agent-reveal { display: grid; }
+  .diagnosis-agent-reveal { display: none; position: absolute; left: 8px; top: 8px; z-index: 13; place-items: center; width: 32px; height: 32px; border: 1px solid var(--diagnosis-agent-border); border-radius: 7px; background: var(--diagnosis-agent-panel-raised); color: var(--diagnosis-agent-text-muted); cursor: pointer; }
+  .diagnosis-agent-reveal:hover { color: var(--diagnosis-agent-accent-soft); border-color: var(--diagnosis-agent-accent); }
+
+  .diagnosis-agent-empty { padding: 10px 12px; color: var(--diagnosis-agent-text-subtle); font-size: 12px; }
+  .diagnosis-agent-sessions-error { margin: 0 8px 8px; color: var(--diagnosis-agent-danger); font-size: 12px; }
+
+  .diagnosis-agent-scope-facts { display: grid; grid-template-columns: 72px minmax(0, 1fr); gap: 4px 10px; margin: 8px 0 0; font-size: 12px; }
+  .diagnosis-agent-scope-facts dt { color: var(--diagnosis-agent-text-subtle); }
+  .diagnosis-agent-scope-facts dd { margin: 0; overflow-wrap: anywhere; }
+  .demo-pane-card { padding: 14px; border: 1px solid var(--diagnosis-agent-border); border-radius: 10px; background: var(--diagnosis-agent-panel-raised); }
+  .demo-pane-title { font-size: 13px; }
+  .demo-timeline { margin: 10px 0 0; padding: 0 0 0 14px; list-style: none; border-left: 2px solid var(--diagnosis-agent-border); }
+  .demo-timeline li { position: relative; padding: 0 0 12px 12px; font-size: 12px; line-height: 1.5; }
+  .demo-timeline li::before { content: ""; position: absolute; left: -19px; top: 5px; inline-size: 8px; block-size: 8px; border-radius: 50%; background: var(--diagnosis-agent-border-strong); }
+  .demo-timeline li.is-done::before { background: var(--diagnosis-agent-success); }
+  .demo-timeline li.is-current::before { background: var(--diagnosis-agent-accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--diagnosis-agent-accent) 25%, transparent); }
+  .demo-timeline li.is-failed::before { background: var(--diagnosis-agent-danger); }
+  .demo-timeline time { display: block; color: var(--diagnosis-agent-text-subtle); font-size: 11px; }
+  .demo-timeline strong { display: block; color: var(--diagnosis-agent-text); }
+  .demo-timeline span { color: var(--diagnosis-agent-text-muted); }
+  .demo-stats { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin: 10px 0 0; }
+  .demo-stats div { padding: 10px 12px; border: 1px solid var(--diagnosis-agent-border); border-radius: 8px; background: var(--diagnosis-agent-panel); }
+  .demo-stats dt { color: var(--diagnosis-agent-text-subtle); font-size: 11px; }
+  .demo-stats dd { margin: 2px 0 0; font-size: 18px; font-variant-numeric: tabular-nums; }
+  .demo-pane-note { margin: 10px 0 0; color: var(--diagnosis-agent-text-muted); font-size: 12px; line-height: 1.6; }
+
+  /* 主体内的步骤条吸顶相对于工作台壳 */
+  .diagnosis-agent-workbench.has-sidebar > .diagnosis-agent-body .diagnosis-agent-task-progress { top: 0; }
+
+  @media (max-width: 1100px) {
+    .diagnosis-agent-shell { grid-template-columns: 232px minmax(0, 1fr); }
+  }
+  @media (max-width: 860px) {
+    .diagnosis-agent-shell { grid-template-columns: minmax(0, 1fr); }
+    .diagnosis-agent-sessions { position: static; height: auto; max-height: none; border-right: 0; border-bottom: 1px solid var(--diagnosis-agent-border); }
+    .diagnosis-agent-sessions-list { max-block-size: min(300px, 40vh); }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .diagnosis-agent-sessions, .diagnosis-agent-session-card, .diagnosis-agent-session-select { transition: none; }
+  }
+</style>
+</head>
+<body>
+<script>if (/[?&]theme=devops/.test(location.search)) document.documentElement.setAttribute("data-ops-theme", "devops");</script>
+<div class="demo-bar">
+  <strong>历史会话重设计</strong>
+  <span>左栏会话栏 · 参考 ChatGPT / Claude / Cursor 范式</span>
+  <span class="spacer"></span>
+  <button type="button" id="btnTheme" aria-pressed="false">浅色主题</button>
+  <button type="button" id="btnDrawer" aria-pressed="false">抽屉模式（1360px）</button>
+</div>
+<div class="demo-wrap" id="wrap">
+  <section class="diagnosis-agent-workbench has-sidebar" id="wb" aria-label="智能诊断工作台">
+    <div class="diagnosis-agent-shell" id="shell">
+      <section class="diagnosis-agent-sessions" id="sessions" aria-label="诊断会话">
+        <div class="diagnosis-agent-sessions-head">
+          <div class="diagnosis-agent-sessions-top">
+            <div class="diagnosis-agent-sessions-title"><span>历史会话</span><span class="diagnosis-agent-count" id="count">12</span></div>
+            <button type="button" class="diagnosis-agent-sessions-collapse" id="btnCollapse" title="收起会话栏" aria-label="收起会话栏" aria-controls="sessions" aria-expanded="true">⟨</button>
+          </div>
+          <div class="diagnosis-agent-sessions-actions">
+            <button type="button" class="diagnosis-agent-button diagnosis-agent-session-new"><span class="diagnosis-agent-plus" aria-hidden="true">+</span>新建诊断</button>
+            <button type="button" class="diagnosis-agent-button diagnosis-agent-session-refresh" title="刷新会话列表" aria-label="刷新会话列表">↻</button>
+          </div>
+          <label class="diagnosis-agent-sessions-search" id="search">
+            <input type="search" id="q" placeholder="搜索会话…" aria-label="搜索历史会话" autocomplete="off">
+            <button type="button" class="diagnosis-agent-search-clear" id="btnClear" aria-label="清除搜索">×</button>
+          </label>
+        </div>
+        <div class="diagnosis-agent-sessions-list" id="list" role="list" aria-busy="false"></div>
+      </section>
+      <div class="diagnosis-agent-body" style="position:relative">
+        <button type="button" class="diagnosis-agent-reveal" id="btnReveal" title="展开会话栏" aria-label="展开会话栏" aria-controls="sessions" aria-expanded="false">⟩</button>
+        <header class="diagnosis-agent-workbench-header">
+          <div class="diagnosis-agent-title-group">
+            <h2 class="diagnosis-agent-title">智能诊断工作台</h2>
+            <span class="diagnosis-agent-status-pill diagnosis-agent-status-good">Agent 就绪</span>
+          </div>
+          <div class="diagnosis-agent-header-actions">
+            <button type="button" class="diagnosis-agent-button diagnosis-agent-history-toggle" aria-expanded="true" title="收起历史诊断会话">历史会话</button>
+            <button type="button" class="diagnosis-agent-button diagnosis-agent-new-diagnosis" data-agent-focus="new-diagnosis" title="新建一个诊断会话，沿用当前诊断范围">新建诊断</button>
+          </div>
+        </header>
+        <details class="diagnosis-agent-scope" id="scopeBox" open>
+          <summary id="scopeSummary">诊断目标：</summary>
+          <dl class="diagnosis-agent-scope-facts" id="scopeFacts"></dl>
+        </details>
+        <section class="diagnosis-agent-task-progress" aria-label="任务进度">
+          <ol class="diagnosis-agent-task-stage-list" id="stageList"></ol>
+        </section>
+        <div class="diagnosis-agent-layout">
+          <div class="diagnosis-agent-main">
+            <section class="diagnosis-agent-card demo-pane-card" aria-label="诊断过程">
+              <strong class="demo-pane-title">诊断过程</strong>
+              <ol class="demo-timeline" id="timelineBox"></ol>
+            </section>
+          </div>
+          <aside class="diagnosis-agent-results" aria-label="结果面板">
+            <strong class="demo-pane-title">结果面板</strong>
+            <dl class="demo-stats" id="resultsBox"></dl>
+            <p class="demo-pane-note" id="resultsNote"></p>
+          </aside>
+        </div>
+      </div>
+    </div>
+  </section>
+</div>
+<script>
+(function () {
+  var NOW = Date.now();
+  function ago(hours) { return new Date(NOW - hours * 3600 * 1000); }
+  var STAGES = [
+    { key: 'analysis', label: '问题分析' },
+    { key: 'plan', label: '诊断计划' },
+    { key: 'execution', label: '自动执行' },
+    { key: 'confirmation', label: '待确认' },
+    { key: 'evidence', label: 'Evidence' },
+    { key: 'report', label: '诊断报告' }
+  ];
+  // stage = 当前所在阶段索引（0-based）；之前的阶段已完成，之后的待开始；status=失败 时该阶段标记失败
+  // events = 时间线（按时间顺序）；evidence / reports = 结果面板计数
+  var SESSIONS = [
+    { id: 's01', title: 'orders 服务 CPU 持续高于 85%', scope: 'prod / orders / orders', status: '进行中', hours: 0.3, stage: 2, evidence: 2, reports: 0,
+      events: [
+        { t: '10:02', k: 'analysis', title: '问题分析完成', desc: '锁定 CPU 热点候选：订单查询聚合与 JSON 序列化。', state: 'done' },
+        { t: '10:03', k: 'plan', title: '诊断计划已生成', desc: '3 步只读采集 + 1 步 profiler_cpu（待确认）。', state: 'done' },
+        { t: '10:05', k: 'execution', title: '采集 jvm_thread / pod_metrics', desc: '线程数 412，cgroup CPU 92%。', state: 'current' }
+      ] },
+    { id: 's02', title: '支付回调超时导致线程池耗尽', scope: 'prod / payment / payment-callback', status: '待确认', hours: 1.2, stage: 3, evidence: 4, reports: 0,
+      events: [
+        { t: '09:01', k: 'analysis', title: '问题分析完成', desc: '回调线程池活跃度 100%，队列堆积 1.2 万。', state: 'done' },
+        { t: '09:03', k: 'plan', title: '诊断计划已生成', desc: 'threaddump + profiler_cpu。', state: 'done' },
+        { t: '09:06', k: 'execution', title: 'thread dump 已采集', desc: '42 个线程阻塞在 HTTP 出站连接。', state: 'done' },
+        { t: '09:08', k: 'confirmation', title: '等待人工确认 profiler_cpu', desc: '中风险采样，需确认后执行。', state: 'current' }
+      ] },
+    { id: 's03', title: 'udc 前端接口 P99 抖动排查', scope: 'test / udc / udc-web', status: '已生成报告', hours: 3, stage: 5, evidence: 6, reports: 1,
+      events: [
+        { t: '07:30', k: 'analysis', title: '问题分析完成', desc: 'P99 抖动与 GC 停顿强相关。', state: 'done' },
+        { t: '07:32', k: 'plan', title: '诊断计划已生成', desc: 'gc 日志 + heap 概览。', state: 'done' },
+        { t: '07:40', k: 'execution', title: 'GC 日志采集完成', desc: 'Young GC 平均 180ms，Full GC 2 次/小时。', state: 'done' },
+        { t: '08:10', k: 'report', title: '诊断报告已生成', desc: '根因：老年代晋升过快，建议调整 -Xmn。', state: 'done' }
+      ] },
+    { id: 's04', title: '网关 502 突增，疑似上游连接池打满', scope: 'prod / gateway / api-gateway', status: '已生成报告', hours: 26, stage: 5, evidence: 5, reports: 2,
+      events: [
+        { t: '昨天 14:10', k: 'analysis', title: '问题分析完成', desc: '502 与上游 conn pool exhausted 同步出现。', state: 'done' },
+        { t: '昨天 14:30', k: 'execution', title: '连接池指标采集完成', desc: 'maxActive 已达上限 200。', state: 'done' },
+        { t: '昨天 15:00', k: 'report', title: '诊断报告 v1 / v2 已生成', desc: '建议扩容连接池并增加健康检查。', state: 'done' }
+      ] },
+    { id: 's05', title: 'UDC 导出任务 OOM 堆转储分析', scope: 'test / udc / udc-export', status: '已生成报告', hours: 30, stage: 5, evidence: 3, reports: 1,
+      events: [
+        { t: '昨天 10:00', k: 'analysis', title: '问题分析完成', desc: '导出任务 4GB 堆上限触顶。', state: 'done' },
+        { t: '昨天 10:20', k: 'confirmation', title: 'heapdump 已人工确认并执行', desc: 'hprof 3.8GB 已落盘。', state: 'done' },
+        { t: '昨天 11:00', k: 'report', title: '诊断报告已生成', desc: 'POI 行缓存未释放，建议流式写出。', state: 'done' }
+      ] },
+    { id: 's06', title: 'MySQL 慢查询导致列表页加载缓慢', scope: 'perf / mysql / orders-db', status: '已生成报告', hours: 49, stage: 5, evidence: 4, reports: 1,
+      events: [
+        { t: '上周五 16:00', k: 'analysis', title: '问题分析完成', desc: '列表页 RT 与慢查询数相关。', state: 'done' },
+        { t: '上周五 16:40', k: 'report', title: '诊断报告已生成', desc: '缺联合索引 idx_status_created。', state: 'done' }
+      ] },
+    { id: 's07', title: '订单服务 Full GC 频繁，怀疑内存泄漏', scope: 'prod / orders / orders', status: '失败', hours: 52, stage: 2, evidence: 1, reports: 0,
+      events: [
+        { t: '上周五 09:00', k: 'analysis', title: '问题分析完成', desc: 'Full GC 间隔从 30min 缩短至 4min。', state: 'done' },
+        { t: '上周五 09:10', k: 'execution', title: 'heapdump 采集失败', desc: 'Pod /tmp 空间不足（需 ≥ 堆上限 ×1.5）。', state: 'failed' }
+      ] },
+    { id: 's08', title: '消息消费积压，kafka 消费组 lag 持续增长', scope: 'prod / messaging / order-consumer', status: '已生成报告', hours: 76, stage: 5, evidence: 5, reports: 1,
+      events: [
+        { t: '上周四 20:00', k: 'analysis', title: '问题分析完成', desc: 'lag 与 DB 锁等待同步增长。', state: 'done' },
+        { t: '上周四 21:00', k: 'report', title: '诊断报告已生成', desc: '消费者批量提交事务过长，建议缩小批次。', state: 'done' }
+      ] },
+    { id: 's09', title: '节点内存压力导致 Pod 驱逐排查', scope: 'staging / platform / node-agent', status: '已生成报告', hours: 120, stage: 5, evidence: 4, reports: 1,
+      events: [
+        { t: '上周一 11:00', k: 'report', title: '诊断报告已生成', desc: 'node-agent 内存 requests 过低导致被驱逐。', state: 'done' }
+      ] },
+    { id: 's10', title: '认证服务登录响应慢，LDAP 连接阻塞', scope: 'prod / auth / auth-server', status: '已生成报告', hours: 24 * 9, stage: 5, evidence: 3, reports: 1,
+      events: [
+        { t: '11/13 15:00', k: 'report', title: '诊断报告已生成', desc: 'LDAP 连接池未设超时，建议 3s。', state: 'done' }
+      ] },
+    { id: 's11', title: 'search 服务索引重建期间 CPU 飙高', scope: 'perf / search / search-indexer', status: '已生成报告', hours: 24 * 14, stage: 5, evidence: 4, reports: 1,
+      events: [
+        { t: '11/08 02:00', k: 'report', title: '诊断报告已生成', desc: '重建并发过高，建议限流至 2 线程。', state: 'done' }
+      ] },
+    { id: 's12', title: '报表服务深夜批量任务卡死', scope: '', status: '已归档', hours: 24 * 40, stage: 0, evidence: 0, reports: 0, events: [] }
+  ];
+  var state = { active: 's01', query: '', confirming: null, collapsed: false };
+
+  function groupOf(date) {
+    var d = new Date(date); var t = new Date(); t.setHours(0, 0, 0, 0);
+    var dayStart = t.getTime(); var weekStart = dayStart - ((t.getDay() + 6) % 7) * 86400000;
+    if (d.getTime() >= dayStart) return '今天';
+    if (d.getTime() >= dayStart - 86400000) return '昨天';
+    if (d.getTime() >= weekStart) return '本周';
+    if (d.getTime() >= weekStart - 7 * 86400000) return '上周';
+    return '更早';
+  }
+  function timeLabel(date) {
+    var t = new Date(); t.setHours(0, 0, 0, 0);
+    if (date.getTime() >= t.getTime()) return ('0' + date.getHours()).slice(-2) + ':' + ('0' + date.getMinutes()).slice(-2);
+    return (date.getMonth() + 1) + '/' + date.getDate();
+  }
+  function el(tag, cls, text) { var n = document.createElement(tag); if (cls) n.className = cls; if (text != null) n.textContent = text; return n; }
+
+  function currentSession() {
+    for (var i = 0; i < SESSIONS.length; i++) if (SESSIONS[i].id === state.active) return SESSIONS[i];
+    return null;
+  }
+  function renderPane() {
+    var s = currentSession();
+    var summary = document.getElementById('scopeSummary');
+    var facts = document.getElementById('scopeFacts');
+    var stageList = document.getElementById('stageList');
+    var timeline = document.getElementById('timelineBox');
+    var results = document.getElementById('resultsBox');
+    var note = document.getElementById('resultsNote');
+    facts.replaceChildren(); stageList.replaceChildren(); timeline.replaceChildren(); results.replaceChildren(); note.textContent = '';
+    if (!s) { summary.textContent = '诊断目标：未选择会话'; return; }
+    summary.textContent = '诊断目标：' + (s.scope || '诊断范围不可用');
+    var parts = (s.scope || '').split(' / ');
+    if (parts.length === 3) {
+      [['集群', parts[0]], ['命名空间', parts[1]], ['Pod', parts[2]]].forEach(function (p) {
+        facts.appendChild(el('dt', '', p[0])); facts.appendChild(el('dd', '', p[1]));
+      });
+    }
+    var failed = s.status === '失败';
+    STAGES.forEach(function (st, i) {
+      var li = el('li', 'diagnosis-agent-task-stage'); li.dataset.stage = st.key;
+      var dot, status;
+      if (i < s.stage || (!failed && s.stage === STAGES.length - 1 && s.status !== '已归档')) { li.className += ' is-complete'; dot = '✓'; status = '已完成'; }
+      else if (i === s.stage && !failed && s.status !== '已归档' && s.status !== '已生成报告') { li.className += ' is-current'; li.setAttribute('aria-current', 'step'); dot = String(i + 1); status = '进行中'; }
+      else if (i === s.stage && failed) { li.className += ' is-failed'; dot = '!'; status = '失败'; }
+      else { dot = String(i + 1); status = '待开始'; }
+      if (s.status === '已生成报告' && i === s.stage) { li.className += ' is-complete'; dot = '✓'; status = '已完成'; }
+      li.innerHTML = '<span class="diagnosis-agent-task-stage-dot">' + dot + '</span><span class="diagnosis-agent-task-stage-label"><strong>' + st.label + '</strong><span class="diagnosis-agent-task-stage-status">' + status + '</span></span>';
+      stageList.appendChild(li);
+    });
+    if (!s.events.length) {
+      timeline.appendChild(el('li', 'diagnosis-agent-empty', '该会话没有可展示的诊断过程。'));
+    } else {
+      s.events.forEach(function (ev) {
+        var li = el('li', 'is-' + ev.state); li.dataset.demoTimelineItem = ev.t;
+        li.appendChild(el('time', '', ev.t));
+        li.appendChild(el('strong', '', ev.title));
+        li.appendChild(el('span', '', ev.desc));
+        timeline.appendChild(li);
+      });
+    }
+    [['证据', s.evidence], ['报告', s.reports]].forEach(function (p) {
+      var wrap = el('div', ''); wrap.appendChild(el('dt', '', p[0])); wrap.appendChild(el('dd', '', String(p[1]))); results.appendChild(wrap);
+    });
+    if (failed) note.textContent = '执行阶段失败：请到 Evidence 查看失败原因后重试。';
+    else if (s.status === '待确认') note.textContent = '存在待人工确认的中/高风险动作。';
+    else if (!s.reports) note.textContent = '尚未生成诊断报告。';
+  }
+
+  function render() {
+    renderPane();
+    var list = document.getElementById('list'); list.replaceChildren();
+    var q = state.query.trim().toLowerCase();
+    var items = SESSIONS.filter(function (s) { return !q || s.title.toLowerCase().indexOf(q) >= 0 || s.scope.toLowerCase().indexOf(q) >= 0; });
+    document.getElementById('count').textContent = String(items.length);
+    document.getElementById('search').classList.toggle('has-query', Boolean(state.query));
+    if (!items.length) { list.appendChild(el('p', 'diagnosis-agent-empty', q ? '没有匹配「' + state.query.trim() + '」的会话。' : '暂无可恢复的诊断会话。新建诊断后会显示在这里。')); return; }
+    var order = ['今天', '昨天', '本周', '上周', '更早']; var groups = {};
+    items.forEach(function (s) { var g = groupOf(ago(s.hours)); (groups[g] = groups[g] || []).push(s); });
+    order.forEach(function (g) {
+      if (!groups[g]) return;
+      var grp = el('div', 'diagnosis-agent-sessions-group'); grp.setAttribute('role', 'group'); grp.setAttribute('aria-label', g);
+      grp.appendChild(el('div', 'diagnosis-agent-sessions-group-label', g));
+      groups[g].forEach(function (s) { grp.appendChild(card(s, ago(s.hours))); });
+      list.appendChild(grp);
+    });
+  }
+  function card(s, date) {
+    var active = s.id === state.active; var confirming = state.confirming === s.id;
+    var unavailable = s.status === '已归档';
+    var card = el('article', 'diagnosis-agent-session-card' + (active ? ' is-active' : '') + (unavailable ? ' is-unavailable' : '') + (confirming ? ' is-confirming' : ''));
+    card.setAttribute('role', 'listitem'); card.dataset.id = s.id;
+    var main = el('button', 'diagnosis-agent-session-select'); main.type = 'button'; main.disabled = unavailable;
+    main.setAttribute('aria-current', active ? 'true' : 'false'); main.setAttribute('aria-label', '切换诊断会话：' + s.title);
+    main.appendChild(el('span', 'diagnosis-agent-session-problem', s.title));
+    main.appendChild(el('span', 'diagnosis-agent-session-scope', unavailable ? '诊断范围不可用' : s.scope));
+    main.addEventListener('click', function () { state.active = s.id; state.confirming = null; render(); });
+    card.appendChild(main);
+    var meta = el('div', 'diagnosis-agent-session-meta');
+    meta.appendChild(el('span', 'diagnosis-agent-status-pill' + (active ? ' diagnosis-agent-status-good' : ''), s.status));
+    meta.appendChild(el('time', '', timeLabel(date)));
+    card.appendChild(meta);
+    var controls = el('div', 'diagnosis-agent-session-controls');
+    if (confirming) {
+      var ok = el('button', 'diagnosis-agent-button diagnosis-agent-session-delete-confirm', '确认删除'); ok.type = 'button';
+      ok.addEventListener('click', function () { SESSIONS.splice(SESSIONS.indexOf(s), 1); if (state.active === s.id) state.active = SESSIONS[0] && SESSIONS[0].id || null; state.confirming = null; render(); });
+      var cancel = el('button', 'diagnosis-agent-button diagnosis-agent-session-cancel', '取消'); cancel.type = 'button';
+      cancel.addEventListener('click', function () { state.confirming = null; render(); });
+      controls.appendChild(ok); controls.appendChild(cancel);
+    } else {
+      var del = el('button', 'diagnosis-agent-button diagnosis-agent-session-delete', '✕'); del.type = 'button';
+      del.title = '删除会话'; del.setAttribute('aria-label', '删除诊断会话：' + s.title);
+      del.addEventListener('click', function () { state.confirming = s.id; render(); });
+      controls.appendChild(del);
+    }
+    card.appendChild(controls);
+    return card;
+  }
+
+  document.getElementById('q').addEventListener('input', function (e) { state.query = e.target.value; render(); });
+  document.getElementById('btnClear').addEventListener('click', function () { state.query = ''; document.getElementById('q').value = ''; render(); document.getElementById('q').focus(); });
+  function setCollapsed(v) {
+    state.collapsed = v; document.getElementById('shell').classList.toggle('is-collapsed', v);
+    document.getElementById('btnCollapse').setAttribute('aria-expanded', String(!v));
+    document.getElementById('btnReveal').setAttribute('aria-expanded', String(v));
+    document.querySelector('.diagnosis-agent-history-toggle').setAttribute('aria-expanded', String(!v));
+  }
+  document.getElementById('btnCollapse').addEventListener('click', function () { setCollapsed(true); document.getElementById('btnReveal').focus(); });
+  document.getElementById('btnReveal').addEventListener('click', function () { setCollapsed(false); document.getElementById('btnCollapse').focus(); });
+  document.querySelector('.diagnosis-agent-history-toggle').addEventListener('click', function () { setCollapsed(!state.collapsed); });
+  document.addEventListener('keydown', function (e) { if (e.key === 'Escape' && state.confirming) { state.confirming = null; render(); } });
+  document.getElementById('btnTheme').addEventListener('click', function () { var on = document.documentElement.getAttribute('data-ops-theme') === 'devops'; document.documentElement[on ? 'removeAttribute' : 'setAttribute']('data-ops-theme', 'devops'); this.setAttribute('aria-pressed', String(!on)); this.textContent = on ? '浅色主题' : '深色主题'; });
+  document.getElementById('btnDrawer').addEventListener('click', function () {
+    var on = document.getElementById('wrap').style.maxWidth !== '1360px';
+    document.getElementById('wrap').style.maxWidth = on ? '1360px' : '1440px';
+    this.setAttribute('aria-pressed', String(on));
+  });
+  render();
+
+})();
+</script>
+
+</body>
+</html>

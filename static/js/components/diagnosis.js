@@ -95,8 +95,8 @@
       return `
         <div class="sb-empty">
           <div style="font-size:48px;margin-bottom:12px">🔌</div>
-          <div style="font-size:16px;color:var(--text-primary);margin-bottom:8px">暂无可用诊断能力</div>
-          <div style="font-size:14px;color:var(--text-secondary)">请先在「连接中心」建立 Pod 连接</div>
+          <div style="font-size:16px;color:var(--tx);margin-bottom:8px">暂无可用诊断能力</div>
+          <div style="font-size:14px;color:var(--tx2)">请先在「连接中心」建立 Pod 连接</div>
           <button class="btn btn-p" style="margin-top:16px" onclick="switchTab('connections')">前往连接中心</button>
         </div>
       `;
@@ -106,8 +106,8 @@
       return `
         <div class="sb-empty">
           <div style="font-size:48px;margin-bottom:12px">🔧</div>
-          <div style="font-size:16px;color:var(--text-primary);margin-bottom:8px">当前仅有 Pod 连接</div>
-          <div style="font-size:14px;color:var(--text-secondary)">需要启动 Arthas Agent 才能使用完整诊断能力</div>
+          <div style="font-size:16px;color:var(--tx);margin-bottom:8px">当前仅有 Pod 连接</div>
+          <div style="font-size:14px;color:var(--tx2)">需要启动 Arthas Agent 才能使用完整诊断能力</div>
           <button class="btn btn-p" style="margin-top:16px" onclick="switchTab('connections')">启动 Arthas</button>
         </div>
       `;
@@ -116,8 +116,8 @@
     return `
       <div class="sb-empty">
         <div style="font-size:48px;margin-bottom:12px">📋</div>
-        <div style="font-size:16px;color:var(--text-primary);margin-bottom:8px">暂无诊断能力</div>
-        <div style="font-size:14px;color:var(--text-secondary)">管理员可在后台配置诊断能力</div>
+        <div style="font-size:16px;color:var(--tx);margin-bottom:8px">暂无诊断能力</div>
+        <div style="font-size:14px;color:var(--tx2)">管理员可在后台配置诊断能力</div>
       </div>
     `;
   }

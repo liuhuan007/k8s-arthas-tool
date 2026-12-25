@@ -1,1130 +1,265 @@
 # K8s Arthas 智能诊断平台 — 诊断中心设计
 
+> 面向 Kubernetes 的全链路智能诊断与运维分析平台，通过 Diagnosis Agent Harness、Diagnosis Role Framework、Model Gateway、诊断 Skill、MCP 与受控平台工具，完成从问题描述、上下文解析、诊断计划、安全执行、Evidence 归集到版本化报告和知识候选的闭环；Java/JVM 与 Arthas 是平台的差异化核心能力，但不是唯一诊断域。
 
-**文档版本**: v1.0
+**文档版本**: v2.0
 **创建日期**: 2026-05-23
-**状态**: 设计完成
+**状态**: 当前权威
+
+---
+
+## 0. 权威边界
+
+诊断中心是**高级人工诊断工作台与 Agent 失败回退入口**，不是第二套产品级 Agent 主线。
+
+本文只负责：
+
+- 快速诊断、参数化工具、场景执行和诊断角色工具回退。
+- 人工选择目标、连接、容器、PID、能力和风险参数。
+- 结果、原始输出、Evidence 引用、文件产物、报告展示和执行历史。
+- Agent 无法解析 scope、能力不可用、模型降级或用户需要手工复核时的工作台承接。
+
+本文不负责：
+
+- Skill 导入、校验、发布、Workflow DSL 或 Capability Gateway；这些以 `12-skill-registry-workflow-engine-gateway.md` 为权威。
+- Diagnosis Agent Harness、Diagnosis Role Framework、Model Gateway、问题理解、诊断角色路由、产品级会话、Evidence Schema、版本化报告或知识候选；这些以 `15-intelligent-diagnosis-agent-platform.md` 为权威。
+- 数据表最终 Schema；字段和迁移以 `06-data-model.md` 为权威。
 
 ---
 
 ## 目录
 
 1. [核心定位](#1-核心定位)
-2. [架构分层](#2-架构分层)
-3. [诊断能力模型](#3-诊断能力模型)
-4. [Skill系统设计](#4-skill系统设计)
-5. [统一Arthas命令执行器](#5-统一arthas命令执行器)
-6. [执行引擎](#6-执行引擎)
-7. [异常检测引擎](#7-异常检测引擎)
-8. [根因分析引擎（RCA）](#8-根因分析引擎rca)
-9. [知识推荐引擎](#9-知识推荐引擎)
-10. [LLM分析引擎](#10-llm分析引擎)
-11. [诊断报告](#11-诊断报告)
+2. [工作台架构](#2-工作台架构)
+3. [人工诊断能力模型](#3-人工诊断能力模型)
+4. [能力治理引用](#4-能力治理引用)
+5. [统一 Arthas 命令执行器](#5-统一-arthas-命令执行器)
+6. [执行引擎与场景执行](#6-执行引擎与场景执行)
+7. [快速诊断](#7-快速诊断)
+8. [结果、产物与报告展示](#8-结果产物与报告展示)
+9. [执行历史](#9-执行历史)
+10. [Agent 失败回退](#10-agent-失败回退)
 
 ---
 
 ## 1. 核心定位
 
-诊断中心 v2.0 是**统一的 Arthas 在线诊断平台**，整合所有诊断能力：
+诊断中心统一承载人工深诊断操作，保留原有分散入口中的独有能力，但不复制产品 Agent 的分析主线。
 
+```text
+快捷入口 / 异常卡片 / Agent need_action
+  → 诊断中心工作台
+  → 选择 DiagnosisScope 当前实例或明确 Pod/连接
+  → 快速诊断 / 参数化工具 / 场景方案 / 诊断角色工具回退
+  → SafetyGate 与统一执行网关
+  → task_logs.id（对外 run_id）
+  → 原始结果 / Evidence 引用 / artifacts / 展示报告 / 执行历史
 ```
-v1.0（分散）              v2.0（统一诊断中心）        v3.0（自治系统）
-                                                                        
-console + diag +        ──→    诊断中心（统一入口）  ──→    自主诊断决策
-diagnosis-cap                      ├─ 快捷工具
-                                   ├─ 诊断模板
-                                   ├─ 场景方案
-                                   ├─ AI 诊断
-                                   ├─ 异常告警
-                                   └─ 执行历史
-```
+
+诊断中心面向熟悉运行时和工具细节的 Java 开发、SRE、性能工程师与平台管理员。用户可以明确控制命令、参数、采样时长、目标实例和风险确认；系统必须保留审计、超时、取消、产物下载和复盘入口。
 
 ---
 
-## 2. 架构分层
+## 2. 工作台架构
 
-```
-┌─────────────────────────────────────────────────────────┐
-│                     交互层                                │
-│  诊断中心（统一入口）: 能力卡片/参数表单/告警/历史/报告     │
-└─────────────────────────────────────────────────────────┘
-                          ↓
-┌─────────────────────────────────────────────────────────┐
-│                     智能层                                │
-│  异常检测引擎 │ 根因分析引擎 │ 知识推荐引擎                 │
-└─────────────────────────────────────────────────────────┘
-                          ↓
-┌─────────────────────────────────────────────────────────┐
-│                     能力层                                │
-│  诊断能力平台: 能力注册中心 │ 统一执行引擎 │ 执行日志管理    │
-└─────────────────────────────────────────────────────────┘
-                          ↓
-┌─────────────────────────────────────────────────────────┐
-│                     数据层                                │
-│  诊断案例库 │ 解决方案库 │ 指标历史库                       │
-└─────────────────────────────────────────────────────────┘
-```
-
----
-
-## 3. 诊断能力模型
-
-系统采用 **1 张扁平主表** 的架构，通过 `category` 字段区分能力类型。扩展表（`arthas_command_templates`、`diagnosis_scenario_steps`、`ai_diagnosis_handlers`）已预建但当前未作为主要数据源——能力特定数据（`arthas_command`、`steps_json`、`handler`）直接存储在主表中，种子数据也直接写入主表。
-
-| 表名 | 用途 | 关键字段 |
-|------|------|---------|
-| **diagnosis_capabilities** | 诊断能力元数据（主表） | name, category, level, arthas_command, steps_json, handler, parameters_schema |
-| **script_templates** | 脚本模板扩展（预留） | capability_id, runtime, script_body |
-| **arthas_command_templates** | Arthas 命令模板扩展（预留） | capability_id, arthas_command |
-| **diagnosis_scenario_steps** | 场景方案步骤扩展（预留） | capability_id, step_order, command, timeout_ms |
-| **ai_diagnosis_handlers** | AI 诊断处理器扩展（预留） | capability_id, handler |
-
-**能力类型与执行模式**（基于 `category` 字段）：
-
-| 能力类型 | `category` | 执行方式 | 层级 |
-|---------|------------|---------|------|
-| 快捷工具 | `quick` | 单条命令直接执行 | Level 1 |
-| 诊断模板 | `tool` | 参数化命令模板 | Level 2 |
-| 场景方案 | `scenario` | 多步骤批量执行 | Level 3 |
-| 智能诊断 | `ai` | 处理器动态加载 | Level 4 |
-
----
-
-## 4. Skill系统设计
-
-### 4.1 Skill概念模型
-
-Skill是系统的核心诊断能力单元，每个Skill定义了一个完整的诊断流程，包括：
-- **元数据**：名称、描述、分类、风险等级、预计耗时
-- **参数定义**：输入参数的JSON Schema
-- **执行DSL**：步骤编排定义（支持条件分支、参数传递）
-- **大模型提示词**：用于分析命令输出的提示词模板
-- **输出格式**：诊断结果的结构化格式
-
-### 4.2 Skill来源
-
-| 来源 | 说明 | 适用场景 | 管理权限 |
-|------|------|---------|---------|
-| **内置Skill** | 系统随版本发布 | JVM Dashboard、CPU飙高、线程死锁 | 系统预置，不可删除 |
-| **管理员自定义Skill** | 管理员在UI上传/编辑 | 企业内部诊断流程 | 管理员可增删改 |
-| **外部导入Skill** | 从Git/目录/压缩包导入 | 团队共享、版本迁移 | 管理员可导入 |
-
-### 4.3 Skill生命周期
-
-```
-草稿(Draft) → 校验中(Validating) → 测试中(Testing) → 已发布(Published) → 已归档(Archived)
-```
-
-### 4.4 Skill DSL格式
-
-> **详细定义见** `12-skill-registry-workflow-engine-gateway.md` §2.2。
-> 本节仅列出 DSL 基本结构供快速参考。
-
-```yaml
-# Skill执行DSL（详细格式见 12- §2.2）
-steps:
-  - id: step1
-    name: 获取JVM状态
-    type: arthas_command
-    command: "dashboard -n 1"
-    timeout: 10
-    on_success: next
-    on_failure: abort
-    
-  - id: step2
-    name: 获取CPU线程
-    type: arthas_command
-    command: "thread -n 5"
-    timeout: 10
-    on_success: next
-    on_failure: abort
-    
-  - id: step3
-    name: 检测死锁
-    type: arthas_command
-    command: "thread -b"
-    timeout: 5
-    on_success: next
-    on_failure: skip
-    
-  - id: step4
-    name: 追踪慢方法
-    type: arthas_command
-    command: "stack ${class} ${method}"
-    timeout: 30
-    condition: "step2.output contains 'RUNNABLE'"
-    on_success: next
-    on_failure: skip
-    
-  - id: step5
-    name: 生成报告
-    type: llm_analysis
-    prompt: "分析以上诊断结果"
-    on_success: complete
-    on_failure: abort
-```
-
-### 4.5 Skill → diagnosis_capability → task_logs 关系
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│  Skill Registry (草稿箱)                                         │
-│  ├── 内置Skill (系统预置)                                        │
-│  ├── 管理员自定义Skill                                           │
-│  └── 外部导入Skill                                              │
-└─────────────────────────────────────────────────────────────────┘
+```text
+┌──────────────────────────────────────────────────────────────┐
+│  诊断中心 UI                                                  │
+│  scope/实例选择 │ 快速诊断 │ 场景方案 │ 诊断角色工具 │ 结果 │ 历史  │
+└──────────────────────────────────────────────────────────────┘
                               │
-                              │ 发布(Publish)
                               ▼
-┌─────────────────────────────────────────────────────────────────┐
-│  diagnosis_capabilities (生产表)                                 │
-│  ├── name, category, level, risk_level                         │
-│  ├── arthas_command (快捷工具/诊断模板)                          │
-│  ├── steps_json (场景方案DSL)                                   │
-│  ├── handler (AI诊断处理器)                                     │
-│  └── parameters_schema                                          │
-└─────────────────────────────────────────────────────────────────┘
+┌──────────────────────────────────────────────────────────────┐
+│  诊断中心应用层                                               │
+│  参数校验 │ 风险提示 │ 运行草稿 │ 状态轮询 │ 结果聚合 │ 产物索引  │
+└──────────────────────────────────────────────────────────────┘
                               │
-                              │ 执行
                               ▼
-┌─────────────────────────────────────────────────────────────────┐
-│  task_logs (执行日志)                                            │
-│  ├── capability_id → diagnosis_capabilities.id                 │
-│  ├── snapshot_json (执行时的能力快照)                            │
-│  ├── steps_output (步骤输出)                                    │
-│  └── llm_analysis (大模型分析结果)                              │
-└─────────────────────────────────────────────────────────────────┘
+┌──────────────────────────────────────────────────────────────┐
+│  能力治理与执行边界                                           │
+│  Skill/Workflow/Capability Gateway/SafetyGate → Task Center   │
+└──────────────────────────────────────────────────────────────┘
+                              │
+                              ▼
+┌──────────────────────────────────────────────────────────────┐
+│  受控工具                                                     │
+│  Arthas │ profiler/JFR/Dump │ logs │ K8s │ system │ app tools │
+└──────────────────────────────────────────────────────────────┘
 ```
 
-### 4.2 Skill定义格式
-
-> **详细定义见** `12-skill-registry-workflow-engine-gateway.md` §2.2。
-> 本节仅列出基本格式供快速参考。
-
-采用YAML前置元数据 + Markdown内容的格式，兼容Arthas现有Skill格式：
-
-```yaml
----
-name: cpu-high-diagnosis
-description: 排查JVM/应用CPU飙高问题
-category: performance
-level: 1
-risk_level: low
-estimated_duration: 30
-author: arthas-k8s-tool
-version: 1.0.0
-tags: [cpu, performance, thread]
----
-
-# CPU飙高诊断
-
-## 诊断流程
-
-### 步骤1: 获取JVM整体状态
-**命令**: `dashboard -n 1`
-**风险等级**: low
-**预计耗时**: 5s
-**大模型分析**: 分析JVM整体状态，识别异常指标
-
-### 步骤2: 获取CPU占用最高的线程
-**命令**: `thread -n 5`
-**风险等级**: low
-**预计耗时**: 5s
-**大模型分析**: 分析线程堆栈，识别热点代码
-
-### 步骤3: 检测死锁
-**命令**: `thread -b`
-**风险等级**: low
-**预计耗时**: 3s
-**大模型分析**: 分析死锁情况，提供解决方案
-
-### 步骤4: 根据堆栈分析方向
-**条件分支**:
-- 如果堆栈显示计算密集: `stack ${class} ${method}`
-- 如果堆栈显示锁竞争: `thread -n 3 --state BLOCKED`
-- 如果堆栈显示GC问题: `gc -h`
-
-## 参数定义
-
-```json
-{
-  "type": "object",
-  "properties": {
-    "class": {
-      "type": "string",
-      "description": "热点类名（可选，用于进一步分析）",
-      "pattern": "^[A-Za-z_$][\\w.$*]*$"
-    },
-    "method": {
-      "type": "string",
-      "description": "热点方法名（可选，默认为*）",
-      "default": "*",
-      "pattern": "^[\\w.*]*$"
-    }
-  },
-  "required": []
-}
-```
-
-## 大模型提示词模板
-
-```
-你是一个Java应用性能诊断专家。请分析以下CPU飙高诊断结果：
-
-## 诊断数据
-{diagnosis_data}
-
-## 请提供以下分析：
-
-### 1. 问题概述
-- CPU使用率异常的具体表现
-- 影响范围和严重程度
-
-### 2. 根本原因分析
-- 热点线程识别
-- 热点方法定位
-- 问题类型判断（计算密集/锁竞争/GC问题）
-
-### 3. 优化建议
-- 代码层面优化
-- 架构层面优化
-- 配置层面优化
-
-### 4. 下一步诊断方向
-- 需要进一步排查的问题
-- 建议的监控指标
-```
-
-## 输出格式
-
-```json
-{
-  "summary": "CPU使用率异常，主要消耗在com.example.Service.process方法",
-  "root_cause": "计算密集型问题，循环逻辑导致CPU占用过高",
-  "severity": "medium",
-  "evidence": [
-    {
-      "step": 1,
-      "command": "dashboard -n 1",
-      "key_finding": "CPU使用率85%"
-    },
-    {
-      "step": 2,
-      "command": "thread -n 5",
-      "key_finding": "pool-1-thread-3线程CPU占用85%"
-    }
-  ],
-  "suggestions": [
-    "检查Service.process()中的循环逻辑",
-    "考虑使用异步处理或增加线程池大小"
-  ],
-  "next_steps": [
-    "使用trace命令进一步分析方法调用链路",
-    "监控线程池使用情况"
-  ]
-}
-```
-```
-
-### 4.3 Skill分类体系
-
-| 分类 | 说明 | 风险等级 | 示例 |
-|------|------|----------|------|
-| **quick** | 快速诊断工具 | low | JVM Dashboard、线程清单、死锁检测 |
-| **tool** | 诊断工具 | medium | Trace调用链分析、Watch方法观测、Stack调用栈定位 |
-| **analysis** | 深度分析 | high | 内存泄漏分析、GC日志分析、性能剖析 |
-| **spring** | Spring框架诊断 | medium | Spring配置诊断、Bean依赖分析 |
-| **database** | 数据库诊断 | medium | 连接池诊断、慢查询分析 |
-| **cache** | 缓存诊断 | low | 缓存命中率分析、缓存策略评估 |
-
-### 4.4 Skill加载机制
-
-```python
-class SkillLoader:
-    def __init__(self, skills_dir: str):
-        self.skills_dir = skills_dir
-        self.skills_cache = {}
-    
-    def load_all_skills(self) -> List[Skill]:
-        """加载所有技能"""
-        skills = []
-        for skill_file in Path(self.skills_dir).glob("*/SKILL.md"):
-            skill = self._load_skill(skill_file)
-            if skill:
-                skills.append(skill)
-                self.skills_cache[skill.id] = skill
-        return skills
-    
-    def _load_skill(self, skill_file: Path) -> Optional[Skill]:
-        """加载单个技能"""
-        content = skill_file.read_text(encoding='utf-8')
-        
-        # 解析YAML前置元数据
-        if content.startswith('---'):
-            yaml_end = content.find('---', 3)
-            if yaml_end != -1:
-                yaml_content = content[3:yaml_end].strip()
-                markdown_content = content[yaml_end+3:].strip()
-                
-                metadata = yaml.safe_load(yaml_content)
-                return Skill(
-                    id=metadata.get('name'),
-                    name=metadata.get('name'),
-                    description=metadata.get('description'),
-                    category=metadata.get('category', 'quick'),
-                    level=metadata.get('level', 1),
-                    risk_level=metadata.get('risk_level', 'low'),
-                    estimated_duration=metadata.get('estimated_duration', 30),
-                    content=markdown_content,
-                    file_path=str(skill_file)
-                )
-        return None
-    
-    def get_skill(self, skill_id: str) -> Optional[Skill]:
-        """获取指定技能"""
-        return self.skills_cache.get(skill_id)
-    
-    def search_skills(self, query: str) -> List[Skill]:
-        """搜索技能"""
-        results = []
-        for skill in self.skills_cache.values():
-            if (query.lower() in skill.name.lower() or 
-                query.lower() in skill.description.lower()):
-                results.append(skill)
-        return results
-```
-
-### 4.6 Workflow Engine（技能编排器）
-
-Workflow Engine负责Skill的步骤执行、分支、上下文、快照、失败策略：
-
-```python
-class SkillOrchestrator:
-    """技能编排器 - 执行诊断流程"""
-    
-    def __init__(self, skill_id: int, connection_id: str, params: dict):
-        self.skill_id = skill_id
-        self.connection_id = connection_id
-        self.params = params
-        self.context = {}  # 步骤间共享上下文
-        self.results = []  # 执行结果
-        self.snapshot = None  # 执行时的能力快照
-        
-    async def execute(self) -> SkillExecutionResult:
-        """执行诊断流程"""
-        
-        # 1. 加载Skill定义并创建快照
-        skill = self._load_skill(self.skill_id)
-        self.snapshot = self._create_snapshot(skill)
-        
-        # 2. 解析执行DSL
-        steps = self._parse_dsl(skill.dsl)
-        
-        # 3. 逐步执行
-        for step in steps:
-            # 检查条件
-            if step.condition and not self._evaluate_condition(step.condition):
-                continue
-            
-            # 执行步骤
-            result = await self._execute_step(step)
-            self.results.append(result)
-            
-            # 记录到task_logs
-            self._log_to_task_logs(step, result)
-            
-            # 记录到audit_logs
-            self._log_to_audit_logs(step, result)
-            
-            # 处理错误
-            if result.status == 'failed':
-                if step.on_failure == 'abort':
-                    break
-                elif step.on_failure == 'skip':
-                    continue
-        
-        # 4. 生成最终报告
-        return self._generate_report()
-    
-    def _create_snapshot(self, skill: Skill) -> dict:
-        """创建执行时的能力快照"""
-        return {
-            'skill_id': skill.id,
-            'skill_name': skill.name,
-            'skill_version': skill.version,
-            'dsl': skill.dsl,
-            'parameters_schema': skill.parameters_schema,
-            'snapshot_at': datetime.now().isoformat()
-        }
-    
-    async def _execute_step(self, step: SkillStep) -> StepResult:
-        """执行单个步骤"""
-        
-        if step.type == 'arthas_command':
-            # 执行Arthas命令
-            return await self._execute_arthas_command(step)
-        elif step.type == 'llm_analysis':
-            # 大模型分析
-            return await self._execute_llm_analysis(step)
-        elif step.type == 'kubectl':
-            # 执行kubectl命令
-            return await self._execute_kubectl(step)
-        else:
-            raise ValueError(f"Unknown step type: {step.type}")
-    
-    def _log_to_task_logs(self, step: SkillStep, result: StepResult):
-        """记录到task_logs"""
-        db.insert('task_logs', {
-            'id': generate_uuid(),
-            'capability_id': self.skill_id,
-            'connection_id': self.connection_id,
-            'execution_type': 'diagnosis',
-            'status': result.status,
-            'command': step.command,
-            'output': result.output,
-            'duration_ms': result.duration_ms,
-            'step_number': step.number,
-            'snapshot_json': json.dumps(self.snapshot),
-            'created_at': datetime.now()
-        })
-```
-
-### 4.7 Skill Loader（升级版）
-
-```python
-class SkillLoader:
-    """Skill加载器 - 从多种来源加载Skill"""
-    
-    def __init__(self, skills_dir: str):
-        self.skills_dir = skills_dir
-        self.skills_cache = {}
-    
-    def load_all_skills(self) -> List[Skill]:
-        """加载所有技能"""
-        skills = []
-        
-        # 1. 加载内置Skill
-        builtin_skills = self._load_builtin_skills()
-        skills.extend(builtin_skills)
-        
-        # 2. 加载自定义Skill（从数据库）
-        custom_skills = self._load_custom_skills()
-        skills.extend(custom_skills)
-        
-        # 3. 加载导入Skill（从文件系统）
-        imported_skills = self._load_imported_skills()
-        skills.extend(imported_skills)
-        
-        return skills
-    
-    def _load_builtin_skills(self) -> List[Skill]:
-        """加载内置Skill"""
-        # 从代码中预定义的Skill
-        return [Skill.from_dict(s) for s in BUILTIN_SKILLS]
-    
-    def _load_custom_skills(self) -> List[Skill]:
-        """加载管理员自定义Skill"""
-        # 从数据库skill_registry表加载
-        rows = db.fetch_all(
-            "SELECT * FROM skill_registry WHERE source = 'custom' AND status = 'published'"
-        )
-        return [Skill.from_row(row) for row in rows]
-    
-    def _load_imported_skills(self) -> List[Skill]:
-        """加载导入Skill"""
-        # 从文件系统加载
-        skills = []
-        for skill_file in Path(self.skills_dir).glob("*/SKILL.md"):
-            skill = self._load_skill_from_file(skill_file)
-            if skill:
-                skills.append(skill)
-        return skills
-```
+诊断中心只消费已发布、当前用户可用且目标环境可执行的能力视图。能力注册、授权和执行交接属于 12 号文档；产品 Agent 如何选择能力属于 15 号文档。
 
 ---
 
-## 5. 统一Arthas命令执行器
+## 3. 人工诊断能力模型
 
-当前系统有 4 个地方在执行 Arthas 命令（server.py / performance_diagnose.py / ai_chat.py / task_center.py），逻辑重复。统一为 `ArthasCommandExecutor`：
+诊断中心保留扁平能力视图，通过 `category` 区分人工工作台中的使用方式。最终数据表和字段以 `06-data-model.md` 为准。
+
+| 能力类型 | `category` | 人工执行方式 | 典型用途 |
+|---|---|---|---|
+| 快捷工具 | `quick` | 使用安全默认参数直接执行 | dashboard、thread、资源/日志快照 |
+| 诊断模板 | `tool` | 展示参数表单并执行单能力 | trace、watch、日志查询、资源检查 |
+| 场景方案 | `scenario` | 多步骤异步执行并显示进度 | CPU 高、慢请求、线程阻塞、GC、巡检 |
+| 智能入口 | `ai` | 跳转或回到产品 Agent，不在诊断中心自建编排 | 问题理解、诊断角色路由、报告与知识候选 |
+
+人工能力卡片至少展示：
+
+- 名称、诊断域、说明、风险等级和预计耗时。
+- 当前 scope/实例、容器、Java PID 和连接状态。
+- 参数 Schema、默认值、枚举、必填项和示例。
+- 能力来源、版本、发布状态、可用性和授权状态。
+- 预期 Evidence、可能产物、超时、取消和清理策略。
+
+---
+
+## 4. 能力治理引用
+
+诊断中心不定义第二套 Skill Registry、Workflow Engine 或 Gateway：
+
+1. Skill 导入、校验、发布和版本由 `12-skill-registry-workflow-engine-gateway.md` 管理。
+2. 场景步骤由已发布 Workflow DSL 描述，诊断中心只渲染参数、确认点和运行进度。
+3. MCP 与平台工具由 Capability Gateway 按授权、目标可用性和风险策略过滤。
+4. 正式执行通过 SafetyGate 交接 Task Center，并生成可追踪的 `task_logs.id`；对外使用同一值作为 `run_id`。
+5. 产品 Agent 生成的 `DiagnosisPlan` / `DiagnosisAction` 需要人工接管时，可预填诊断中心，但不能绕过上述治理链路。
+
+---
+
+## 5. 统一 Arthas 命令执行器
+
+当前系统有多个 Arthas 命令入口；人工工作台必须复用统一执行器，避免安全、超时、脱敏、历史和审计逻辑分叉。
 
 ```python
 class ArthasCommandExecutor:
     """统一的 Arthas 命令执行器"""
 
     @staticmethod
-    def execute(connection, command, timeout_ms=None, skip_audit=False, 
+    def execute(connection, command, timeout_ms=None, skip_audit=False,
                 skip_history=False, confirmed=False):
-        """执行单条 Arthas 命令
-        
-        功能：高危命令检查 → 自动超时 → 执行 → 脱敏 → 命令历史 → 审计日志
-        """
+        """高危检查 → 超时 → 执行 → 脱敏 → 命令历史 → 审计日志"""
 
     @staticmethod
     def execute_batch(connection, commands, timeout_ms=None, fail_fast=True):
-        """批量执行（场景方案使用）"""
+        """批量执行，供场景方案使用"""
 ```
 
-**命令分类与超时配置**：
+| 类别 | 命令示例 | 默认超时 | 人工控制 |
+|---|---|---:|---|
+| 快捷查询 | `dashboard`、`thread` | 15–30s | 可停止、可查看原始输出 |
+| 方法诊断 | `trace`、`watch` | 60s | 必须显示类、方法、表达式和影响 |
+| 采样与 Dump | `profiler`、`jfr`、`heapdump` | 120s 或任务策略 | 必须确认、后台化并展示产物 |
 
-| 类别 | 命令示例 | 默认超时 |
-|------|---------|---------|
-| 快捷查询 | dashboard, thread | 15-30s |
-| 方法诊断 | trace, watch | 60s |
-| 采样与 Dump | profiler, heapdump | 120s |
-
-**高危命令**：`redefine`、`retransform`、`heapdump`、`profiler`、`logger`
+`redefine`、`retransform`、`heapdump`、`profiler`、`logger` 等高风险能力必须显示影响、目标、预计时长、磁盘风险和取消/清理方式。
 
 ---
 
-## 6. 执行引擎
+## 6. 执行引擎与场景执行
 
-诊断中心发起任何诊断执行时，必须创建 `task_logs` 运行记录，写入 `run_type`、`capability_id`、`anomaly_event_id`、`connection_snapshot_json` 和 `ai_analysis_result`。
+诊断中心发起任何诊断执行时，必须通过统一执行网关创建 `task_logs` 运行记录，写入 `execution_source='diagnosis_capability'`、`source_id`、`execution_type='diagnosis'`、`execution_mode`、`connection_snapshot_json`、`source_snapshot_json` 和 `params_json`。AI 分析统一写入 `result_json.ai_analysis`；异常中心形成闭环后由异常事件表引用 `task_logs.id`，不在运行主表预留 `anomaly_event_id`。
 
-```python
-def execute_task_run(task_def, connection=None):
-    """统一执行入口"""
-    capability = load_capability(task_def['capability_id'])
-    category = capability['category']
+以上段落保留既有未提交的数据模型收敛内容；字段最终定义仍以 `06-data-model.md` 为准。
 
-    if category in ('quick', 'tool'):
-        return execute_arthas_command(capability, task_def, connection)
-    elif category == 'scenario':
-        return execute_scenario(capability, task_def, connection)
-    elif category == 'ai':
-        return execute_ai_diagnosis(capability, task_def, connection)
+### 6.1 场景执行
+
+场景方案采用异步执行 + HTTP 轮询。前端提交后立即获得 `run_id`，每 2 秒查询状态，展示当前步骤、已完成步骤、等待确认、错误、取消状态、结果摘要和产物。
+
+```text
+选择已发布场景
+  → 校验 scope、实例、参数、权限和工具可用性
+  → 展示步骤、风险、预计耗时和 Evidence 预期
+  → 用户确认
+  → Task Center 创建 run
+  → 按 Workflow DSL 执行
+  → 诊断中心轮询并展示步骤状态
+  → 汇总原始结果、Evidence 引用和 artifacts
 ```
 
-### 6.1 场景方案执行（异步 + HTTP 轮询）
+场景失败时必须保留已完成步骤、失败步骤、stderr/错误摘要、清理状态和可重试建议。失败不得伪造成无结果成功，也不得自动降级为任意 shell。
 
-场景方案采用异步执行 + HTTP 轮询机制（非 WebSocket），因为当前系统无 WebSocket 基础设施：
+### 6.2 诊断角色工具回退
 
-```python
-class ScenarioExecutor:
-    def execute_async(self, capability_id, params, user_id, connection):
-        """异步执行，返回 execution_id，前端通过轮询查询进度"""
-        execution_id = str(uuid4())
-        # 创建 task_logs 记录
-        # 启动后台线程执行
-        return {'ok': True, 'execution_id': execution_id}
-```
+诊断角色工具回退用于用户明确知道需要执行的动作，或 Agent 返回 `need_action` / `needs_confirmation` / `capability_unavailable` 时人工接管。
 
-前端每 2 秒轮询 `GET /api/diagnosis/executions/{execution_id}/status`，获取进度和结果。
-
-### 6.2 AI 诊断处理器（数据库驱动注册表）
-
-**架构评审改进**：原硬编码白名单改为数据库驱动的处理器注册表，新增能力无需修改代码。
-
-```python
-class HandlerRegistry:
-    """诊断处理器注册表（数据库驱动）"""
-
-    @classmethod
-    def execute(cls, handler_path, **kwargs):
-        registry = cls.load_handlers()  # 从 ai_diagnosis_handlers 表加载
-        # 1. 检查是否注册
-        # 2. 检查是否启用
-        # 3. 模块路径限制（仅允许 performance_diagnose 模块）
-        # 4. 动态加载
-        # 5. 执行
-```
+- Agent 可以携带 scope、候选实例、能力 ID、参数草稿、风险说明和 Evidence 预期跳转诊断中心。
+- 用户必须看到并确认最终目标、参数和风险；诊断中心不得直接重放模型生成的自由命令。
+- 诊断中心执行后只把 `run_id`、Evidence 引用和产物索引返回 Agent 会话，不把展示摘要当作运行事实。
 
 ---
 
-## 7. 异常检测引擎
+## 7. 快速诊断
 
-### 7.1 检测策略
+快速诊断提供低门槛人工快照和常见问题入口，不在本文拥有自动 RCA、诊断角色编排或知识循环。
 
-```python
-DETECTION_STRATEGIES = {
-    'threshold': '阈值检测（CPU > 80%）',
-    'baseline': '基线偏离（当前 vs 历史）',
-    'trend': '趋势预测（容量预警）',
-    'pattern': '模式识别（GC 频繁）',
-}
-```
+| 快速入口 | 默认动作 | 下一步 |
+|---|---|---|
+| CPU 高 | Pod/system CPU、JVM dashboard、top threads | 建议线程栈或 profiler 场景 |
+| 内存上涨 | 容器内存、JVM memory、GC 概览 | 建议 JFR、class histogram 或 heapdump |
+| 线程阻塞 | thread summary、BLOCKED/WAITING 线程 | 建议锁分析或目标线程栈 |
+| GC 异常 | GC 次数/耗时、堆区快照、JVM 参数 | 建议 JFR 或 GC 日志分析 |
+| 慢请求 | 应用性能线索、相关日志、入口方法 | 建议 trace/watch 或采样场景 |
+| Pod 异常 | 状态、重启、资源、events、近期日志 | 建议 Kubernetes/系统资源诊断角色工具 |
 
-### 7.2 异常规则表
-
-```sql
-CREATE TABLE anomaly_rules (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    name TEXT NOT NULL UNIQUE,
-    metric TEXT NOT NULL,                -- cpu/memory/gc/thread
-    operator TEXT NOT NULL,              -- >/</>=/<=/==
-    threshold REAL NOT NULL,
-    duration_seconds INTEGER DEFAULT 60,
-    cooldown_seconds INTEGER DEFAULT 300, -- 静默期：同一规则触发后多长时间不重复告警
-    severity TEXT DEFAULT 'warning',     -- info/warning/critical
-    enabled INTEGER DEFAULT 1,
-    description TEXT,
-    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-);
-
-CREATE TABLE anomaly_events (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    rule_id INTEGER NOT NULL,
-    pod_id TEXT NOT NULL,
-    metric_value REAL NOT NULL,
-    threshold REAL NOT NULL,
-    severity TEXT NOT NULL,
-    status TEXT DEFAULT 'open',          -- open/diagnosing/resolved/ignored
-    root_event_id INTEGER,               -- 去重关联
-    diagnosis_id TEXT,
-    started_at TIMESTAMP,
-    resolved_at TIMESTAMP,
-    FOREIGN KEY (rule_id) REFERENCES anomaly_rules(id)
-);
-
-CREATE TABLE metric_baselines (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    pod_id TEXT NOT NULL,
-    metric TEXT NOT NULL,
-    time_window TEXT NOT NULL,           -- 1h/6h/24h/7d
-    avg_value REAL,
-    p50_value REAL, p95_value REAL, p99_value REAL,
-    stddev REAL,
-    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-    UNIQUE(pod_id, metric, time_window)
-);
-```
-
-### 7.3 预制异常规则
-
-```sql
-INSERT INTO anomaly_rules (name, metric, operator, threshold, duration_seconds, severity, description) VALUES
-('CPU 使用率过高', 'cpu', '>', 80, 300, 'critical', 'CPU 使用率超过 80% 持续 5 分钟'),
-('Old 区内存过高', 'old_gen_mb', '>', 800, 180, 'warning', 'Old 区内存超过 800MB 持续 3 分钟'),
-('BLOCKED 线程过多', 'blocked_threads', '>=', 3, 60, 'critical', 'BLOCKED 线程数 >= 3 持续 1 分钟'),
-('FGC 频繁', 'fgc_count_per_min', '>', 2, 120, 'warning', 'Full GC 频率超过 2 次/分钟 持续 2 分钟'),
-('响应时间过长', 'response_time_ms', '>', 2000, 60, 'warning', '接口响应时间超过 2s 持续 1 分钟');
-```
-
-### 7.4 异常检测渐进实现策略
-
-| 阶段 | 检测策略 | 说明 |
-|------|---------|------|
-| **P0** | 阈值检测 | 简单可靠，覆盖80%常见场景 |
-| **P1** | 基线偏离 | 需要数据积累，初期用预制基线 |
-| **P2** | 趋势预测 + 模式识别 | 复杂度高，后期实现 |
-
-**P0预制规则**：
-
-```python
-# P0阶段的预制规则（覆盖常见场景）
-P0_RULES = [
-    {"metric": "cpu", "operator": ">", "threshold": 80, "duration": 300, "severity": "critical"},
-    {"metric": "memory", "operator": ">", "threshold": 90, "duration": 180, "severity": "warning"},
-    {"metric": "blocked_threads", "operator": ">=", "threshold": 3, "duration": 60, "severity": "critical"},
-    {"metric": "fgc_count", "operator": ">", "threshold": 2, "duration": 120, "severity": "warning"},
-    {"metric": "response_time", "operator": ">", "threshold": 2000, "duration": 60, "severity": "warning"},
-]
-```
-
-**基线学习初期处理**：
-
-```python
-class MetricBaselineManager:
-    """指标基线管理器"""
-    
-    def __init__(self):
-        self.min_data_points = 10  # 最少数据点数
-    
-    def get_baseline(self, pod_id: str, metric: str, time_window: str) -> dict:
-        """获取基线"""
-        
-        # 1. 查询数据库中的基线
-        baseline = db.fetch_one(
-            "SELECT * FROM metric_baselines WHERE pod_id = ? AND metric = ? AND time_window = ?",
-            (pod_id, metric, time_window)
-        )
-        
-        if baseline and baseline['data_points'] >= self.min_data_points:
-            # 有足够数据，使用真实基线
-            return baseline
-        
-        # 2. 数据不足，使用预制基线
-        return self._get_default_baseline(metric, time_window)
-    
-    def _get_default_baseline(self, metric: str, time_window: str) -> dict:
-        """获取预制基线（数据不足时使用）"""
-        defaults = {
-            'cpu': {'avg': 30, 'p95': 60, 'p99': 80},
-            'memory': {'avg': 60, 'p95': 80, 'p99': 90},
-            'response_time': {'avg': 200, 'p95': 500, 'p99': 1000},
-        }
-        return defaults.get(metric, {'avg': 0, 'p95': 0, 'p99': 0})
-```
+P0 可使用安全默认阈值作为提示，不把阈值命中直接写成根因：CPU 80%、内存 90%、BLOCKED 线程 3、FGC 每分钟 2 次、响应时间 2 秒。异常卡片可打开诊断中心并预填上下文；自动触发、事件模型和产品 Agent 分析分别由对应权威文档定义。
 
 ---
 
-## 8. 根因分析引擎（RCA）
+## 8. 结果、产物与报告展示
 
-```python
-class RootCauseAnalyzer:
-    async def analyze(pod_id, anomalies, context) -> DiagnosisResult:
-        # 1. 根据异常类型选择诊断能力
-        capabilities = select_capabilities(anomalies)
-        # 2. 执行诊断能力
-        diagnosis_data = execute_diagnosis(pod_id, capabilities)
-        # 3. 规则预筛
-        rule_result = rule_engine.evaluate(diagnosis_data)
-        # 4. 检索历史案例
-        similar_cases = find_similar_cases(anomalies, diagnosis_data)
-        # 5. LLM 推理（三级降级策略）
-        llm_result = llm_analyze(anomalies, diagnosis_data, rule_result, similar_cases)
-        # 6. 生成诊断报告
-        return generate_report(llm_result, similar_cases)
-```
+诊断中心展示的是执行事实和报告视图，不重新定义 15 号文档的 Evidence/报告 Schema。
 
-**异常→能力映射**：
+### 8.1 结果视图
 
-| 异常类型 | 推荐诊断能力 |
-|---------|-------------|
-| high_cpu | thread_analysis, profiler_cpu |
-| high_memory | heap_analysis, gc_analysis |
-| thread_blocked | thread_deadlock, thread_dump |
-| slow_api | trace_analysis, profiler_cpu |
-| gc_frequent | gc_analysis, heap_histogram |
+- 运行状态、开始/结束时间、执行用户、scope 与实际实例快照。
+- 每个步骤的输入摘要、原始 stdout/stderr、结构化结果和错误。
+- `task_logs.id` 对应的 `run_id`、能力来源、版本、风险确认和审计引用。
+- facts / inferences / unresolved_items 的只读展示；模型推理与运行事实必须视觉区分。
 
----
+### 8.2 文件产物
 
-## 9. 知识推荐引擎
+- profiler/JFR/heapdump/thread dump/日志包等产物显示文件名、大小、校验值、生成时间和来源步骤。
+- 下载必须经过授权和安全路径校验；大文件显示生成进度、保留期和清理状态。
+- 产物删除或过期后保留元数据与审计记录，不伪造可下载状态。
 
-### 9.1 案例库
+### 8.3 报告展示
 
-```sql
-CREATE TABLE diagnosis_cases (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    title TEXT NOT NULL,
-    problem_description TEXT NOT NULL,
-    symptoms_json TEXT NOT NULL,
-    root_cause TEXT,
-    solution TEXT,
-    diagnosis_capability_ids TEXT,
-    execution_log_ids TEXT,
-    confidence REAL,
-    verified INTEGER DEFAULT 0,
-    success_count INTEGER DEFAULT 0,
-    failure_count INTEGER DEFAULT 0,
-    tags TEXT,
-    status TEXT DEFAULT 'draft',  -- draft/validated/verified/outdated
-    created_by INTEGER,
-    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-    FOREIGN KEY (created_by) REFERENCES users(id)
-);
-
-CREATE TABLE solution_playbooks (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    name TEXT NOT NULL UNIQUE,
-    problem_pattern TEXT NOT NULL,
-    description TEXT,
-    steps_json TEXT NOT NULL,
-    estimated_time_minutes INTEGER,
-    risk_level TEXT DEFAULT 'medium',
-    success_rate REAL,
-    requires_restart INTEGER DEFAULT 0,
-    rollback_plan TEXT,
-    tags TEXT,
-    created_by INTEGER,
-    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-    FOREIGN KEY (created_by) REFERENCES users(id)
-);
-```
-
-### 9.2 冷启动策略
-
-**问题**：系统初期案例库为空，如何处理？
-
-**解决方案**：预制标准案例库
-
-| 场景 | 案例数量 | 来源 |
-|------|---------|------|
-| CPU高 | 5个 | 常见原因：循环、正则、排序 |
-| 内存泄漏 | 5个 | 常见原因：缓存、连接、线程池 |
-| 死锁 | 3个 | 常见原因：锁顺序、嵌套锁 |
-| 慢查询 | 3个 | 常见原因：缺索引、全表扫描 |
-| GC频繁 | 3个 | 常见原因：大对象、内存泄漏 |
-
-**预制案例格式**：
-
-```json
-{
-  "title": "Service.process()循环导致CPU高",
-  "problem_description": "CPU使用率85%，主要消耗在Service.process()方法",
-  "symptoms_json": ["cpu_high", "thread_runnable", "method_hot"],
-  "root_cause": "Service.process()中的循环逻辑导致CPU占用过高",
-  "solution": "1. 检查循环逻辑 2. 使用异步处理 3. 添加性能监控",
-  "tags": ["cpu", "performance", "loop"],
-  "verified": 1,
-  "success_rate": 0.95
-}
-```
-
-### 9.3 案例生命周期
-
-```
-草稿(Draft) → 待验证(Pending) → 已验证(Verified) → 已过时(Outdated)
-     ↑              ↓
-     └── 用户反馈 ──┘
-```
-
-**用户反馈机制**：
-
-```python
-class CaseFeedback:
-    """案例反馈"""
-    
-    def submit_feedback(self, case_id: int, feedback_type: str, comment: str):
-        """提交反馈"""
-        # feedback_type: 'helpful' / 'not_helpful' / 'incorrect' / 'outdated'
-        
-        db.insert('case_feedback', {
-            'case_id': case_id,
-            'feedback_type': feedback_type,
-            'comment': comment,
-            'user_id': current_user.id,
-            'created_at': datetime.now()
-        })
-        
-        # 更新案例统计
-        if feedback_type == 'helpful':
-            db.execute(
-                "UPDATE diagnosis_cases SET success_count = success_count + 1 WHERE id = ?",
-                (case_id,)
-            )
-        elif feedback_type == 'not_helpful':
-            db.execute(
-                "UPDATE diagnosis_cases SET failure_count = failure_count + 1 WHERE id = ?",
-                (case_id,)
-            )
-        
-        # 如果失败率过高，标记为待验证
-        self._check_case_quality(case_id)
-    
-    def _check_case_quality(self, case_id: int):
-        """检查案例质量"""
-        case = db.fetch_one(
-            "SELECT * FROM diagnosis_cases WHERE id = ?",
-            (case_id,)
-        )
-        
-        if case:
-            total = case['success_count'] + case['failure_count']
-            if total > 10:
-                success_rate = case['success_count'] / total
-                if success_rate < 0.6:
-                    # 成功率过低，标记为待验证
-                    db.execute(
-                        "UPDATE diagnosis_cases SET status = 'pending' WHERE id = ?",
-                        (case_id,)
-                    )
-```
-
-### 9.4 案例匹配算法
-
-匹配策略：症状匹配（40%）+ 标签匹配（20%）+ 时间衰减（10%）+ 成功率（30%）。
-
-使用 SQLite FTS5 做初筛，限制候选集大小后再内存精排。
-
-**症状匹配实现**：
-
-```python
-class CaseMatcher:
-    """案例匹配器"""
-    
-    def match_cases(self, symptoms: List[str], limit: int = 5) -> List[dict]:
-        """匹配相似案例"""
-        
-        # 1. FTS5初筛
-        query = " OR ".join(symptoms)
-        candidates = db.fetch_all(
-            "SELECT * FROM diagnosis_cases WHERE symptoms_json MATCH ? AND status = 'verified'",
-            (query,)
-        )
-        
-        # 2. 内存精排
-        scored_cases = []
-        for case in candidates:
-            score = self._calculate_score(case, symptoms)
-            scored_cases.append((score, case))
-        
-        # 3. 按分数排序
-        scored_cases.sort(key=lambda x: x[0], reverse=True)
-        
-        return [case for _, case in scored_cases[:limit]]
-    
-    def _calculate_score(self, case: dict, symptoms: List[str]) -> float:
-        """计算匹配分数"""
-        
-        # 症状匹配（40%）
-        case_symptoms = json.loads(case['symptoms_json'])
-        symptom_match = len(set(symptoms) & set(case_symptoms)) / len(set(symptoms) | set(case_symptoms))
-        
-        # 标签匹配（20%）
-        case_tags = set(case['tags'].split(',')) if case['tags'] else set()
-        symptom_tags = set(symptoms)
-        tag_match = len(case_tags & symptom_tags) / len(case_tags | symptom_tags) if case_tags else 0
-        
-        # 时间衰减（10%）
-        days_since_created = (datetime.now() - datetime.fromisoformat(case['created_at'])).days
-        time_decay = max(0, 1 - days_since_created / 365)  # 1年内衰减
-        
-        # 成功率（30%）
-        total = case['success_count'] + case['failure_count']
-        success_rate = case['success_count'] / total if total > 0 else 0.5
-        
-        # 综合分数
-        score = (symptom_match * 0.4 + 
-                 tag_match * 0.2 + 
-                 time_decay * 0.1 + 
-                 success_rate * 0.3)
-        
-        return score
-```
-
----
-
-## 10. LLM分析引擎
-
-### 10.1 三级降级策略
-
-| 场景 | 行为 | 超时时间 | 置信度调整 |
-|------|------|---------|-----------|
-| **LLM正常** | 完整AI诊断报告（根因 + 证据 + 建议 + 相似案例） | - | 1.0 |
-| **LLM超时** | 规则引擎结果 + 文本摘要 | 10-60秒 | 0.8 |
-| **LLM不可用** | 纯规则引擎结果 + 历史案例推荐 | - | 0.6 |
-
-### 10.2 分层超时配置
-
-| 诊断场景 | 超时时间 | 说明 |
-|---------|---------|------|
-| **简单摘要** | 10秒 | 快速分析，结果简洁 |
-| **复杂根因分析** | 30秒 | 深度分析，需要更多推理 |
-| **多轮对话** | 60秒 | 交互式诊断，需要上下文 |
-
-### 10.3 降级标识
-
-```json
-{
-  "diagnosis_result": {
-    "summary": "CPU使用率异常，主要消耗在Service.process()方法",
-    "root_cause": "计算密集型问题",
-    "severity": "medium",
-    "evidence": [...],
-    "suggestions": [...]
-  },
-  "degradation_level": "llm_timeout",
-  "degradation_reason": "LLM调用超时，使用规则引擎结果",
-  "confidence_adjustment": 0.8,
-  "fallback_strategy": "rule_engine"
-}
-```
-
-**降级级别说明**：
-
-| 级别 | 说明 | 用户提示 |
-|------|------|---------|
-| `none` | LLM正常 | 无提示 |
-| `llm_timeout` | LLM超时 | "AI分析超时，使用规则引擎结果" |
-| `llm_unavailable` | LLM不可用 | "AI服务不可用，使用规则引擎结果" |
-| `rule_engine_fallback` | 规则引擎兜底 | "使用规则引擎分析" |
-
-### 10.4 规则引擎覆盖范围
-
-**P0阶段规则引擎覆盖80%常见场景**：
-
-| 场景 | 规则 | 准确率 |
-|------|------|--------|
-| CPU高 | cpu > 80% 持续5分钟 | 95% |
-| 内存高 | memory > 90% 持续3分钟 | 90% |
-| 死锁 | blocked_threads >= 3 | 95% |
-| GC频繁 | fgc_count > 2/分钟 | 85% |
-| 响应慢 | response_time > 2000ms | 80% |
-
-**规则引擎无法处理的场景**：
-- 新的异常类型（需要LLM分析）
-- 复杂的多因素问题（需要LLM推理）
-- 业务逻辑问题（需要LLM理解）
-
-**降级策略**：当规则引擎无法处理时，返回"无法自动诊断，建议人工排查"。
-
-### 10.5 用户体验一致性
-
-**三种降级场景下，前端展示格式一致**：
-
-```
+```text
 ┌─────────────────────────────────────────────────────────┐
-│  诊断报告 - CPU飙高诊断                                   │
+│  诊断报告 vN                                             │
+│  Scope / 实际 Pod / run_id / 时间 / 操作者               │
 ├─────────────────────────────────────────────────────────┤
-│  📋 报告摘要                                              │
-│  ┌─────────────────────────────────────────────────┐   │
-│  │  Pod: my-app-pod-xxx                            │   │
-│  │  诊断时间: 2026-05-24 15:00                      │   │
-│  │  降级级别: ⚠️ LLM超时，使用规则引擎结果          │   │
-│  │  置信度: 80%                                     │   │
-│  └─────────────────────────────────────────────────┘   │
+│  Facts：可追踪执行事实与产物                              │
+│  Inferences：诊断角色/规则/模型解释与置信度                   │
+│  Unresolved：证据缺口、冲突项和下一步                     │
+│  Recommendations：建议、风险和验证方式                   │
+│  Similar Cases：已审核案例引用                            │
 │                                                         │
-│  🔍 根因分析                                              │
-│  ┌─────────────────────────────────────────────────┐   │
-│  │  问题类型: 计算密集型                             │   │
-│  │  根本原因: Service.process()循环逻辑导致CPU占用高 │   │
-│  │  严重程度: 中等                                   │   │
-│  └─────────────────────────────────────────────────┘   │
-│                                                         │
-│  💡 优化建议                                              │
-│  ┌─────────────────────────────────────────────────┐   │
-│  │  1. 检查Service.process()中的循环逻辑            │   │
-│  │  2. 考虑使用异步处理或增加线程池大小              │   │
-│  └─────────────────────────────────────────────────┘   │
-│                                                         │
-│  📚 相似案例（来自历史）                                   │
-│  ┌─────────────────────────────────────────────────┐   │
-│  │  - 2026-05-10: 类似CPU问题（已解决）              │   │
-│  └─────────────────────────────────────────────────┘   │
-│                                                         │
-│  [导出PDF] [导出Markdown] [归档案例]                     │
+│  [查看原始结果] [下载产物] [导出 Markdown] [打开 Agent]  │
 └─────────────────────────────────────────────────────────┘
 ```
 
-### 10.2 AI 工具调用安全边界
-
-| 调用来源 | 允许能力 | 约束 |
-|---------|---------|------|
-| AI RCA | 只读诊断能力、短时 trace/watch/thread/dashboard | 必须绑定 run_id 和连接快照 |
-| AI 对话 | 能力目录中的允许列表能力 | 用户确认后执行 |
-| MCP | MCP token 绑定连接和用户权限内的能力 | 不能绕过诊断中心直接调用 |
-| 在线修复建议 | 只生成建议和验证清单 | redefine 必须由用户二次确认 |
-
-LLM 输出必须按 JSON Schema 解析，解析失败时降级为文本摘要。AI 只能通过能力 ID 或 handler key 调用诊断能力，**不允许让 LLM 直接生成任意 Arthas 命令后执行**。
+报告版本、案例和知识候选由 `15-intelligent-diagnosis-agent-platform.md` 定义。诊断中心只负责显示、导出、跳转和人工复核。
 
 ---
 
-## 11. 诊断报告
+## 9. 执行历史
 
-```
-┌─────────────────────────────────────────────────────────┐
-│  诊断报告                                                 │
-│  Pod: udc-7cc5-abc123 | 2026-05-04 10:30                │
-├─────────────────────────────────────────────────────────┤
-│  🔍 根因定位                                              │
-│  OrderService.createOrder() 方法慢                        │
-│  平均耗时: 1.2s（正常 200ms）                              │
-│  根因: 数据库慢查询（user_orders 表缺索引）                 │
-│  置信度: 87%                                              │
-│                                                         │
-│  📈 影响面                                                │
-│  直接影响: 订单创建接口                                    │
-│  间接影响: 支付流程、库存扣减                               │
-│                                                         │
-│  💡 修复建议                                              │
-│  1. 为 user_orders.user_id 添加索引 [生成 SQL] [执行]     │
-│  2. 优化 SQL: SELECT * → SELECT id, status               │
-│                                                         │
-│  📚 相似案例                                              │
-│  - 2026-04-20: payment 表缺索引（已解决）                  │
-│                                                         │
-│  [导出 PDF] [导出 Markdown] [归档案例]                     │
-└─────────────────────────────────────────────────────────┘
-```
+执行历史按权限展示人工与 Agent 发起的正式运行，默认支持：
+
+- 按时间、用户、cluster、namespace、scope、实际 Pod、诊断域、能力、状态和风险筛选。
+- 查看运行详情、步骤、参数快照、连接快照、原始结果、Evidence 引用、产物和审计记录。
+- 从历史运行重新打开同一能力；重新执行前必须重新解析当前实例、权限、工具版本和风险，不能复用失效连接或静默重放高风险参数。
+- 从历史运行打开关联 Agent 会话、报告版本或案例；不存在关联时明确显示“仅人工运行”。
+- 取消、超时、失败和部分成功都保留真实状态，禁止只展示最终摘要而隐藏中间失败。
+
+---
+
+## 10. Agent 失败回退
+
+Diagnosis Agent Harness 出现以下情况时应回退诊断中心，而不是创建第二套工具调用逻辑：
+
+1. `DiagnosisScope` 无法唯一解析，需要用户选择 workload、Pod、容器或 Java PID。
+2. 能力未分发、版本不匹配、授权不足或目标环境缺少前置条件。
+3. 中高风险动作需要用户查看具体参数、影响范围和产物风险。
+4. Model Gateway 不可用、输出校验失败或 Evidence 不足，需要人工诊断角色判断。
+5. 用户希望直接查看原始输出、手工调整参数或执行高级 Arthas 操作。
+
+回退完成后，诊断中心把正式 `run_id` 和 Evidence/产物引用返回 `/api/agent/*` 会话。问题理解、诊断角色协调、报告版本和记忆候选仍由 15 号文档定义。

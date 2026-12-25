@@ -1,7 +1,8 @@
-<!DOCTYPE html>
+﻿<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
 <meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
 <title>K8s Arthas 诊断台</title>
 <script>
 // 认证 key（必须在所有脚本之前定义）
@@ -34,11 +35,11 @@ document.addEventListener('DOMContentLoaded', function() {
 });
 </script>
 <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@300;400;500;600&family=Syne:wght@600;700;800&display=swap" rel="stylesheet">
-<script>
-(function(){try{if(localStorage.getItem('ops_ui_theme')==='devops')document.documentElement.setAttribute('data-ops-theme','devops');}catch(e){}})();
-</script>
-<link rel="stylesheet" href="css/app.css?v=20260704a">
-<link rel="stylesheet" href="css/components/diagnosis.css?v=20260525a">
+<script src="js/theme-init.js"></script>
+<link rel="stylesheet" href="css/app.css?v=20261126c">
+<link rel="stylesheet" href="css/components/diagnosis.css?v=20261130a">
+<link rel="stylesheet" href="css/components/diagnosis-overview.css?v=20261130a">
+<link rel="stylesheet" href="css/components/toolbox-lifecycle.css?v=20261130a">
 <link rel="stylesheet" href="css/components/scheduler.css">
 
 <!-- 核心模块（按依赖顺序） -->
@@ -54,14 +55,13 @@ document.addEventListener('DOMContentLoaded', function() {
 <script src="js/components/sampling-history.js?v=20260619a"></script>
 <script src="js/components/filebrowser.js"></script>
 <script src="js/components/clusters.js"></script>
-<script src="js/ai-chat.js"></script>
 <script src="js/components/diagnose.js?v=20260411"></script>
 <script src="js/components/hotfix.js?v=20260503"></script>
 <script src="js/components/multi-conn-selector.js?v=20260503"></script>
 <script>console.log('🔍 script-check: API=' + typeof API + ', safePost=' + typeof safePost + ', diagQuickTool=' + typeof window.diagQuickTool + ', diagSelectScene=' + typeof window.diagSelectScene + ', diagStart=' + typeof window.diagStart);</script>
 
 <!-- 应用入口 -->
-<script src="js/app-ui.js?v=20260704a"></script>
+<script src="js/app-ui.js?v=20261126c"></script>
 <script src="js/app.js"></script>
 
 <!-- ✅ 新增: 统一状态管理 -->
@@ -72,7 +72,7 @@ document.addEventListener('DOMContentLoaded', function() {
 <script src="js/connection-pool.js?v=20260620a"></script>
 
 <!-- ✅ 新增: WebSocket 实时推送 -->
-<script src="js/core/websocket-client.js?v=20260505a"></script>
+<script src="js/core/websocket-client.js?v=20261122a"></script>
 
 <!-- ✅ 新增: 外部链接菜单 -->
 <script src="js/components/external-links.js?v=20260514a"></script>
@@ -115,7 +115,8 @@ document.addEventListener('DOMContentLoaded', function() {
 <script src="js/components/diagnosis-history.js?v=20260514a"></script>
 
 <!-- ✅ 新增: 工具箱双栏布局 -->
-<script src="js/components/toolbox.js?v=20260504a"></script>
+<script src="js/components/toolbox.js?v=20261130a"></script>
+<script src="js/components/toolbox-lifecycle.js?v=20261130a"></script>
 
 <!-- ✅ 新增: 任务中心重构版 -->
 <script src="js/components/scheduler-wizard.js"></script>
@@ -125,9 +126,10 @@ document.addEventListener('DOMContentLoaded', function() {
 <script src="js/core/diagnosis-context.js?v=20260514a"></script>
 <script src="js/components/diagnosis-execution.js?v=20260514a"></script>
 <script src="js/components/diagnosis-renderer.js?v=20260514a"></script>
-<script src="js/components/diagnosis-center.js?v=20260606a"></script>
-<script src="js/components/agent-chat.js"></script>
-<script src="js/components/agent-panel.js"></script>
+<script src="js/components/diagnosis-overview.js?v=20261130a"></script>
+<script src="js/components/diagnosis-center.js?v=20261130a"></script>
+<script src="js/components/diagnosis-report.js"></script>
+<script src="js/components/agent-chat.js?v=20261126c"></script>
 
 <!-- Page-aware script loader (available for future use) -->
 <script src="js/page-loader.js"></script>
@@ -137,6 +139,10 @@ document.addEventListener('DOMContentLoaded', function() {
 
 <!-- Topbar -->
 <div class="topbar">
+  <button class="mobile-nav-toggle" id="mobileNavToggle" type="button" aria-label="打开主导航" aria-controls="mainSidebar" aria-expanded="false" onclick="toggleMobileNav()">
+    <span class="mobile-nav-toggle-icon" aria-hidden="true"></span>
+    <span>导航</span>
+  </button>
   <div class="tb-logo"><div class="tb-hex"></div><span class="tb-title">Arthas <em>K8s</em></span></div>
   <div class="tb-links">
     <div class="tb-context">
@@ -157,7 +163,6 @@ document.addEventListener('DOMContentLoaded', function() {
         📋 命令手册
       </a>
     </div>
-    <button id="ai-drawer-btn" class="btn btn-icon" onclick="toggleAIDrawer()">AI 助手</button>
     <div class="tb-user tb-dropdown">
       <a class="tb-lnk tb-user-link" href="javascript:void(0)">👤 <span id="loginUser">—</span> ▾</a>
       <div class="tb-dropdown-menu tb-dropdown-menu-right">
@@ -176,10 +181,12 @@ document.addEventListener('DOMContentLoaded', function() {
   </div>
 </div>
 
+<div class="mobile-nav-backdrop" id="mobileNavBackdrop" aria-hidden="true" onclick="setMobileNavOpen(false)"></div>
+
 <div class="layout">
 
 <!-- ── Sidebar ── -->
-<div class="sidebar">
+<div class="sidebar" id="mainSidebar" role="navigation" aria-label="主导航">
   <div class="side-nav">
     <div class="side-nav-group side-nav-group-expanded" data-side-group="workspace">
       <button class="side-nav-title" type="button" onclick="toggleSideNavGroup(this)">
@@ -199,6 +206,29 @@ document.addEventListener('DOMContentLoaded', function() {
       <div class="side-nav-items">
         <button class="side-nav-item" data-nav-tab="toolchain-center" onclick="showToolbox()">
           <span>🧰</span><span>工具管理</span>
+        </button>
+      </div>
+    </div>
+
+    <div class="side-nav-group" data-side-group="diagnosis">
+      <button class="side-nav-title" type="button" onclick="toggleSideNavGroup(this)">
+        <span>诊断中心</span><span class="side-nav-arrow">▾</span>
+      </button>
+      <div class="side-nav-items">
+        <button class="side-nav-item" data-nav-tab="diagnosis-overview" onclick="navigateToDiagnosis('overview')">
+          <span>◎</span><span>运营总览</span>
+        </button>
+        <button class="side-nav-item" data-nav-tab="diagnosis-ai" onclick="navigateToDiagnosis('agent')">
+          <span>🤖</span><span>AI 诊断</span>
+        </button>
+        <button class="side-nav-item" data-nav-tab="diagnosis-cap" onclick="navigateToDiagnosis('quick')">
+          <span>⚡</span><span>快捷诊断</span>
+        </button>
+        <button class="side-nav-item" data-nav-tab="diagnosis-scenario" onclick="navigateToDiagnosis('scenario')">
+          <span>🧭</span><span>场景方案</span>
+        </button>
+        <button class="side-nav-item" data-nav-tab="diagnosis-history" onclick="navigateToDiagnosis('history')">
+          <span>🕘</span><span>诊断历史</span>
         </button>
       </div>
     </div>
@@ -760,15 +790,23 @@ document.addEventListener('DOMContentLoaded', function() {
 
 
     <div class="panel" id="panel-toolchain-center">
+      <div id="toolboxLifecycleMount"></div>
+      <div id="toolboxLegacyWorkspace" hidden>
       <div class="ops-page toolchain-page">
         <div class="ops-hero">
-          <div>
+          <div class="toolbox-hero-copy">
             <div class="ops-kicker">Toolbox</div>
             <h2>诊断工具箱</h2>
-             <p>管理二进制工具、脚本工具，支持单个和批量分发到 Pod</p>
+            <p>系统化工具生命周期：创建 / 上传 → 校验 → 分发 → 执行 / 定时 → 结果收集 → 治理</p>
+            <div class="toolbox-hero-metrics" aria-label="工具箱状态概览">
+              <span class="toolbox-metric-chip is-ready"><b id="tbMetricActive">0</b> 可分发</span>
+              <span class="toolbox-metric-chip is-pending"><b id="tbMetricPending">0</b> 待补齐</span>
+              <span class="toolbox-metric-chip is-script"><b id="tbMetricScript">0</b> 模板</span>
+            </div>
           </div>
           <div class="toolchain-hero-actions">
-            <button class="btn btn-g" onclick="renderToolbox()">刷新</button>
+            <button class="btn btn-g" onclick="renderToolbox()">← 返回生命周期工作台</button>
+            <button class="btn btn-g" onclick="refreshToolboxLegacy()">刷新</button>
             <button class="btn btn-g" onclick="openDistributeHistory()">📋 查看记录</button>
             <button class="btn btn-p" onclick="toolboxOpenBatchDistribute()">📦 批量分发</button>
           </div>
@@ -780,7 +818,7 @@ document.addEventListener('DOMContentLoaded', function() {
             📦 二进制工具 <span class="tab-count" id="countBinary">0</span>
           </button>
           <button class="toolbox-tab" data-tab="script" onclick="switchToolboxTab('script', this)">
-            🐍 脚本工具 <span class="tab-count" id="countScript">0</span>
+            🐍 脚本模板 <span class="tab-count" id="countScript">0</span>
           </button>
         </div>
 
@@ -790,10 +828,14 @@ document.addEventListener('DOMContentLoaded', function() {
             <div class="toolbox-toolbar-left">
               <div class="toolbox-search">
                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
-                <input type="search" id="searchBinary" placeholder="搜索二进制工具..." oninput="filterBinaryTools(this.value)" name="binary_tool_filter_query" inputmode="search" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" data-lpignore="true" data-form-type="other">
+                <input type="search" id="searchBinary" placeholder="搜索二进制工具..." oninput="filterBinaryTools(this.value)" name="" inputmode="search" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" data-lpignore="true" data-1p-ignore="true" data-bwignore="true" data-form-type="other" readonly onfocus="this.removeAttribute('readonly')">
+                <button class="toolbox-search-clear" id="clearSearchBinary" type="button" onclick="toolboxClearSearch('binary')" aria-label="清空二进制工具搜索">×</button>
               </div>
+              <div class="toolbox-result-hint" id="toolboxBinaryResultHint">显示全部工具</div>
             </div>
             <div class="toolbox-toolbar-right">
+              <button class="btn btn-g btn-sm" onclick="toolboxSyncReferenceCatalog()">同步参考工具</button>
+              <button class="btn btn-g btn-sm" onclick="toolboxImportReferenceCatalog()">导入说明目录</button>
               <button class="btn btn-g btn-sm" onclick="toolboxUploadBinary()">上传工具</button>
             </div>
           </div>
@@ -804,25 +846,34 @@ document.addEventListener('DOMContentLoaded', function() {
           </section>
         </div>
 
-        <!-- Script Tools Tab -->
+        <!-- Script Templates Tab -->
         <div class="tab-content" id="tab-script">
           <div class="toolbox-toolbar">
             <div class="toolbox-toolbar-left">
               <div class="toolbox-search">
                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
-                <input type="search" id="searchScript" placeholder="搜索脚本工具..." oninput="filterScriptTools(this.value)" name="script_tool_filter_query" inputmode="search" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" data-lpignore="true" data-form-type="other">
+                <input type="search" id="searchScript" placeholder="搜索脚本模板..." oninput="filterScriptTemplates(this.value)" name="" inputmode="search" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" data-lpignore="true" data-1p-ignore="true" data-bwignore="true" data-form-type="other" readonly onfocus="this.removeAttribute('readonly')">
+                <button class="toolbox-search-clear" id="clearSearchScript" type="button" onclick="toolboxClearSearch('script')" aria-label="清空脚本模板搜索">×</button>
               </div>
+              <div class="toolbox-result-hint" id="toolboxScriptResultHint">显示全部模板</div>
             </div>
             <div class="toolbox-toolbar-right">
-              <button class="btn btn-g btn-sm" onclick="toolboxCreateScript()">+ 新建脚本</button>
+              <button class="btn btn-g btn-sm" onclick="toolboxCreateTemplate()">+ 新建模板</button>
             </div>
           </div>
-          <section class="toolbox-section">
-            <div id="toolboxScriptTools" class="toolbox-card-grid">
+          <p id="toolboxScriptCatalogHint" class="toolchain-catalog-hint" role="status">正在读取 canonical 模板目录与历史重复统计…</p>
+          <section class="toolbox-section" aria-busy="true">
+            <div id="toolboxScriptTemplates" class="toolbox-card-grid">
               <div class="sb-empty">加载中...</div>
             </div>
+            <nav class="toolchain-pagination" aria-label="脚本模板分页">
+              <button class="btn btn-g btn-sm" id="toolboxScriptPrevPage" type="button" onclick="toolboxScriptPage(-1)" disabled>上一页</button>
+              <span id="toolboxScriptPageHint" role="status">分页读取中</span>
+              <button class="btn btn-g btn-sm" id="toolboxScriptNextPage" type="button" onclick="toolboxScriptPage(1)" disabled>下一页</button>
+            </nav>
           </section>
         </div>
+      </div>
       </div>
     </div>
 
@@ -1068,18 +1119,17 @@ document.addEventListener('DOMContentLoaded', function() {
 
         <!-- 步骤 4: Redefine -->
         <div class="hotfix-step" style="background:var(--bg2);padding:16px;border-radius:8px;margin-bottom:16px">
-          <h3 style="margin:0 0 12px 0;font-size:15px">⚡ 步骤 4: 执行 redefine</h3>
-          <div style="background:#2d1f1f;border:1px solid #c53030;border-radius:4px;padding:12px;margin-bottom:12px">
-            <div style="color:#fc8181;font-size:13px;margin-bottom:8px">⚠️ 高风险操作</div>
-            <ul style="color:#fed7d7;font-size:12px;margin:0;padding-left:20px">
+          <h3 style="margin:0 0 12px 0;font-size:15px">⚡ 步骤 4: 诊断与确认 redefine</h3>
+          <div style="background:var(--err-soft);border:1px solid color-mix(in srgb,var(--err) 58%,transparent);border-radius:4px;padding:12px;margin-bottom:12px">
+            <div style="color:var(--err);font-size:13px;margin-bottom:8px">⚠️ 高风险操作</div>
+            <ul style="color:var(--tx);font-size:12px;margin:0;padding-left:20px">
               <li>redefine 不会重启 Pod,只影响当前 JVM 内存中的 class</li>
               <li>Pod 重启后将回到镜像中的原始代码</li>
               <li>不支持修改方法签名、字段、父类/接口、注解</li>
             </ul>
           </div>
           <div style="display:flex;gap:10px;align-items:center">
-            <!-- ✅ 去掉 CONFIRM 输入框,直接执行 -->
-            <button class="ib danger" onclick="hotfixRedefine()" id="btnRedefine" disabled style="flex:1">⚡ 执行 redefine</button>
+            <button class="ib danger" onclick="hotfixRedefine()" id="btnRedefine" disabled style="flex:1">⚡ 进入诊断并确认</button>
           </div>
           <pre id="hfRedefineOutput" style="display:none;margin-top:12px;background:var(--bg);padding:12px;border-radius:4px;overflow-x:auto;max-height:200px;font-size:12px"></pre>
         </div>
@@ -1482,52 +1532,6 @@ document.addEventListener('DOMContentLoaded', function() {
       </div>
     </div>
 
-    <!-- AI Chat -->
-    <div class="panel" id="panel-ai">
-      <div class="ai-container">
-        <div class="ai-header">
-          <span class="ai-title">🤖 AI 助手</span>
-          <div class="ai-header-actions">
-            <div id="aiConnIndicator" class="ai-conn-indicator" onclick="aiToggleConnDropdown()">
-              <span class="ai-conn-dot" id="aiConnDot"></span>
-              <span class="ai-conn-label" id="aiConnLabel">未连接</span>
-              <span class="ai-conn-arrow">▾</span>
-            </div>
-            <div id="aiConnDropdown" class="ai-conn-dropdown" style="display:none">
-              <div class="ai-conn-dd-item" onclick="aiSelectConn('')" id="aiConnAuto">
-                <span class="ai-conn-dot dim"></span> 自动选择活跃连接
-              </div>
-            </div>
-            <select id="aiConnSelect" class="ai-conn-select" style="display:none"><option value="">自动选择活跃连接</option></select>
-            <button class="ib" onclick="aiClearChat()" title="清空对话">🗑️</button>
-          </div>
-        </div>
-        <div class="ai-messages" id="aiMessages">
-          <div class="ai-welcome">
-            <div class="ai-welcome-icon">🤖</div>
-            <div class="ai-welcome-title">Java 诊断 AI 助手</div>
-            <div class="ai-welcome-desc">我可以帮你分析 Java 应用性能问题，通过 Arthas 命令自动诊断 Pod 中的应用。</div>
-            <div class="ai-welcome-tips">
-              <div class="ai-tip" onclick="aiQuickAsk('CPU 占用很高怎么排查？')">🔥 CPU 飙高排查</div>
-              <div class="ai-tip" onclick="aiQuickAsk('接口响应慢如何定位？')">⏱️ 接口慢定位</div>
-              <div class="ai-tip" onclick="aiQuickAsk('内存泄漏怎么排查？')">💾 内存泄漏排查</div>
-              <div class="ai-tip" onclick="aiQuickAsk('线程死锁怎么检测？')">🔒 线程死锁检测</div>
-            </div>
-          </div>
-        </div>
-        <div class="ai-input-area">
-          <div class="ai-input-wrap">
-            <textarea id="aiInput" class="ai-input" placeholder="描述你的 Java 应用问题..." rows="1"
-              onkeydown="aiKeyDown(event)" oninput="aiAutoResize(this)"></textarea>
-            <button class="ai-send-btn" id="aiSendBtn" onclick="aiSend()">
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 2L11 13M22 2l-7 20-4-9-9-4 20-7z"/></svg>
-            </button>
-          </div>
-        </div>
-      </div>
-    </div>
-
-    <!-- 性能诊断 -->
     <div class="panel" id="panel-diag">
       <div class="diag-wrap">
         <div class="diag-cfg">
@@ -1665,7 +1669,7 @@ document.addEventListener('DOMContentLoaded', function() {
           <div id="diagResultContainer" style="display:none"></div>
           <!-- 历史记录 -->
           <div style="margin-top:32px">
-            <h3 style="margin-bottom:16px;color:var(--text-primary)">历史诊断记录</h3>
+            <h3 style="margin-bottom:16px;color:var(--tx)">历史诊断记录</h3>
             <div id="diagHistoryContainer"></div>
           </div>
         </div>
@@ -1702,9 +1706,9 @@ document.addEventListener('DOMContentLoaded', function() {
         }
         .dc-filter-btn:hover { border-color: var(--a); color: var(--a); }
         .dc-filter-btn.active {
-            background: rgba(0,122,255,.12);
+            background: var(--soft-bg);
             border-color: var(--a);
-            color: var(--a);
+            color: color-mix(in srgb, var(--a) 90%, var(--tx));
         }
         .dc-search-input {
             flex: 1;
@@ -1730,6 +1734,74 @@ document.addEventListener('DOMContentLoaded', function() {
         .dc-result-container.visible { display: block; }
 
         /* Agent 对话面板 */
+        .dc-agent-workbench {
+            display: grid;
+            grid-template-columns: minmax(0, 1fr) 360px;
+            gap: 16px;
+            min-height: 540px;
+            height: calc(100vh - 230px);
+        }
+        .dc-agent-chat-lane,
+        .dc-agent-insight {
+            min-height: 0;
+            border: 1px solid rgba(51, 65, 85, .9);
+            border-radius: 18px;
+            background:
+                radial-gradient(circle at 16% 0, rgba(34,197,94,.08), transparent 28%),
+                linear-gradient(180deg, rgba(15,23,42,.96), rgba(2,6,23,.92));
+            box-shadow: 0 20px 60px rgba(0,0,0,.22);
+            overflow: hidden;
+        }
+        .dc-agent-chat-lane {
+            display: flex;
+            flex-direction: column;
+        }
+        .dc-agent-lane-head {
+            display: flex;
+            gap: 12px;
+            align-items: flex-start;
+            justify-content: space-between;
+            padding: 16px 16px 12px;
+            border-bottom: 1px solid rgba(51,65,85,.72);
+            background:
+                linear-gradient(135deg, rgba(14,165,233,.12), rgba(34,197,94,.07)),
+                rgba(2,6,23,.24);
+        }
+        .dc-agent-lane-head h3 {
+            margin: 8px 0 5px;
+            color: var(--tx);
+            font-size: 17px;
+            letter-spacing: -.2px;
+        }
+        .dc-agent-lane-head p {
+            margin: 0;
+            color: var(--tx3);
+            font-size: 12px;
+            line-height: 1.6;
+        }
+        .dc-agent-lane-actions {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 8px;
+            justify-content: flex-end;
+        }
+        .dc-agent-mini-btn {
+            min-height: 32px;
+            padding: 0 11px;
+            border: 1px solid rgba(56,189,248,.32);
+            border-radius: 999px;
+            background: rgba(8,47,73,.42);
+            color: #bae6fd;
+            font: 700 11px var(--mono);
+            cursor: pointer;
+            transition: all .15s;
+            white-space: nowrap;
+        }
+        .dc-agent-mini-btn:hover {
+            border-color: rgba(34,197,94,.5);
+            background: rgba(20,83,45,.32);
+            color: #bbf7d0;
+        }
         .dc-chat-container {
             display: flex;
             flex-direction: column;
@@ -1777,7 +1849,7 @@ document.addEventListener('DOMContentLoaded', function() {
             background: var(--a);
             border: none;
             border-radius: 8px;
-            color: #fff;
+            color: var(--on-accent);
             font-size: 12px;
             font-weight: 600;
             cursor: pointer;
@@ -1786,6 +1858,173 @@ document.addEventListener('DOMContentLoaded', function() {
         }
         .dc-chat-send-btn:hover { filter: brightness(1.1); }
         .dc-chat-send-btn:disabled { opacity: .5; cursor: not-allowed; }
+        .dc-agent-insight {
+            display: flex;
+            flex-direction: column;
+            padding: 16px;
+            gap: 14px;
+            overflow-y: auto;
+        }
+        .dc-agent-insight::-webkit-scrollbar { width: 4px; }
+        .dc-agent-insight::-webkit-scrollbar-thumb { background: var(--ln2); border-radius: 2px; }
+        .dc-agent-phase {
+            display: inline-flex;
+            align-items: center;
+            min-height: 24px;
+            padding: 0 9px;
+            border: 1px solid rgba(34,197,94,.28);
+            border-radius: 999px;
+            background: rgba(34,197,94,.1);
+            color: #86efac;
+            font: 700 10px var(--mono);
+            letter-spacing: .08em;
+            text-transform: uppercase;
+        }
+        .dc-agent-insight h3 {
+            margin: 10px 0 6px;
+            color: var(--tx);
+            font-size: 16px;
+            letter-spacing: -.2px;
+        }
+        .dc-agent-insight p {
+            margin: 0;
+            color: var(--tx3);
+            font-size: 12px;
+            line-height: 1.65;
+        }
+        .dc-agent-status-card,
+        .dc-agent-hypothesis-card,
+        .dc-agent-events-card {
+            border: 1px solid rgba(71,85,105,.72);
+            border-radius: 14px;
+            background: rgba(15,23,42,.74);
+            padding: 12px;
+        }
+        .dc-agent-status-card strong,
+        .dc-agent-hypothesis-card strong,
+        .dc-agent-events-card strong {
+            display: block;
+            margin-bottom: 10px;
+            color: var(--tx);
+            font-size: 13px;
+        }
+        .dc-agent-kv-grid {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 8px;
+        }
+        .dc-agent-kv {
+            min-width: 0;
+            padding: 8px;
+            border: 1px solid rgba(148,163,184,.12);
+            border-radius: 10px;
+            background: rgba(2,6,23,.5);
+        }
+        .dc-agent-kv span {
+            display: block;
+            margin-bottom: 4px;
+            color: var(--tx3);
+            font-size: 10px;
+        }
+        .dc-agent-kv b {
+            display: block;
+            overflow: hidden;
+            color: var(--tx);
+            font: 650 12px var(--mono);
+            text-overflow: ellipsis;
+            white-space: nowrap;
+        }
+        .dc-agent-kv.wide {
+            grid-column: 1 / -1;
+        }
+        .dc-agent-flow-viz {
+            display: grid;
+            gap: 8px;
+        }
+        .dc-agent-flow-step {
+            display: grid;
+            grid-template-columns: 22px minmax(0, 1fr);
+            gap: 8px;
+            align-items: start;
+            color: var(--tx3);
+            font-size: 12px;
+        }
+        .dc-agent-flow-dot {
+            width: 22px;
+            height: 22px;
+            border-radius: 50%;
+            border: 1px solid rgba(148,163,184,.28);
+            background: rgba(15,23,42,.9);
+            box-shadow: inset 0 0 0 4px rgba(15,23,42,.96);
+        }
+        .dc-agent-flow-step.done .dc-agent-flow-dot {
+            border-color: rgba(34,197,94,.62);
+            background: #22c55e;
+            box-shadow: 0 0 20px rgba(34,197,94,.24);
+        }
+        .dc-agent-flow-step.active .dc-agent-flow-dot {
+            border-color: rgba(56,189,248,.72);
+            background: #38bdf8;
+            box-shadow: 0 0 24px rgba(56,189,248,.28);
+        }
+        .dc-agent-flow-step b {
+            display: block;
+            color: var(--tx);
+            font-size: 12px;
+            margin-bottom: 2px;
+        }
+        .dc-agent-hypothesis-list {
+            display: grid;
+            gap: 8px;
+        }
+        .dc-agent-hypothesis-item {
+            border: 1px solid rgba(56,189,248,.18);
+            border-radius: 10px;
+            background: rgba(56,189,248,.07);
+            padding: 9px;
+        }
+        .dc-agent-hypothesis-item b {
+            display: block;
+            color: #dbeafe;
+            font-size: 12px;
+            margin-bottom: 6px;
+        }
+        .dc-agent-chip-row {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 6px;
+        }
+        .dc-agent-chip {
+            padding: 3px 7px;
+            border: 1px solid rgba(148,163,184,.16);
+            border-radius: 999px;
+            background: rgba(2,6,23,.48);
+            color: #93c5fd;
+            font: 10px var(--mono);
+        }
+        .dc-agent-event-list {
+            display: grid;
+            gap: 7px;
+        }
+        .dc-agent-event {
+            display: grid;
+            grid-template-columns: 58px minmax(0, 1fr);
+            gap: 8px;
+            padding: 7px 8px;
+            border-radius: 9px;
+            background: rgba(2,6,23,.42);
+            color: var(--tx2);
+            font-size: 11px;
+        }
+        .dc-agent-event code {
+            color: #86efac;
+            font: 10px var(--mono);
+        }
+        .dc-agent-empty {
+            color: var(--tx3);
+            font-size: 12px;
+            line-height: 1.6;
+        }
 
         /* Agent 消息 */
         .dc-chat-msg {
@@ -1817,7 +2056,7 @@ document.addEventListener('DOMContentLoaded', function() {
         }
         .dc-chat-msg.user .dc-chat-bubble {
             background: var(--a);
-            color: #fff;
+            color: var(--on-accent);
             border-bottom-right-radius: 4px;
         }
         .dc-chat-msg.assistant .dc-chat-bubble {
@@ -1875,7 +2114,21 @@ document.addEventListener('DOMContentLoaded', function() {
             padding: 40px 20px;
             text-align: center;
         }
-        .dc-chat-welcome-icon { font-size: 48px; margin-bottom: 12px; }
+        .dc-chat-welcome-icon {
+            width: 58px;
+            height: 58px;
+            margin-bottom: 12px;
+            border: 1px solid rgba(56,189,248,.34);
+            border-radius: 18px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            background: linear-gradient(135deg, rgba(56,189,248,.18), rgba(34,197,94,.12));
+            color: #bae6fd;
+            font: 800 14px var(--mono);
+            letter-spacing: .1em;
+            box-shadow: 0 18px 45px rgba(56,189,248,.16);
+        }
         .dc-chat-welcome-title { font-size: 16px; font-weight: 700; color: var(--tx); margin-bottom: 6px; }
         .dc-chat-welcome-desc { font-size: 12px; color: var(--tx3); margin-bottom: 20px; max-width: 400px; line-height: 1.6; }
         .dc-chat-quick-actions {
@@ -1904,20 +2157,33 @@ document.addEventListener('DOMContentLoaded', function() {
         @media (max-width: 768px) {
             .dc-filter-bar { flex-direction: column; align-items: stretch; }
             .dc-search-input { min-width: auto; }
+            .dc-agent-workbench { grid-template-columns: 1fr; height: auto; }
+            .dc-agent-chat-lane { min-height: 520px; }
+            .dc-agent-lane-head { flex-direction: column; }
+            .dc-agent-lane-actions { justify-content: flex-start; }
+            .dc-agent-kv-grid { grid-template-columns: 1fr; }
             .dc-chat-msg { max-width: 95%; }
         }
       </style>
 
       <!-- 内容区（无内部 Tab 栏，由侧边栏导航控制） -->
       <div class="dc-body" style="flex:1;overflow:hidden;display:flex;flex-direction:column;">
-        <!-- 快捷诊断（含 L1 快速 + L2 工具） -->
-        <div class="dc-panel active" id="dc-panel-quick" style="overflow-y:auto;padding:20px">
+        <!-- 全局运营总览：异常 → Scope/证据 → 自动规划/分析 → HITL → 报告 → 验证归档 -->
+      <div class="dc-panel active" id="dc-panel-overview" data-section="overview" style="overflow-y:auto;padding:0">
+        <div id="diagnosisOverviewMount"></div>
+      </div>
+      <!-- 快捷诊断（含 L1 快速 + L2 工具） -->
+        <div class="dc-panel" id="dc-panel-quick" style="overflow-y:auto;padding:20px">
+          <div class="dc-boundary-note" role="note" style="margin-bottom:16px;padding:12px 14px;border:1px solid rgba(56,189,248,.26);border-radius:12px;background:rgba(8,47,73,.22);color:var(--tx2);font-size:12px;line-height:1.7">
+            <strong style="display:block;color:var(--tx);margin-bottom:4px">诊断中心定位</strong>
+            智能诊断工作台是 Agent 主入口；快捷诊断和场景方案保留为高级人工诊断与回退。所有可执行动作统一经过 SafetyGate 与任务中心，结果以 <code>task_logs</code> 的 run_id 形成 Evidence，用于报告、案例和服务记忆候选闭环。
+          </div>
           <div class="dc-filter-bar">
             <button class="dc-filter-btn active" onclick="dcFilterCategory(this, '')">全部</button>
             <button class="dc-filter-btn" onclick="dcFilterCategory(this, 'quick')">⚡ 快速</button>
             <button class="dc-filter-btn" onclick="dcFilterCategory(this, 'tool')">🔍 工具</button>
-            <input type="text" class="dc-search-input" id="dcSearchInput-quick"
-                placeholder="搜索诊断能力..." oninput="dcOnSearch(this.value)" autocomplete="off">
+            <input type="search" class="dc-search-input" id="dcSearchInput-quick" name=""
+                placeholder="搜索诊断能力..." oninput="dcOnSearch(this.value)" inputmode="search" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" data-lpignore="true" data-1p-ignore="true" data-bwignore="true" data-form-type="other">
           </div>
           <div class="dc-result-container" id="dcResultContainer-quick"></div>
           <div id="dcCapabilityGrid-quick"></div>
@@ -1925,47 +2191,16 @@ document.addEventListener('DOMContentLoaded', function() {
         <!-- 场景方案 -->
         <div class="dc-panel" id="dc-panel-scenario" style="overflow-y:auto;padding:20px">
           <div class="dc-filter-bar">
-            <input type="text" class="dc-search-input" id="dcSearchInput-scenario"
-                placeholder="搜索场景方案..." oninput="dcOnSearch(this.value)" autocomplete="off">
+            <input type="search" class="dc-search-input" id="dcSearchInput-scenario" name=""
+                placeholder="搜索场景方案..." oninput="dcOnSearch(this.value)" inputmode="search" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" data-lpignore="true" data-1p-ignore="true" data-bwignore="true" data-form-type="other">
           </div>
           <div class="dc-result-container" id="dcResultContainer-scenario"></div>
           <div id="dcCapabilityGrid-scenario"></div>
         </div>
         <!-- AI 诊断 -->
-        <div class="dc-panel" id="dc-panel-ai" style="overflow-y:auto;padding:20px">
-          <div class="dc-filter-bar">
-            <input type="text" class="dc-search-input" id="dcSearchInput-ai"
-                placeholder="搜索 AI 诊断..." oninput="dcOnSearch(this.value)" autocomplete="off">
-          </div>
-          <div class="dc-result-container" id="dcResultContainer-ai"></div>
-          <div id="dcCapabilityGrid-ai"></div>
-          <!-- AI Agent 对话 -->
-          <div class="dc-chat-container">
-            <div class="dc-chat-messages" id="dcChatMessages">
-              <div class="dc-chat-welcome" id="dcChatWelcome">
-                <div class="dc-chat-welcome-icon">🤖</div>
-                <div class="dc-chat-welcome-title">AI 诊断助手</div>
-                <div class="dc-chat-welcome-desc">我可以帮你分析 Java 应用性能问题，自动执行诊断并生成分析报告。</div>
-                <div class="dc-chat-quick-actions">
-                  <button class="dc-chat-quick-btn" onclick="dcAgentQuickAsk('CPU 占用很高怎么排查？')">🔥 CPU 飙高排查</button>
-                  <button class="dc-chat-quick-btn" onclick="dcAgentQuickAsk('接口响应慢如何定位？')">⏱️ 接口慢定位</button>
-                  <button class="dc-chat-quick-btn" onclick="dcAgentQuickAsk('内存泄漏怎么排查？')">💾 内存泄漏排查</button>
-                  <button class="dc-chat-quick-btn" onclick="dcAgentQuickAsk('线程死锁怎么检测？')">🔒 线程死锁检测</button>
-                </div>
-              </div>
-            </div>
-            <div class="dc-chat-input-area">
-              <div class="dc-chat-input-wrap">
-                <textarea class="dc-chat-input" id="dcChatInput"
-                    placeholder="描述你的 Java 应用问题..." rows="1"
-                    onkeydown="if(event.key==='Enter'&&!event.shiftKey){event.preventDefault();dcAgentSend()}"
-                    oninput="this.style.height='auto';this.style.height=Math.min(this.scrollHeight,120)+'px'"></textarea>
-                <button class="dc-chat-send-btn" id="dcChatSendBtn" onclick="dcAgentSend()">发送</button>
-              </div>
-            </div>
-          </div>
+        <div class="dc-panel" id="dc-panel-agent" data-section="agent" style="overflow-y:auto;padding:20px">
+          <div id="dcAgentWorkbenchMount" data-diagnosis-agent-mount="full"></div>
         </div>
-        <!-- 历史记录（含运行中筛选） -->
         <div class="dc-panel" id="dc-panel-history" style="overflow-y:auto;padding:20px">
           <div id="dcHistoryContainer"></div>
         </div>
@@ -2026,7 +2261,7 @@ document.addEventListener('DOMContentLoaded', function() {
     <div class="mhd"><span class="m-tt">⚙️ 大模型配置</span><button class="m-cl" onclick="closeAiModal()">✕</button></div>
     <div class="mbd">
       <div style="padding:8px 10px;background:var(--bg3);border:1px solid var(--ln);border-radius:6px;font-size:11px;color:var(--tx2);line-height:1.6;margin-bottom:12px">
-        全局大模型配置，供 AI 助手对话和性能诊断报告共用。选择供应商后自动填充推荐配置。
+        全局大模型配置，供智能诊断和性能诊断报告共用。选择供应商后自动填充推荐配置。
       </div>
       <!-- 供应商下拉选择 -->
       <div class="fg">
@@ -2111,7 +2346,7 @@ document.addEventListener('DOMContentLoaded', function() {
       <div style="display:flex;align-items:center;gap:12px;margin-bottom:16px">
         <div class="toolbox-search" style="flex:1">
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
-          <input type="search" id="distHistorySearch" placeholder="搜索当前页记录..." oninput="filterDistHistory(this.value)" name="distribution_history_filter_query" inputmode="search" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" data-lpignore="true" data-form-type="other">
+          <input type="search" id="distHistorySearch" placeholder="搜索分发记录..." oninput="filterDistHistory(this.value)" name="" inputmode="search" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" data-lpignore="true" data-1p-ignore="true" data-bwignore="true" data-form-type="other" readonly onfocus="this.removeAttribute('readonly')">
         </div>
         <div style="display:flex;gap:6px">
           <button class="btn btn-g btn-sm active" onclick="filterDistByStatus('all', this)">全部</button>
@@ -2121,9 +2356,9 @@ document.addEventListener('DOMContentLoaded', function() {
       </div>
 
       <!-- History Table -->
-      <div style="background:rgba(0,0,0,.2);border:1px solid rgba(40,61,90,.4);border-radius:10px;overflow:hidden">
+      <div style="background:var(--bg2);border:1px solid var(--ln);border-radius:10px;overflow:hidden">
         <!-- Table Header -->
-        <div class="dist-history-header" style="display:grid;grid-template-columns:60px 130px minmax(160px,1fr) minmax(180px,1.2fr) 70px 70px 90px;gap:8px;padding:12px 16px;border-bottom:1px solid rgba(40,61,90,.4);font-size:11px;font-weight:600;color:var(--tx2);text-transform:uppercase">
+        <div style="display:grid;grid-template-columns:60px 130px minmax(160px,1fr) minmax(180px,1.2fr) 70px 70px 90px;gap:8px;padding:12px 16px;border-bottom:1px solid var(--ln);font-size:11px;font-weight:600;color:var(--tx2);text-transform:uppercase">
           <div>类型</div>
           <div>时间</div>
           <div>目标</div>
@@ -2164,6 +2399,19 @@ document.addEventListener('DOMContentLoaded', function() {
     if (window.ConnectionPool && typeof ConnectionPool.hardenSearchInput === 'function') {
       ConnectionPool.hardenSearchInput(input);
     }
+    input.setAttribute('name', '');
+    input.setAttribute('autocomplete', 'off');
+    input.setAttribute('autocorrect', 'off');
+    input.setAttribute('autocapitalize', 'off');
+    input.setAttribute('spellcheck', 'false');
+    input.setAttribute('data-lpignore', 'true');
+    input.setAttribute('data-1p-ignore', 'true');
+    input.setAttribute('data-bwignore', 'true');
+    input.setAttribute('data-form-type', 'other');
+    if (/^(admin|administrator)$/i.test((input.value || '').trim()) || (input.value || '').indexOf('@') >= 0) {
+      input.value = '';
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    }
   });
 
   // 切换新旧视图：工作台始终使用连接池 + 新工作区，非工作台才显示旧面板
@@ -2180,6 +2428,9 @@ document.addEventListener('DOMContentLoaded', function() {
       if (pool) pool.style.display = 'none';
       if (workspaceArea) workspaceArea.style.display = 'none';
       if (legacyPanels) legacyPanels.style.display = 'flex';
+    }
+    if (typeof window.refreshMainShellChrome === 'function') {
+      window.refreshMainShellChrome();
     }
   });
 });

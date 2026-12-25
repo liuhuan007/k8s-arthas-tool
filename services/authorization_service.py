@@ -25,6 +25,45 @@ class AuthorizationService:
         return bool(getattr(user, 'is_admin', False))
 
     @staticmethod
+    def _capability_owner_user_id(capability: Any):
+        if not capability:
+            return None
+        getter = capability.get if hasattr(capability, 'get') else lambda key, default=None: getattr(capability, key, default)
+        for field in ('owner_user_id', 'created_by', 'source_owner_user_id', 'source_owner_id'):
+            value = getter(field)
+            if value not in (None, ''):
+                return value
+        return None
+
+    @staticmethod
+    def can_access_capability(user: Any, capability: Any) -> bool:
+        if AuthorizationService._is_admin(user):
+            return True
+        if not user or not capability:
+            return False
+        user_id = getattr(user, 'id', None)
+        if user_id is None:
+            return False
+        visibility = str(capability.get('visibility') or 'public').strip().lower()
+        if visibility == 'public':
+            return True
+        if visibility == 'private':
+            return AuthorizationService._capability_owner_user_id(capability) == user_id
+        return False
+
+    @staticmethod
+    def capability_access_filter(user: Any):
+        if AuthorizationService._is_admin(user):
+            return '1=1', ()
+        user_id = getattr(user, 'id', None) if user else None
+        if user_id is None:
+            return '1=0', ()
+        return (
+            '(visibility = ? OR (visibility = ? AND created_by = ?))',
+            ('public', 'private', user_id),
+        )
+
+    @staticmethod
     def _cluster_keys(cluster_id_or_name: str) -> List[str]:
         """返回可能用于授权匹配的集群 key（兼容 id 和 name）。"""
         keys = []

@@ -1,0 +1,21 @@
+{
+  "role_key": "gc-role",
+  "name": "GC Diagnosis Role",
+  "description": "Analyzes garbage collection pressure, pauses, and collector behavior.",
+  "domain": "gc",
+  "symptom_types": ["gc_pressure", "gc_pause", "full_gc"],
+  "supported_scope_types": ["service", "workload", "pod"],
+  "prompt_files": ["diagnosis/roles/gc.md"],
+  "skill_refs": ["gc-log-analysis"],
+  "mcp_tool_refs": [],
+  "tool_refs": ["jvm.gc_snapshot", "jvm.runtime_snapshot", "artifact.gc_log"],
+  "routing_priority": 100,
+  "collaboration_policy": {"mode": "advisory", "parallel_execution": false},
+  "risk_policy": {"default_level": "medium", "direct_execution": "forbidden", "requires_safety_gate": true},
+  "input_schema": {"type": "object", "properties": {"problem": {"type": "string"}, "scope": {"type": "object"}, "context": {"type": "object"}}},
+  "output_schema": {"type": "object", "properties": {"hypotheses": {"type": "array"}, "observations": {"type": "array"}, "inferences": {"type": "array"}, "capability_requests": {"type": "array"}, "unresolved_items": {"type": "array"}, "confidence": {"type": "number"}}, "required": ["hypotheses", "observations", "inferences", "capability_requests", "unresolved_items", "confidence"], "additionalProperties": false},
+  "version": "1.0.0",
+  "status": "published",
+  "scenes": ["gc_analysis"],
+  "tags": ["gc", "full gc", "pause", "collector"]
+}

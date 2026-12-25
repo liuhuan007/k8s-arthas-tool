@@ -82,6 +82,37 @@ const ConnectionWorkspace = (function() {
     };
   }
 
+  function getDiagnosisContext(connection) {
+    const c = connection || (typeof ConnectionStore !== 'undefined' && typeof ConnectionStore.getFocusConnection === 'function'
+      ? ConnectionStore.getFocusConnection()
+      : null);
+    if (!c) return null;
+
+    const vm = normalizeConnection(c);
+    const serviceName = firstValue(c.service_name, c.serviceName);
+    const scope = {
+      scope_type: 'pod',
+      cluster_name: vm.cluster,
+      namespace: vm.namespace,
+      pod_name: vm.pod,
+      container_name: vm.container,
+    };
+    if (serviceName) scope.metadata = { service_name: serviceName };
+
+    scope.runtime_target = {
+      status: 'resolved',
+      source: 'connection_pool',
+      connection_id: vm.id,
+      cluster_name: vm.cluster,
+      namespace: vm.namespace,
+      pod_name: vm.pod,
+      container_name: vm.container,
+      java_pid: vm.pid,
+      level: vm.level,
+    };
+    return { scope };
+  }
+
   function syncLegacyTarget(c, vm) {
     if (!vm || !vm.id) return;
     const workspaceConn = c || {};
@@ -160,9 +191,10 @@ const ConnectionWorkspace = (function() {
       return;
     }
     const focusId = ConnectionStore.getFocusId();
+    const conn = focusId ? ConnectionStore.getFocusConnection() : null;
     const emptyEl = document.getElementById('wsEmpty');
     const contentEl = document.getElementById('wsContent');
-    if (!focusId) {
+    if (!focusId || !conn) {
       if (typeof window.clearWorkspaceHistoryHost === 'function') window.clearWorkspaceHistoryHost();
       if (emptyEl) emptyEl.style.display = 'flex';
       if (contentEl) contentEl.style.display = 'none';
@@ -170,12 +202,6 @@ const ConnectionWorkspace = (function() {
     }
     if (emptyEl) emptyEl.style.display = 'none';
     if (contentEl) contentEl.style.display = 'flex';
-
-    const conn = ConnectionStore.getFocusConnection();
-    if (!conn) {
-      if (typeof window.clearWorkspaceHistoryHost === 'function') window.clearWorkspaceHistoryHost();
-      return;
-    }
 
     const vm = normalizeConnection(conn);
     const resolvedTab = resolveWorkspaceTab(conn, vm);
@@ -231,6 +257,12 @@ const ConnectionWorkspace = (function() {
 
   function getWorkspaceTabs(vm) {
     const tabs = [{ id: 'monitor', icon: '📊', label: '监控' }];
+    const hasPodRuntime = !!(vm.runtimeRaw || vm.podConnId);
+    const podUsable = vm.state === 'connected' || (vm.state === 'connecting' && (vm.level === 'pod' || hasPodRuntime));
+
+    if (podUsable) {
+      tabs.push({ id: 'agent', icon: '🤖', label: '智能诊断' });
+    }
 
     if (vm.level === 'arthas' && vm.state === 'connected') {
       tabs.push(
@@ -241,7 +273,7 @@ const ConnectionWorkspace = (function() {
       );
     }
 
-    if (vm.state === 'connected') {
+    if (podUsable) {
       tabs.push(
         { id: 'terminal', icon: '🖥️', label: '终端' },
         { id: 'files', icon: '📂', label: '文件' },
@@ -258,8 +290,10 @@ const ConnectionWorkspace = (function() {
     const workspaceVm = vm || normalizeConnection(workspaceConn);
     const tab = requestedTab || workspaceConn.tab || 'monitor';
     const arthasOnlyTabs = ['sampling', 'console', 'hotfix', 'diag'];
+    const hasPodRuntime = !!(workspaceVm.runtimeRaw || workspaceVm.podConnId);
+    const podUsable = workspaceVm.state === 'connected' || (workspaceVm.state === 'connecting' && (workspaceVm.level === 'pod' || hasPodRuntime));
     if (arthasOnlyTabs.includes(tab) && !(workspaceVm.level === 'arthas' && workspaceVm.state === 'connected')) return 'monitor';
-    if (['terminal', 'files'].includes(tab) && workspaceVm.state !== 'connected') return 'monitor';
+    if (['agent', 'terminal', 'files'].includes(tab) && !podUsable) return 'monitor';
     const availableTabs = getWorkspaceTabs(workspaceVm).map(item => item.id);
     return availableTabs.includes(tab) ? tab : 'monitor';
   }
@@ -309,6 +343,7 @@ const ConnectionWorkspace = (function() {
 
     switch (activeTab) {
       case 'monitor': renderMonitor(el, c, vm); break;
+      case 'agent': renderDiagnosisAgent(el, c); break;
       case 'sampling': renderLegacyFeature(el, 'panel-profiler', 'profiler'); break;
       case 'console': renderLegacyFeature(el, 'panel-console', 'console', () => {
         if (typeof window.hardenCommandSearchAutofill === 'function') {
@@ -385,6 +420,15 @@ const ConnectionWorkspace = (function() {
     if (!mounted) {
       el.innerHTML = `<div style="padding:16px;color:var(--tx3)">该能力面板暂不可用：${escapeHtml(tabName)}</div>`;
     }
+  }
+
+  function renderDiagnosisAgent(el, c) {
+    restoreLegacyPanel();
+    if (typeof window.renderDiagnosisAgentWorkbench === 'function') {
+      window.renderDiagnosisAgentWorkbench(el, getDiagnosisContext(c));
+      return;
+    }
+    el.innerHTML = '<div style="padding:16px;color:var(--tx3)">智能诊断工作台暂不可用</div>';
   }
 
   function renderMonitor(el, c, vm) {
@@ -652,7 +696,7 @@ openjdk version "${c.runtime?.version || '?'}" 2022-01-18 LTS</div></div></div>`
     return (bytes / Math.pow(1024, i)).toFixed(1) + ' ' + units[i];
   }
 
-  return { init, render, switchTab, switchPm, startSample, restoreLegacyPanel, resolveTab: resolveWorkspaceTab };
+  return { init, render, switchTab, switchPm, startSample, restoreLegacyPanel, resolveTab: resolveWorkspaceTab, getDiagnosisContext };
 })();
 
 window.ConnectionWorkspace = ConnectionWorkspace;

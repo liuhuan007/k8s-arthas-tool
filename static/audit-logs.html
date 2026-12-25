@@ -4,11 +4,9 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>审计日志 - K8s Arthas Tool</title>
-    <script>
-    (function(){try{if(localStorage.getItem('ops_ui_theme')==='devops')document.documentElement.setAttribute('data-ops-theme','devops');}catch(e){}})();
-    </script>
     <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@300;400;500;600&family=Syne:wght@600;700;800&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="css/app.css?v=20260619c">
+    <script src="js/theme-init.js"></script>
+<link rel="stylesheet" href="css/app.css?v=20260619c">
     <style>
         body { 
             background:var(--bg); 
@@ -32,7 +30,7 @@
         .tb-title em{color:var(--a);font-style:normal}
         .tb-links{display:flex;align-items:center;height:100%;flex:1;padding:0 10px;gap:4px}
         .tb-lnk{padding:3px 9px;border-radius:3px;font-size:11px;border:1px solid var(--ln2);color:var(--tx2);cursor:pointer;transition:all.15s;text-decoration:none}
-        .tb-lnk:hover{border-color:var(--a);color:var(--a);background:rgba(56,189,248,.06)}
+        .tb-lnk:hover{border-color:var(--a);color:var(--a);background:var(--hover-bg)}
         .tb-right{display:flex;align-items:center;height:100%;margin-left:auto}
         .tb-srv{display:flex;align-items:center;gap:6px;padding:0 14px;border-left:1px solid var(--ln);font-size:11px;color:var(--tx2)}
 
@@ -63,9 +61,9 @@
         /* ── Buttons ── */
         .btn-row{display:flex;gap:8px}
         .ab{padding:6px 14px;border-radius:4px;cursor:pointer;font-size:12px;font-family:var(--mono);border:none;transition:all.15s;font-weight:500}
-        .ab-p{background:var(--a);color:#0b0f18;font-weight:600}.ab-p:hover{filter:brightness(1.1)}
+        .ab-p{background:var(--a);color:var(--on-accent);font-weight:600}.ab-p:hover{filter:brightness(1.1)}
         .ab-g{background:none;color:var(--tx2);border:1px solid var(--ln)}.ab-g:hover{border-color:var(--a);color:var(--a)}
-        .ab-w{background:rgba(251,191,36,.12);color:var(--a6);border:1px solid rgba(251,191,36,.25)}.ab-w:hover{background:rgba(251,191,36,.2)}
+        .ab-w{background:var(--warn-soft);color:var(--warn);border:1px solid color-mix(in srgb, var(--warn) 25%, transparent)}.ab-w:hover{background:color-mix(in srgb, var(--warn) 20%, transparent)}
 
         /* ── Filters ── */
         .filters{
@@ -99,17 +97,17 @@
         .tbl th{background:var(--bg2);color:var(--tx2);padding:11px 14px;text-align:left;font-size:11px;font-weight:600;letter-spacing:.5px;text-transform:uppercase;border-bottom:1px solid var(--ln)}
         .tbl td{padding:10px 14px;border-bottom:1px solid var(--ln);color:var(--tx);font-size:12px}
         .tbl tr:last-child td{border-bottom:none}
-        .tbl tr:hover td{background:rgba(255,255,255,.02)}
+        .tbl tr:hover td{background:var(--hover-bg)}
 
         /* ── Action badges ── */
         .badge{padding:3px 9px;border-radius:10px;font-size:10px;font-weight:600;display:inline-block}
-        .bg-login{background:rgba(56,189,248,.12);color:var(--a);border:1px solid rgba(56,189,248,.25)}
-        .bg-fail{background:rgba(248,113,113,.12);color:var(--a5);border:1px solid rgba(248,113,113,.25)}
-        .bg-logout{background:rgba(107,127,160,.12);color:var(--tx2);border:1px solid rgba(107,127,160,.25)}
-        .bg-create{background:rgba(52,211,153,.12);color:var(--a3);border:1px solid rgba(52,211,153,.25)}
-        .bg-delete{background:rgba(248,113,113,.12);color:var(--a5);border:1px solid rgba(248,113,113,.25)}
-        .bg-download{background:rgba(167,139,250,.12);color:var(--a2);border:1px solid rgba(167,139,250,.25)}
-        .bg-connect{background:rgba(251,191,36,.12);color:var(--a6);border:1px solid rgba(251,191,36,.25)}
+        .bg-login{background:var(--soft-bg);color:var(--a);border:1px solid color-mix(in srgb, var(--a) 25%, transparent)}
+        .bg-fail{background:var(--err-soft);color:var(--err);border:1px solid color-mix(in srgb, var(--err) 25%, transparent)}
+        .bg-logout{background:color-mix(in srgb, var(--tx2) 12%, transparent);color:var(--tx2);border:1px solid var(--ln)}
+        .bg-create{background:var(--ok-soft);color:var(--ok);border:1px solid color-mix(in srgb, var(--ok) 25%, transparent)}
+        .bg-delete{background:var(--err-soft);color:var(--err);border:1px solid color-mix(in srgb, var(--err) 25%, transparent)}
+        .bg-download{background:var(--soft-bg);color:var(--a);border:1px solid color-mix(in srgb, var(--a) 25%, transparent)}
+        .bg-connect{background:var(--warn-soft);color:var(--warn);border:1px solid color-mix(in srgb, var(--warn) 25%, transparent)}
 
         /* ── Pagination ── */
         .pagination{

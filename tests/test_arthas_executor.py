@@ -34,7 +34,6 @@ def test_command_timeout_config():
 
 def test_high_risk_commands():
     """测试高危命令列表"""
-    # 这些命令应该是高危的
     expected_high_risk = {
         'redefine',      # 类重新定义
         'retransform',   # 类热替换
@@ -183,13 +182,13 @@ def test_execute_success():
 
 
 def test_execute_high_risk_require_confirm():
-    """测试高危命令需要确认"""
+    """测试高危命令需要确认。"""
     connection = MockConnection()
     
     # 未确认的高危命令
     result = ArthasCommandExecutor.execute(
         connection,
-        'redefine /tmp/Service.class',
+        'heapdump /tmp/heap.hprof',
         skip_audit=True,
         skip_history=True,
         confirmed=False,  # 未确认
@@ -202,13 +201,35 @@ def test_execute_high_risk_require_confirm():
     # 已确认的高危命令
     result = ArthasCommandExecutor.execute(
         connection,
-        'redefine /tmp/Service.class',
+        'heapdump /tmp/heap.hprof',
         skip_audit=True,
         skip_history=True,
         confirmed=True,  # 已确认
     )
     
     assert result['state'] == 'SUCCEEDED'
+
+
+def test_redefine_requires_confirmation_before_http_execution():
+    calls = []
+
+    class RecordingHttpClient:
+        def exec_once(self, command, timeout_ms=30000):
+            calls.append(command)
+            return {'state': 'SUCCEEDED'}
+
+    connection = MockConnection()
+    connection.http_client = RecordingHttpClient()
+    result = ArthasCommandExecutor.execute(
+        connection,
+        '  REDEFINE /tmp/Service.class  ',
+        skip_audit=True,
+        skip_history=True,
+    )
+
+    assert result['state'] == 'REQUIRE_CONFIRM'
+    assert result['risk_level'] == 'high'
+    assert calls == []
 
 
 def test_execute_custom_timeout():

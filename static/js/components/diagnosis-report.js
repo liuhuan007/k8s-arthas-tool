@@ -1,3 +1,43 @@
+var DIAGNOSIS_REPORT_EXECUTION_STATUSES = Object.freeze({
+  success: { key: 'success', text: '成功' },
+  completed: { key: 'success', text: '成功' },
+  failed: { key: 'failed', text: '失败' },
+  partial: { key: 'partial', text: '部分成功' },
+  running: { key: 'running', text: '执行中' },
+  cancelled: { key: 'cancelled', text: '已取消' },
+  pending: { key: 'pending', text: '等待中' },
+  unknown: { key: 'unknown', text: '未知' }
+});
+
+var DIAGNOSIS_REPORT_LIFECYCLE_STATUSES = Object.freeze({
+  not_generated: { key: 'not_generated', text: '尚未生成报告' },
+  generating: { key: 'generating', text: '报告生成中' },
+  generated: { key: 'generated', text: '报告已生成' },
+  failed: { key: 'failed', text: '报告生成失败' },
+  unknown: { key: 'unknown', text: '报告状态未知' }
+});
+
+function diagnosisReportStatus(value, lifecycle) {
+  var key = typeof value === 'string' ? value.trim().toLowerCase() : '';
+  var statuses = lifecycle ? DIAGNOSIS_REPORT_LIFECYCLE_STATUSES : DIAGNOSIS_REPORT_EXECUTION_STATUSES;
+  return statuses[key] || statuses.unknown;
+}
+
+function diagnosisReportSafeUrl(value, allowBlob) {
+  if (typeof value !== 'string' || !value || value !== value.trim() || /[\u0000-\u001f\u007f]/.test(value)) return '';
+  if (allowBlob && /^blob:(?:https?:\/\/|null\/)/i.test(value)) return value;
+  if (/^https?:\/\//i.test(value)) {
+    try {
+      var parsed = new URL(value);
+      return parsed.protocol === 'http:' || parsed.protocol === 'https:' ? value : '';
+    } catch (_) {
+      return '';
+    }
+  }
+  if (/^\/(?!\/)/.test(value) || /^\.\.?\//.test(value)) return value;
+  return '';
+}
+
 /**
  * diagnosis-report.js — 诊断报告展示组件
  *
@@ -58,8 +98,14 @@
     var text = container.innerText;
     var blob = new Blob([text], { type: 'text/plain;charset=utf-8' });
     var url = URL.createObjectURL(blob);
+    var safeBlobUrl = diagnosisReportSafeUrl(url, true);
+    if (!safeBlobUrl) {
+      URL.revokeObjectURL(url);
+      if (typeof dcShowError === 'function') dcShowError('下载链接不可用');
+      return;
+    }
     var a = document.createElement('a');
-    a.href = url;
+    a.href = safeBlobUrl;
     a.download = filename || ('diagnosis-report-' + Date.now() + '.txt');
     a.click();
     URL.revokeObjectURL(url);
@@ -141,20 +187,18 @@
   }
 
   function _renderHeader (result, capability) {
-    var status = result.status || 'unknown';
-    var statusText = _getStatusText(status);
-    var statusClass = 'status-' + status;
+    var status = diagnosisReportStatus(result.status, false);
     var duration = result.duration_ms ? (result.duration_ms / 1000).toFixed(2) + 's' : '-';
 
     var progressInfo = '';
     if (result.completed_steps !== undefined && result.total_steps !== undefined) {
-      progressInfo = '<span class="meta-item">进度: ' + result.completed_steps + '/' + result.total_steps + '</span>';
+      progressInfo = '<span class="meta-item">进度: ' + _esc(String(result.completed_steps)) + '/' + _esc(String(result.total_steps)) + '</span>';
     }
 
     return '<div class="result-header">'
       + '<h3>' + _esc(capability ? capability.name : '诊断报告') + '</h3>'
       + '<div class="result-meta">'
-      + '<span class="meta-item ' + statusClass + '">' + statusText + '</span>'
+      + '<span class="meta-item status-' + status.key + '">' + status.text + '</span>'
       + progressInfo
       + '<span class="meta-item">耗时: ' + duration + '</span>'
       + '</div>'
@@ -188,12 +232,16 @@
 
   function _renderFileLink (data) {
     if (typeof data === 'string') {
-      return '<div class="file-links"><a href="' + _esc(data) + '" class="file-link" target="_blank">📄 下载诊断报告</a></div>';
+      var directUrl = diagnosisReportSafeUrl(data, false);
+      return directUrl
+        ? '<div class="file-links"><a href="' + _esc(directUrl) + '" class="file-link" target="_blank" rel="noopener noreferrer">📄 下载诊断报告</a></div>'
+        : '<div class="file-links"><span class="file-link-disabled">下载链接不可用</span></div>';
     }
 
     if (data && data.file_path) {
+      var fileUrl = diagnosisReportSafeUrl('/api/files/' + encodeURIComponent(data.file_path), false);
       return '<div class="file-links">'
-        + '<a href="/api/files/' + encodeURIComponent(data.file_path) + '" class="file-link" target="_blank">'
+        + '<a href="' + _esc(fileUrl) + '" class="file-link" target="_blank" rel="noopener noreferrer">'
         + '📄 ' + _esc(data.file_name || '诊断报告')
         + '</a>'
         + (data.file_size ? '<span class="file-size">' + _formatSize(data.file_size) + '</span>' : '')
@@ -252,16 +300,15 @@
   }
 
   function _renderScenarioResult (result, capability) {
-    var status = result.status || 'unknown';
-    var statusText = _getStatusText(status);
+    var status = diagnosisReportStatus(result.status, false);
     var duration = result.duration_ms ? (result.duration_ms / 1000).toFixed(2) + 's' : '-';
     var steps = result.steps || [];
 
     var headerHtml = '<div class="result-header">'
       + '<h3>' + _esc(capability ? capability.name : '场景方案结果') + '</h3>'
       + '<div class="result-meta">'
-      + '<span class="meta-item status-' + status + '">' + statusText + '</span>'
-      + '<span class="meta-item">进度: ' + (result.completed_steps || 0) + '/' + (result.total_steps || steps.length) + '</span>'
+      + '<span class="meta-item status-' + status.key + '">' + status.text + '</span>'
+      + '<span class="meta-item">进度: ' + _esc(String(result.completed_steps || 0)) + '/' + _esc(String(result.total_steps || steps.length)) + '</span>'
       + '<span class="meta-item">耗时: ' + duration + '</span>'
       + '</div></div>';
 
@@ -270,7 +317,7 @@
       return '<div class="step-item step-' + s + '">'
         + '<div class="step-header">'
         + '<span class="step-icon ' + s + '">' + (s === 'success' ? '✓' : '✗') + '</span>'
-        + '<span class="step-title">步骤 ' + (step.step_order || '?') + ': ' + _esc(step.desc || '') + '</span>'
+        + '<span class="step-title">步骤 ' + _esc(String(step.step_order || '?')) + ': ' + _esc(step.desc || '') + '</span>'
         + '</div>'
         + (step.result ? '<div class="step-output">'
           + (step.result.message ? '<div class="result-message">' + _esc(step.result.message) + '</div>' : '')
@@ -319,11 +366,7 @@
   }
 
   function _getStatusText (status) {
-    var map = {
-      success: '成功', completed: '成功', failed: '失败', partial: '部分成功',
-      running: '执行中', cancelled: '已取消', pending: '等待中', unknown: '未知'
-    };
-    return map[status] || status || '未知';
+    return diagnosisReportStatus(status, false).text;
   }
 
   function _formatSize (bytes) {
@@ -340,4 +383,181 @@
     return d.innerHTML;
   }
 
+})();
+
+/* Versioned report renderer used by the shared intelligent diagnosis workbench. */
+(function () {
+  'use strict';
+
+  function agentNode(tag, className, value) {
+    var node = document.createElement(tag);
+    if (className) node.className = className;
+    if (value !== undefined && value !== null) node.textContent = String(value);
+    return node;
+  }
+
+  function agentIcon() {
+    var svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg.setAttribute('viewBox', '0 0 24 24');
+    svg.setAttribute('aria-hidden', 'true');
+    svg.classList.add('diagnosis-agent-icon');
+    var path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+    path.setAttribute('fill', 'none');
+    path.setAttribute('stroke', 'currentColor');
+    path.setAttribute('stroke-width', '1.8');
+    path.setAttribute('d', 'M7 3h8l3 3v15H7zM15 3v4h4M10 13h5M10 17h5');
+    svg.appendChild(path);
+    return svg;
+  }
+
+  function agentButton(label, handler) {
+    var node = agentNode('button', 'diagnosis-agent-button', '');
+    node.type = 'button';
+    node.setAttribute('aria-label', label);
+    node.appendChild(agentIcon());
+    node.appendChild(document.createTextNode(label));
+    node.addEventListener('click', handler);
+    return node;
+  }
+
+  function agentList(container, heading, values, onSelect) {
+    var section = agentNode('section', 'diagnosis-agent-report-section');
+    section.appendChild(agentNode('h4', '', heading));
+    var list = agentNode('ul', 'diagnosis-agent-list');
+    (Array.isArray(values) ? values : []).forEach(function (value) {
+      var label = typeof value === 'string' ? value : (value.summary || value.title || value.evidence_id || value.id || '已记录');
+      var item = agentNode('li', '');
+      var evidenceId = typeof value === 'string' ? value : (value.evidence_id || value.id || '');
+      if (typeof onSelect === 'function' && evidenceId) {
+        var reference = agentNode('button', 'diagnosis-agent-evidence-ref', label);
+        reference.type = 'button';
+        reference.setAttribute('aria-label', '查看诊断证据 ' + evidenceId);
+        reference.addEventListener('click', function () { onSelect(evidenceId); });
+        item.appendChild(reference);
+      } else {
+        item.textContent = label;
+      }
+      list.appendChild(item);
+    });
+    if (!list.children.length) list.appendChild(agentNode('li', 'diagnosis-agent-empty', '暂无内容'));
+    section.appendChild(list);
+    container.appendChild(section);
+  }
+
+  function agentStatements(container, heading, values, onSelect) {
+    var details = agentNode('details', 'diagnosis-agent-report-section diagnosis-agent-report-statements');
+    var items = Array.isArray(values) ? values : [];
+    details.appendChild(agentNode('summary', '', heading + '（' + items.length + '）'));
+    if (!items.length) {
+      details.appendChild(agentNode('p', 'diagnosis-agent-empty', '暂无内容'));
+    }
+    items.forEach(function (item) {
+      var statement = agentNode('article', 'diagnosis-agent-report-statement');
+      statement.appendChild(agentNode('p', '', typeof item === 'string' ? item : (item.summary || item.title || item.statement || item.reason || '已记录结论')));
+      var evidenceIds = typeof item === 'object' && Array.isArray(item.evidence_ids) ? item.evidence_ids : [];
+      if (evidenceIds.length) {
+        var references = agentNode('div', 'diagnosis-agent-report-evidence-refs');
+        references.appendChild(agentNode('span', '', 'Evidence：'));
+        evidenceIds.forEach(function (evidenceId) {
+          var reference = agentNode('button', 'diagnosis-agent-evidence-ref', evidenceId);
+          reference.type = 'button';
+          reference.setAttribute('aria-label', '聚焦 Evidence ' + evidenceId);
+          reference.addEventListener('click', function () { if (typeof onSelect === 'function') onSelect(evidenceId); });
+          references.appendChild(reference);
+        });
+        statement.appendChild(references);
+      }
+      details.appendChild(statement);
+    });
+    container.appendChild(details);
+  }
+
+  function missingCpuProfile(active) {
+    return (Array.isArray(active.missing_evidence) ? active.missing_evidence : []).some(function (item) {
+      var type = typeof item === 'string' ? item : (item.evidence_type || item.type || item.name || '');
+      return String(type).toLowerCase() === 'cpu_profile';
+    });
+  }
+
+  window.renderAgentReport = function (container, report, reports, options) {
+    var active = report || { status: 'not_generated' };
+    active.error = active.error_message || active.error || active.message || '';
+    var settings = options || {};
+    container.textContent = '';
+    var statusInfo = diagnosisReportStatus(active.status || 'not_generated', true);
+    var status = statusInfo.key;
+    var header = agentNode('div', 'diagnosis-agent-report-header');
+    header.setAttribute('role', 'status');
+    header.setAttribute('aria-live', 'polite');
+    header.appendChild(agentIcon());
+    header.appendChild(agentNode('span', 'diagnosis-agent-status diagnosis-agent-status-' + status, statusInfo.text));
+    container.appendChild(header);
+
+    if (status === 'not_generated') {
+      if (settings.canGenerate === false) {
+        container.appendChild(agentNode('p', 'diagnosis-agent-empty', '至少需要一条正式 Evidence 才能生成诊断报告。'));
+      }
+      var generateButton = agentButton('生成报告', settings.onGenerate || function () {});
+      generateButton.disabled = settings.canGenerate === false;
+      container.appendChild(generateButton);
+      return;
+    }
+    if (status === 'generating') {
+      container.appendChild(agentNode('p', '', '正在整合事实、推断与证据引用。'));
+      return;
+    }
+    if (status === 'failed') {
+      var reportError = agentNode('p', 'diagnosis-agent-error', active.error || active.message || '请重试生成报告。');
+      reportError.setAttribute('role', 'alert');
+      container.appendChild(reportError);
+      var failedRegenerateButton = agentButton('重新生成', settings.onRegenerate || function () {});
+      failedRegenerateButton.disabled = settings.canGenerate === false;
+      container.appendChild(failedRegenerateButton);
+      return;
+    }
+
+    var versions = Array.isArray(reports) ? reports : [];
+    if (versions.length) {
+      var select = document.createElement('select');
+      select.setAttribute('aria-label', '报告版本历史');
+      versions.forEach(function (item, index) {
+        var option = agentNode('option', '', '版本 ' + (item.version || index + 1));
+        option.value = String(item.report_id || item.version || index);
+        option.selected = item === active || item.report_id === active.report_id;
+        select.appendChild(option);
+      });
+      select.disabled = Boolean(settings.loadingVersion);
+      select.addEventListener('change', function () { if (typeof settings.onSelect === 'function') settings.onSelect(select.value); });
+      container.appendChild(select);
+    }
+    container.appendChild(agentNode('p', 'diagnosis-agent-report-meta', '生成方式：' + (active.generation_mode || '标准')));
+    agentList(container, '事实', active.facts);
+    agentList(container, '推断', active.inferences);
+    agentList(container, '未解决项', active.unresolved_items);
+    agentList(container, '证据引用', active.evidence_refs, settings.onEvidenceSelect);
+    agentList(container, '建议', active.recommendations);
+    var missing = Array.isArray(active.missing_evidence) ? active.missing_evidence : [];
+    if (missing.length) {
+      var missingDetails = agentNode('details', 'diagnosis-agent-report-section diagnosis-agent-report-missing');
+      missingDetails.appendChild(agentNode('summary', '', '缺失 Evidence（' + missing.length + '）'));
+      missingDetails.appendChild(agentNode('pre', '', JSON.stringify(missing, null, 2)));
+      container.appendChild(missingDetails);
+    }
+    if (missingCpuProfile(active)) container.appendChild(agentNode('p', 'diagnosis-agent-report-warning', 'CPU 采样证据缺失，当前置信度最高 70%'));
+    agentStatements(container, '根因', active.root_causes, settings.onEvidenceSelect);
+    agentStatements(container, '排除项', active.exclusions, settings.onEvidenceSelect);
+    container.appendChild(agentNode('p', 'diagnosis-agent-report-meta', '根因：' + (active.root_cause || '待确认') + '；置信度：' + (active.confidence || '待评估')));
+    var regenerateButton = agentButton('重新生成', settings.onRegenerate || function () {});
+    regenerateButton.disabled = settings.canGenerate === false;
+    container.appendChild(regenerateButton);
+    var promoteButton = agentButton('沉淀为案例草稿', settings.onPromoteCase || function () {});
+    promoteButton.disabled = settings.canGenerate === false;
+    container.appendChild(promoteButton);
+    if (settings.scope && settings.scope.scope_type === 'service') {
+      var memoryButton = agentButton('生成服务记忆候选', settings.onMemoryCandidate || function () {});
+      memoryButton.disabled = settings.canGenerate === false;
+      container.appendChild(memoryButton);
+    }
+    container.appendChild(agentNode('p', 'diagnosis-agent-review-note', '候选写入 CANDIDATES.md，状态为 pending_review，必须经 human review，绝不会自动进入 MEMORY.md。'));
+  };
 })();

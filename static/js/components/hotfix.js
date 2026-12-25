@@ -146,7 +146,7 @@ function hotfixEnableEdit() {
   editor.addEventListener('input', () => {
     _hfState.hasUnsavedChanges = true;
     editStatus.textContent = '️ 有未保存的修改，请点击"保存修改"';
-    editStatus.style.color = '#f59e0b';
+    editStatus.style.color = 'var(--warn)';
   });
 }
 
@@ -204,7 +204,7 @@ async function hotfixSaveEdit() {
       _hfState.hasUnsavedChanges = false;
       
       editStatus.textContent = '✅ 保存成功！现在可以执行编译';
-      editStatus.style.color = 'var(--a3)';
+      editStatus.style.color = 'var(--ok)';
       
       // 3秒后隐藏状态
       setTimeout(() => {
@@ -214,11 +214,11 @@ async function hotfixSaveEdit() {
       console.log('[Hotfix Save] 保存成功:', data);
     } else {
       editStatus.textContent = '❌ 保存失败: ' + data.error;
-      editStatus.style.color = '#f56565';
+      editStatus.style.color = 'var(--err)';
     }
   } catch (err) {
     editStatus.textContent = '❌ 请求失败: ' + err.message;
-    editStatus.style.color = '#f56565';
+    editStatus.style.color = 'var(--err)';
     console.error('[Hotfix Save] 请求异常:', err);
   } finally {
     saveBtn.disabled = false;
@@ -346,7 +346,7 @@ async function hotfixCompile() {
       // ✅ 改进: 检查是否有编译输出
       if (!data.class_file && !data.output) {
         output.textContent = '⚠️ 编译成功,但未生成 .class 文件\n\n可能原因:\n1. 源码有语法错误\n2. 缺少依赖类\n3. 文件路径不正确\n\n请检查输出日志或重新保存修改';
-        output.style.color = '#f59e0b';
+        output.style.color = 'var(--warn)';
         console.warn('[Hotfix MC] 编译成功但无输出:', data);
       } else {
         output.textContent = data.output || '编译成功: ' + (data.class_file || '未知');
@@ -359,12 +359,12 @@ async function hotfixCompile() {
       log('✅ 编译成功: ' + (data.class_file || '未知'));
     } else {
       output.textContent = '❌ 编译失败: ' + (data.error || '未知错误');
-      output.style.color = '#f56565';
+      output.style.color = 'var(--err)';
       console.error('[Hotfix MC] 编译失败:', data);
     }
   } catch (err) {
     output.textContent = '❌ 请求失败: ' + err.message;
-    output.style.color = '#f56565';
+    output.style.color = 'var(--err)';
     console.error('[Hotfix MC] 请求异常:', err);
   } finally {
     btn.disabled = false;
@@ -373,67 +373,48 @@ async function hotfixCompile() {
 }
 
 function hotfixSkipCompile() {
-  log('⏭️ 跳过编译,可直接执行 redefine');
+  log('⏭️ 跳过编译,进入诊断确认 redefine');
   document.getElementById('btnRedefine').disabled = false;
 }
 
 /**
- * 步骤 4: 执行 redefine
+ * 步骤 4: 进入治理型诊断并确认 redefine
  */
 async function hotfixRedefine() {
-  // ✅ 去掉 CONFIRM 验证,直接执行
   const connId = getCurrentConnectionId();
   if (!connId) {
     alert('请先建立连接');
     return;
   }
 
-  const btn = document.getElementById('btnRedefine');
-  btn.disabled = true;
-  btn.textContent = '⏳ 执行中...';
+  const classFilePath = _hfState.compiledClass || _hfState.uploadedFile;
+  if (!classFilePath) {
+    alert('请先编译或上传 .class 文件');
+    return;
+  }
+
+  const context = window.ConnectionWorkspace && typeof window.ConnectionWorkspace.getDiagnosisContext === 'function'
+    ? window.ConnectionWorkspace.getDiagnosisContext()
+    : null;
+  if (!context || !Object.keys(context).length) {
+    alert('无法获取当前 Pod 诊断范围，请先在连接工作台选择目标');
+    return;
+  }
+  if (typeof window.openDiagnosisAgent !== 'function') {
+    alert('诊断工作台尚未加载，请刷新页面后重试');
+    return;
+  }
 
   const output = document.getElementById('hfRedefineOutput');
   output.style.display = 'block';
-  output.textContent = '⏳ 执行 redefine...';
+  output.style.color = 'var(--warn)';
+  output.textContent = '已进入诊断工作台。redefine 属于高风险动作，请核对目标范围和 class_file_path，并在动作卡片中人工确认；未确认前不会执行。';
 
-  try {
-    const resp = await fetch('/api/hotfix/redefine', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      credentials: 'include',
-      body: JSON.stringify({
-        connection_id: connId,
-        class_file: _hfState.compiledClass || _hfState.uploadedFile,
-        confirmed: true
-      })
-    });
-
-    const data = await resp.json();
-    
-    if (data.ok) {
-      _hfState.redefineResult = data;
-      // ✅ 增强展示: 使用 pre 标签格式化输出
-      output.style.display = 'block';
-      output.style.color = '#10b981';  // 绿色
-      output.textContent = '✅ redefine 成功!\n\n' + (data.output || '无输出');
-      
-      // 启用验证按钮
-      document.getElementById('btnVerify').disabled = false;
-      
-      log('✅ redefine 成功');
-    } else {
-      // ✅ 增强展示: 详细错误信息
-      output.style.display = 'block';
-      output.style.color = '#f56565';  // 红色
-      output.textContent = '❌ redefine 失败:\n\n' + (data.error || '未知错误');
-      console.error('[Hotfix Redefine] 失败:', data);
-    }
-  } catch (err) {
-    output.textContent = '❌ 请求失败: ' + err.message;
-  } finally {
-    btn.disabled = false;
-    btn.textContent = '⚡ 执行 redefine';
-  }
+  window.openDiagnosisAgent(Object.assign({}, context, {
+    problem: '请基于当前范围评估已编译 class 的热更新申请，并生成受治理的 hotfix_redefine 动作。' +
+      'connection_id=' + connId + '；class_file_path=' + classFilePath + '。' +
+      '该动作为高风险，必须由人工确认后执行，并保留 run_id 与 Evidence。'
+  }));
 }
 
 /**
@@ -522,8 +503,9 @@ function hotfixShowRollbackGuide() {
    - 点击"本地上传"按钮
    - 选择旧版本 .class 文件
    
-3. 执行 redefine
-   - 点击"执行 redefine" 按钮
+3. 进入诊断并确认 redefine
+   - 点击"进入诊断并确认"按钮
+   - 在诊断工作台核对目标并人工确认高风险动作
    
 4. 验证回滚
    - 生成验证报告

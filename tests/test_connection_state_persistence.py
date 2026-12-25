@@ -9,6 +9,8 @@
 """
 import unittest
 import re
+import shutil
+import subprocess
 from pathlib import Path
 
 
@@ -33,9 +35,9 @@ class TestConnectionStatePersistence(unittest.TestCase):
         self.assertIn('arthas_active_level_', func_body,
                      "❌ 应该保存连接层级到 localStorage")
         
-        # 应该调用 _inferLevel
-        self.assertIn('_inferLevel(currentConn)', func_body,
-                     "❌ 应该调用 _inferLevel 获取层级")
+        # 层级来自连接成功时维护的权威状态
+        self.assertIn("_connState === 'arthas_ready'", func_body,
+                     "❌ 应该根据 _connState 获取层级")
         
         # 应该设置 localStorage
         self.assertIn('localStorage.setItem(levelKey, level)', func_body,
@@ -77,6 +79,43 @@ class TestConnectionStatePersistence(unittest.TestCase):
         if "if (conn.arthas_version && podD.runtime" in self.app_ui_js:
             self.fail("❌ 不应该仅依赖 conn.arthas_version 判断, 应使用 savedLevel")
 
+    def test_saveConnections_persists_authoritative_level(self):
+        """执行真实 saveConnections，验证层级写入与空焦点清理"""
+        node = shutil.which('node')
+        if node is None:
+            self.skipTest('Node.js is required for the frontend behavior check')
+
+        func_match = re.search(
+            r'function saveConnections\(\)\s*\{.*?^\}',
+            self.app_ui_js,
+            re.MULTILINE | re.DOTALL,
+        )
+        self.assertIsNotNone(func_match, "未找到 saveConnections 函数")
+        script = f"""
+const storage = new Map();
+const _connections = [{{ id: 'conn-1' }}];
+let _currentConnId = 'conn-1';
+let _connState = 'arthas_ready';
+function getCurrentUser() {{ return {{ username: 'alice' }}; }}
+const localStorage = {{
+  setItem: (key, value) => storage.set(key, value),
+  removeItem: (key) => storage.delete(key),
+}};
+function _syncState() {{}}
+{func_match.group(0)}
+saveConnections();
+if (storage.get('arthas_active_level_alice') !== 'arthas') throw new Error('Arthas level not saved');
+if (JSON.parse(storage.get('arthas_connections_alice'))[0].id !== 'conn-1') throw new Error('Connections not saved');
+_connState = 'pod_connected';
+saveConnections();
+if (storage.get('arthas_active_level_alice') !== 'pod') throw new Error('Pod level not saved');
+_currentConnId = null;
+saveConnections();
+if (storage.has('arthas_active_conn_alice') || storage.has('arthas_active_level_alice')) throw new Error('Empty focus not cleared');
+"""
+        result = subprocess.run([node, '-e', script], capture_output=True, text=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
     def test_restore_updates_conn_level(self):
         """测试恢复后更新 conn.level"""
         # 直接检查文件中是否有该语句
@@ -103,8 +142,8 @@ class TestConnectionStatePersistence(unittest.TestCase):
             save_body = save_match.group(1)
             if 'arthas_active_level_' not in save_body:
                 issues.append("❌ saveConnections 未保存 level")
-            if '_inferLevel' not in save_body:
-                issues.append("❌ saveConnections 未调用 _inferLevel")
+            if "_connState === 'arthas_ready'" not in save_body:
+                issues.append("❌ saveConnections 未根据 _connState 保存 level")
         
         # 2. 加载
         load_match = re.search(
