@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Real, no-mock CPU-high Phase 6.5 release harness."""
+"""Real, no-mock CPU-high release harness."""
 
 from __future__ import annotations
 
@@ -915,7 +915,7 @@ def _memory_candidate_result(response: Any) -> dict[str, Any]:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Phase 6.5 real CPU release E2E", allow_abbrev=False)
+    parser = argparse.ArgumentParser(description="Real CPU release E2E", allow_abbrev=False)
     parser.add_argument("--check-target", action="store_true",
                         help="Read only the Kubernetes target and JVM identity, without running the platform workflow")
     args = parser.parse_args(argv)

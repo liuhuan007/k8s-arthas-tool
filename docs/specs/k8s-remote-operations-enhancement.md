@@ -1,11 +1,13 @@
 # K8s 远程操作能力增强 — 增量 PRD
 
+> 历史记录，保留当时的判断和验收依据。当前功能见[文档导航](../README.md)，最新实测见[验收记录](../plans/2026-12-28-arthas-reliability-verification.md)。
+
 **文档状态**：已决策 / 增量需求规格（[§8](k8s-remote-operations-enhancement.md#8-门禁决策记录已全量收口无阻断级待确认项) 门禁决策记录已全量收口，**无阻断级待确认项，架构设计可启动**）
 **日期**：2026-11-07
 **Project Name**：`k8s_remote_operations_enhancement`
 **Language**：中文
 **Programming Language / Stack**：Python 3.11+、Flask、SQLite、原生 JavaScript、Kubernetes/kubectl、Arthas（**沿用现有栈，不新增框架/中间件/运行时**）
-**文档定位**：增量 PRD。遵循 [`docs/README.md:5`](../README.md#L5) 的权威关系（当前阶段总入口 [`docs/MVP_ARCHITECTURE.md`](../MVP_ARCHITECTURE.md)、实现基线 [`docs/specs/release-baseline.md`](release-baseline.md)）；不覆盖四份架构权威与专项权威，仅描述增量需求、规格与验收口径。本文事实均来自团队已完成的只读代码底数研究，不重复探查、不虚构文件行号。`docs/plans/`、`docs/archive/` 已删除，本文不引用。
+**文档定位**：增量 PRD。遵循 [`docs/README.md`](../README.md) 的权威关系（当前阶段总入口 [`docs/MVP_ARCHITECTURE.md`](../MVP_ARCHITECTURE.md)、实现基线 [`docs/specs/release-baseline.md`](release-baseline.md)）；不覆盖四份架构权威与专项权威，仅描述增量需求、规格与验收口径。本文事实均来自团队已完成的只读代码底数研究，不重复探查、不虚构文件行号。`docs/plans/`、`docs/archive/` 已删除，本文不引用。
 
 ---
 
@@ -83,11 +85,11 @@ flowchart TB
 
 | # | 非目标 | 依据 / 说明 |
 |---|---|---|
-| N1 | **不改变整体架构** | 真实动作唯一链路仍为 `CapabilityRegistry → SafetyGate → ActionExecutor → Task Center → task_logs.id（对外 run_id）→ Evidence`（[`docs/specs/release-baseline.md:20-29`](release-baseline.md#L20-L29)）；本增量只在该链路的服务层补编排器 |
+| N1 | **不改变整体架构** | 真实动作唯一链路仍为 `CapabilityRegistry → SafetyGate → ActionExecutor → Task Center → task_logs.id（对外 run_id）→ Evidence`（[`docs/specs/release-baseline.md`](release-baseline.md)）；本增量只在该链路的服务层补编排器 |
 | N2 | **维持单机单实例** | [`deploy/k8s/single-instance.yaml:19-21`](../../deploy/k8s/single-instance.yaml#L19-L21) 为 `replicas:1` + `strategy: Recreate`；SQLite 单文件 WAL、10+ 处进程内全局字典/锁；不引入多副本、HPA、独立 Worker、共享 SQLite |
 | N3 | **不引入分布式锁 / 消息队列 / 多 Worker** | 并发仅使用进程内 `KubectlExecutor` 的 `BoundedSemaphore=8`（[`backend/core/kubectl.py:17-272`](../../backend/core/kubectl.py#L17-L272)）与进程内状态；批次状态落 SQLite |
 | N4 | **8 条既有契约零破坏 + C1 经授权显式变更** | 逐条清单见 [§1.4](k8s-remote-operations-enhancement.md#14-既有对外契约回归基线8-条零破坏-c1-经授权显式变更)；C2–C9 的响应字段、状态码、错误结构只允许「新增」，不允许「改名/删除/改语义」；**C1 由用户显式授权（Q-06）调整 `GET /api/clusters` 响应体，本迭代 P0 对 `kubeconfig` 字段脱敏/裁剪，是本次唯一被授权的破坏性变更**，须配套前端集群管理页全链路回归（TC-22/TC-23） |
-| N5 | **不做旧库迁移 / 原位升级 / 数据回填** | [`docs/specs/release-baseline.md:15`](release-baseline.md#L15)、[`docs/release/release-runbook.md:131,147`](../release/release-runbook.md#L131)：fingerprint mismatch 必须 fail closed，禁止 `ALTER TABLE`、reconcile、backfill |
+| N5 | **不做旧库迁移 / 原位升级 / 数据回填** | [`docs/specs/release-baseline.md`](release-baseline.md)、[`docs/release/release-runbook.md:131,147`](../release/release-runbook.md#L131)：fingerprint mismatch 必须 fail closed，禁止 `ALTER TABLE`、reconcile、backfill |
 | N6 | 不改 Python 最低版本、AgentScope 版本与运行时选择 | 沿用 Python 3.11+ 与 `AGENT_ROLE_RUNTIME=builtin` 默认；属方向性门禁范围 |
 | N7 | 不启用 WebSocket 实时推送 | [`static/js/core/websocket-client.js:16-27`](../../static/js/core/websocket-client.js#L16-L27) 已禁用；**Q-04 已决策**：本迭代维持 2 秒轮询（[`static/js/components/execution-progress.js:17-280`](../../static/js/components/execution-progress.js#L17-L280)）、150 次上限；实时推送不在本迭代范围（P2-01） |
 | N8 | **不放开 / 不复用 MCP 批量通道** | `POST /api/mcp/v1/execute`（[`api/mcp_standard.py:76-84`](../../api/mcp_standard.py#L76-L84)）函数名虽为 `execute_batch`，函数体却只返回 `{"error":"batch MCP execution is not supported"}, 400`，是**设计上刻意禁止批量**的安全模型（token / stable scope / allowlist / target resolution / tool identity 只经单工具路由求值一次）；新增多目标批量**不得复用或放开此通道**，须走新增独立端点/新网关（[§1.5](k8s-remote-operations-enhancement.md#15-通道选型与兼容边界已收口的硬约束)） |
@@ -108,7 +110,7 @@ flowchart TB
 | C4 | `POST /api/tasks/batch-distribute` → `{batch_id,total,expanded_pods,results[],summary:{success,failed,skipped}}` | [`api/task_center.py:5333-5443,5428-5443`](../../api/task_center.py#L5333-L5443)；前端 [`static/js/components/toolbox.js:2055-2068,2058-2060`](../../static/js/components/toolbox.js#L2055-L2068) 直接消费 `summary` | **响应体不得改动**；`summary` 为响应内实时计数**不落库**、三键语义不变；该端点已被工具批量分发占用且底层为串行 for 循环（`tool_distribution_gateway.py:602-631`），只作**契约形状参考**，**不可作新批量承载体**；批次历史另走新增端点 + 新载体（[§1.5](k8s-remote-operations-enhancement.md#15-通道选型与兼容边界已收口的硬约束)） |
 | C5 | `GET /api/tasks/overview`、`/api/tasks/runs`（`{runs,total,limit,offset}`）、`/runs/<run_id>/logs`（`{run}`） | [`api/task_center.py:4317,5906,5931`](../../api/task_center.py#L4317) | 分页参数与返回结构不变 |
 | C6 | 统一 `@login_required` + `credentials:'include'` + 401 跳 `/login.html`；错误 `{"error":...}`/`{"ok":false,...}`；成功 `{"ok":true}` | [`static/js/core/api.js:21-191`](../../static/js/core/api.js#L21-L191) | 认证与错误包装不变 |
-| C7 | 真实动作唯一链路与 `task_logs.id == run_id`；模型文本只能是 inference | [`docs/specs/release-baseline.md:20-29,70`](release-baseline.md#L20-L29) | 批量子任务同样每条产生唯一 `run_id`，不得用模拟输出 |
+| C7 | 真实动作唯一链路与 `task_logs.id == run_id`；模型文本只能是 inference | [`docs/specs/release-baseline.md`](release-baseline.md) | 批量子任务同样每条产生唯一 `run_id`，不得用模拟输出 |
 | C8 | MCP token / 稳定 scope / allowlist；`POST /api/mcp/v1/execute` 固定 400 拒绝批量 | [`api/mcp_proxy.py:523-536`](../../api/mcp_proxy.py#L523-L536)、[`api/mcp_standard.py:76-84`](../../api/mcp_standard.py#L76-L84) | **刻意禁止批量，保持不变且不得复用或放开**（N8、[§1.5](k8s-remote-operations-enhancement.md#15-通道选型与兼容边界已收口的硬约束)） |
 | C9 | `GET /api/health` ready 语义 `{ok,status:"ready",version:"release",runtime,database}` 200 / 未就绪 503 | [`server.py:545-558`](../../server.py#L545-L558)；探针 `Dockerfile:45-46`、`Makefile:65,85`、[`deploy/k8s/single-instance.yaml:58-72`](../../deploy/k8s/single-instance.yaml#L58-L72) | 字段与状态码不变；**新增启动检查不得破坏 ready 语义**；Q-01 已决策方案 B **零 DDL**，canonical fingerprint 与 PRAGMA contract 不变，fingerprint 行为符合基线 |
 
@@ -534,7 +536,7 @@ stateDiagram-v2
 
 - 批次语义（`batch_id` / `parent_run_id` / `retry_count` / 进度 / 双维聚合中间态）落 `task_logs` 现有 `target_json` / `result_json` / `params_json`（[`models/schema.py:406-432`](../../models/schema.py#L406-L432)）；
 - 双维聚合走**新增应用层聚合服务**，不做新表 SQL `GROUP BY`；
-- **零 DDL**：不新增表/列、不执行 `ALTER TABLE` / reconcile / backfill，canonical fingerprint 与 PRAGMA contract 不变、**零迁移、零数据丢失**，可直接集成当前在途 [Phase 6.5](release-baseline.md) 工作区；`schema_metadata.schema_version`、preflight 与 `/api/health` 语义不变。
+- **零 DDL**：不新增表/列、不执行 `ALTER TABLE` / reconcile / backfill，canonical fingerprint 与 PRAGMA contract 不变、**零迁移、零数据丢失**，可直接集成当前在途 [可交付基线](release-baseline.md) 工作区；`schema_metadata.schema_version`、preflight 与 `/api/health` 语义不变。
 
 **方案 B 代价 → 硬约束（必须落设计）**
 
@@ -548,14 +550,14 @@ stateDiagram-v2
 
 - [`docs/release/release-runbook.md:119-131`](../release/release-runbook.md#L119-L131) 规定正常重启必须同时满足 `schema_metadata.schema_version == 1`、**marker fingerprint 等于当前 canonical fingerprint**、实际 PRAGMA contract 完全一致；旧库 / 部分库 / **fingerprint mismatch** / PRAGMA mismatch 必须 **fail closed**，`/api/health` 返回 503。
 - [`docs/release/release-runbook.md:147`](../release/release-runbook.md#L147) 明确**不得**手工对旧库执行 `ALTER TABLE`、复制新 marker、reconcile 或 backfill。
-- [`docs/specs/release-baseline.md:15,41`](release-baseline.md#L15) 与 [`docs/MVP_ARCHITECTURE.md:123,199`](../MVP_ARCHITECTURE.md#L123) 锁定「**仅空库重建、无迁移策略、单实例**」。
+- [`docs/specs/release-baseline.md`](release-baseline.md) 与 [`docs/MVP_ARCHITECTURE.md`](../MVP_ARCHITECTURE.md) 锁定「**仅空库重建、无迁移策略、单实例**」。
 - 因此**任何新增表或新增列都会改变 canonical fingerprint**；「数据库权威、兼容与迁移策略」属于 [`AGENTS.md:203-205`](../../AGENTS.md#L203-L205) / [`CODEBUDDY.md:133-135`](../../CODEBUDDY.md#L133-L135) / [`CLAUDE.md:194-196`](../../CLAUDE.md#L194-L196) 规定的**方向性架构决策门禁**，需用户决策。**方案 B 零改 Schema 正是绕开该冲突的选定路径：不触碰 fingerprint，也无需迁移。**
 
 **未采纳方案（保留追溯，均标注未采纳原因）**
 
 | 方案 | 未采纳原因 |
 |---|---|
-| **A. 新增独立批次表 + 空库重建** | 触碰 [Phase 6.5](release-baseline.md) 发布门禁（fingerprint mismatch 必须 fail closed、`/api/health` 503），且**重建即清空历史**；与「零数据丢失、可直接集成在途工作区」冲突。本决策下**不新增任何批次表** |
+| **A. 新增独立批次表 + 空库重建** | 触碰 [可交付基线](release-baseline.md) 发布门禁（fingerprint mismatch 必须 fail closed、`/api/health` 503），且**重建即清空历史**；与「零数据丢失、可直接集成在途工作区」冲突。本决策下**不新增任何批次表** |
 | **C. 独立 sidecar SQLite** | 引入**数据库权威分裂**（双库备份/恢复/事务一致性复杂），与单机单实例 WAL 约束张力大 |
 
 > **B 为唯一采纳方案**，落地要点见本节开头「决策结论」与「方案 B 代价 → 硬约束」。
@@ -576,7 +578,7 @@ stateDiagram-v2
 | **Q-06** | **允许调整 `GET /api/clusters` 响应体（用户授权覆盖原 H-05）**：本迭代 P0 对 `kubeconfig` 字段脱敏/裁剪，为本次**唯一被授权的破坏性变更**，须配套前端集群管理页全链路回归 | 用户已决策（显式授权） | C1 / P0-01/10/13 / [§5.5](k8s-remote-operations-enhancement.md#55-反馈范围与脱敏边界) / S12 / A14 / TC-22 / TC-23 / H-05（已改写） |
 | **Q-07** | MCP `POST /api/mcp/v1/execute` 固定 400 拒绝批量**保持不变**，不得复用或放开 | 用户已决策（按推荐默认值） | N8 / C8 / H-01 |
 | **Q-08** | **两者都要**：node 既作筛选条件（本次实现：展开为该 node 上的 Pod，复用 `expand_targets` + `get_pods` 的 node 字段），也作执行目标类型（**仅预留枚举/字段，本次不实现直连执行**）；未实现能力返回 `unsupported`（`retryable=false`）+ 明确提示，**不得静默降级为筛选** | 用户已决策 | N14 / P0-02 / [§5.2](k8s-remote-operations-enhancement.md#52-目标筛选条件完整矩阵) / B1 / TC-04 |
-| **Q-09** | 在途 [Phase 6.5](release-baseline.md) 未提交改动（88 files / +7668−6631）**不回滚、不覆盖、增量叠加**；[`docs/README.md`](../README.md) 是否登记本篇由架构师按最小化原则评估，PRD 只作提示不自行要求 | **主理人裁定** | [§9.1](k8s-remote-operations-enhancement.md#91-变更范围逐项标注可集成性) CH-12 / RK-02 |
+| **Q-09** | 在途 [可交付基线](release-baseline.md) 未提交改动（88 files / +7668−6631）**不回滚、不覆盖、增量叠加**；[`docs/README.md`](../README.md) 是否登记本篇由架构师按最小化原则评估，PRD 只作提示不自行要求 | **主理人裁定** | [§9.1](k8s-remote-operations-enhancement.md#91-变更范围逐项标注可集成性) CH-12 / RK-02 |
 
 ### 8.3 硬约束清单（已收口，含本次决策覆盖）
 
@@ -690,7 +692,7 @@ stateDiagram-v2
 | # | 风险 | 等级 | 缓解方向 | 责任方 |
 |---|---|---|---|---|
 | RK-01 | **方案 B 零 DDL 的语义风险**：批次语义靠 JSON 字段约定、无专用索引、聚合在应用层；若未按 B-1~B-3 实现会导致查询失控或聚合结果不一致 | 中 | 按 `run_id`/时间窗限流、JSON 契约测试固化键名/类型/必填/版本标识、聚合重算幂等口径；Q-01 已决策，架构设计可启动 | 架构师 / 工程师 |
-| RK-02 | 在途 [Phase 6.5](release-baseline.md) 未提交改动（88 files / +7668−6631）与本增量叠加时可能产生文件级冲突 | 中 | Q-09 主理人裁定：不回滚、不覆盖、增量叠加；实施前确认基线快照，避免在同一在途文件上叠加冲突改动 | 主理人 / 架构师 |
+| RK-02 | 在途 [可交付基线](release-baseline.md) 未提交改动（88 files / +7668−6631）与本增量叠加时可能产生文件级冲突 | 中 | Q-09 主理人裁定：不回滚、不覆盖、增量叠加；实施前确认基线快照，避免在同一在途文件上叠加冲突改动 | 主理人 / 架构师 |
 | RK-03 | 现有 4 套状态枚举 + 2 套错误码并存，适配层映射遗漏导致状态错判 | 中 | 用 TC-14 / TC-01 覆盖全部映射；不改既有定义 | 架构师 / 工程师 |
 | RK-04 | **C1 响应体经用户授权脱敏/裁剪（Q-06）后，前端 `loadClusters` 与集群新增/编辑/测试连接（`app-ui.js:6819,6892,6906,7030`）存在兼容风险**；这是本迭代唯一被授权的破坏性变更 | 高 | TC-22 扫描响应「绝不外泄」清单命中率 0；TC-23 前端集群管理页全链路回归；前端对 `kubeconfig` 字段缺失/脱敏值做兼容处理并在发布说明登记该变更 | 产品 / 前端 / QA |
 | RK-05 | `ArthasCommandExecutor._is_safe_command`（[`backend/core/arthas_executor.py:892`](../../backend/core/arthas_executor.py#L892)）在 `execute()` 内未调用，批量放大高危命令风险 | 高 | 批量编排入口必须复用既有高危二次确认（`arthas_executor.py:214-223`）；本增量不绕过 SafetyGate | 架构师 / 工程师 |
@@ -710,7 +712,7 @@ stateDiagram-v2
 
 - 代码：[`backend/core/kubectl.py:17-272`](../../backend/core/kubectl.py#L17-L272)、[`backend/pod_monitor.py:32-215`](../../backend/pod_monitor.py#L32-L215)、[`backend/app_context.py:164-189`](../../backend/app_context.py#L164-L189)、[`services/tool_distribution_gateway.py:173-378,521-600,602-631`](../../services/tool_distribution_gateway.py#L173-L378)、[`backend/core/arthas_executor.py:170-211,214-223,234-601,892`](../../backend/core/arthas_executor.py#L170-L211)、[`services/task_execution_gateway.py:15-207`](../../services/task_execution_gateway.py#L15-L207)、[`api/task_center.py:3372-3402,3964-4005,5333-5443,4317,5906,5931`](../../api/task_center.py#L3372-L3402)、[`services/run_log_store.py:13-235`](../../services/run_log_store.py#L13-L235)、[`backend/core/connection.py:89-476`](../../backend/core/connection.py#L89-L476)、[`backend/core/connection_state.py:17-351`](../../backend/core/connection_state.py#L17-L351)、[`services/authorization_service.py:14-149`](../../services/authorization_service.py#L14-L149)、[`services/safety_service.py:65-113`](../../services/safety_service.py#L65-L113)、[`services/audit_service.py:8-466`](../../services/audit_service.py#L8-L466)、[`backend/exceptions.py:21-320`](../../backend/exceptions.py#L21-L320)、[`backend/cli/error_mapper.py:6-74`](../../backend/cli/error_mapper.py#L6-L74)、[`models/schema.py:77-95,381-404,406-432,434-455,502-522`](../../models/schema.py#L77-L95)、[`services/workflow_engine.py:218-242`](../../services/workflow_engine.py#L218-L242)、[`services/skill_workflow.py:18`](../../services/skill_workflow.py#L18)、[`api/clusters.py:72-95,266,305`](../../api/clusters.py#L72-L95)、[`api/pod_apis.py:36-41,109-178`](../../api/pod_apis.py#L36-L41)、[`server.py:2373-2424,545-558`](../../server.py#L2373-L2424)、[`api/mcp_proxy.py:523-536`](../../api/mcp_proxy.py#L523-L536)、[`api/mcp_standard.py:76-84`](../../api/mcp_standard.py#L76-L84)、[`deploy/k8s/single-instance.yaml:19-21`](../../deploy/k8s/single-instance.yaml#L19-L21)
 - 前端：[`static/js/core/api.js:21-191`](../../static/js/core/api.js#L21-L191)、[`static/js/components/toolbox.js:1823-2261,2055-2068`](../../static/js/components/toolbox.js#L1823-L2261)、`connections.js:298-324`、`sampling-history.js:259-270,360-405`、`execution-progress.js:17-280`、`diagnosis-progress.js:17-79`、`error-notification.js:10-345`、`multi-conn-selector.js:15-210`、[`static/js/core/websocket-client.js:16-27`](../../static/js/core/websocket-client.js#L16-L27)
-- 文档：[`docs/README.md:5`](../README.md#L5)、[`docs/MVP_ARCHITECTURE.md:123,199`](../MVP_ARCHITECTURE.md#L123)、[`docs/specs/release-baseline.md:15,20-29,41,70`](release-baseline.md#L15-L20)、[`docs/release/release-runbook.md:119-131,147`](../release/release-runbook.md#L119-L131)、[`docs/specs/09-security-audit.md:254`](09-security-audit.md#L254)、[`docs/specs/08-frontend-design.md`](08-frontend-design.md)（前端权威）
+- 文档：[`docs/README.md`](../README.md)、[`docs/MVP_ARCHITECTURE.md`](../MVP_ARCHITECTURE.md)、[`docs/specs/release-baseline.md`](release-baseline.md)、[`docs/release/release-runbook.md:119-131,147`](../release/release-runbook.md#L119-L131)、[`docs/specs/09-security-audit.md:254`](09-security-audit.md#L254)、[`docs/specs/08-frontend-design.md`](08-frontend-design.md)（前端权威）
 - 门禁：[`AGENTS.md:203-205`](../../AGENTS.md#L203-L205)、[`CODEBUDDY.md:133-135`](../../CODEBUDDY.md#L133-L135)、[`CLAUDE.md:194-196`](../../CLAUDE.md#L194-L196)（方向性架构决策门禁）
 - 补充复核（后端只读 + 前端契约二次交叉核实，由主理人转达）：[`api/cleanup.py:19`](../../api/cleanup.py#L19)、[`api/__init__.py:90-136`](../../api/__init__.py#L90-L136)、[`api/diagnosis.py:466-566`](../../api/diagnosis.py#L466-L566)、[`api/task_center.py:52,5428-5443`](../../api/task_center.py#L52-L5428)、[`api/clusters.py:72-95`](../../api/clusters.py#L72-L95)、[`api/pod_apis.py`](../../api/pod_apis.py)（经 [`server.py:828-829`](../../server.py#L828-L829) 的 `register_pod_apis` 闭包注册）、[`server.py:2241,2279,2304,2340,2373,2427,545-558,699`](../../server.py#L2241-L2279)、[`services/tool_distribution_gateway.py:234-304,435-444,480-518,617-618,640`](../../services/tool_distribution_gateway.py#L234-L304)、[`backend/core/kubectl.py:13-14`](../../backend/core/kubectl.py#L13-L14)、`Dockerfile:45-46`、`Makefile:65,85`、[`deploy/k8s/single-instance.yaml:58-72`](../../deploy/k8s/single-instance.yaml#L58-L72)、[`static/js/components/toolbox.js:2058-2060`](../../static/js/components/toolbox.js#L2058-L2060)、`api/arthas/exec:1114`、`api/toolbox/capabilities/<id>/execute`、[`static/js/app-ui.js:6819,6892,6906,7030`](../../static/js/app-ui.js#L6819)（前端集群管理页全链路回归，Q-06 配套）
 - 决策记录：[§8.1](k8s-remote-operations-enhancement.md#81-q-01-决策方案-b零改-schema)/[§8.2](k8s-remote-operations-enhancement.md#82-q-01q-09-决策全量清单) 依据用户门禁决策回灌（主理人转达）；Q-09 为主理人裁定；本文未新增虚构文件行号。

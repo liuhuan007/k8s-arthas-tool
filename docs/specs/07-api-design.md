@@ -1,297 +1,67 @@
-# K8s Arthas 智能诊断平台 — API 设计
+# 接口导航与诊断会话契约
 
+第 1 至 7 节按现有路由组织。第 8 节保留目标契约，接入前对照[实际 Agent 路由](../../api/agent.py)。路径中的尖括号表示变量。浏览器请求使用登录会话，MCP 的身份和令牌另见[接入说明](../../llms.txt)。
 
-**文档版本**: v1.0
-**创建日期**: 2026-05-23
-**状态**: 设计完成
+## 1. 就绪与身份
 
----
-
-## 目录
-
-1. [现有接口（保留）](#1-现有接口保留)
-2. [诊断中心 API](#2-诊断中心-api)
-3. [异常检测 API](#3-异常检测-api)
-4. [知识库 API](#4-知识库-api)
-5. [连接中心 API](#5-连接中心-api)
-6. [工具箱 API](#6-工具箱-api)
-   - 6.5 [外部链接 API](#65-外部链接-api)
-7. [Skill Package API](#7-skill-package-api)
-8. [Agent Session API（P0 目标契约）](#8-agent-session-apip0-目标契约)
-9. [WebSocket 演进](#9-websocket-演进)
-10. [统一错误码体系](#10-统一错误码体系)
-
----
-
-## 1. 现有接口（保留）
-
-| 域 | 典型接口 |
-|----|---------|
-| 健康检查 | `GET /api/health` |
-| 集群 | `/api/clusters/*` |
-| Arthas | `/api/arthas/connect`、`/api/arthas/exec` |
-| 采样 | `/api/profile/start`、`/api/profile/<task_id>` |
-| 监控 | `/api/monitor/*` |
-| Pod | `/api/pod/exec`、`/api/pod/files*` |
-| 管理 | `/api/auth/*`、`/api/users/*`、`/api/audit/*` |
-
----
-
-## 2. 诊断中心 API
-
-> **API命名统一**：面向产品统一叫"诊断能力"，API统一使用 `/api/diagnosis/capabilities`。
-
-### 2.1 能力目录查询
-
-```
-GET /api/diagnosis/capabilities?type=arthas_command&category=tool&level=2
-```
-
-**响应示例**：
-```json
-{
-  "capabilities": [
-    {
-      "id": 1,
-      "name": "JVM Dashboard",
-      "category": "quick",
-      "level": 1,
-      "description": "查看 JVM 运行概况",
-      "risk_level": "low",
-      "estimated_duration": 5
-    }
-  ]
-}
-```
-
-### 2.2 即时执行诊断能力
-
-```
-POST /api/diagnosis/capabilities/{capability_id}/execute
-```
-
-**请求体**：
-```json
-{
-  "connection_id": "cluster/default/pod/arthas",
-  "params": {
-    "class": "com.example.OrderService",
-    "method": "createOrder"
-  },
-  "source": "manual|anomaly|ai-chat|mcp"
-}
-```
-
-**响应示例**：
-```json
-{
-  "ok": true,
-  "run_id": "uuid-xxx",
-  "execution_id": "exec-xxx"
-}
-```
-
-### 2.3 查询运行状态（轮询）
-
-```
-GET /api/diagnosis/runs/{run_id}/status
-```
-
-**响应示例**：
-```json
-{
-  "run_id": "uuid-xxx",
-  "status": "running",
-  "progress": 0.6,
-  "current_step": 2,
-  "total_steps": 5,
-  "last_output": "..."
-}
-```
-
-> **P0轮询策略**：前端每2秒轮询此接口获取执行状态。
-
-### 2.4 取消运行
-
-```
-POST /api/diagnosis/runs/{run_id}/cancel
-```
-
-### 2.5 查询执行状态（前端轮询）
-
-```
-GET /api/diagnosis/executions/{execution_id}/status
-```
-
-**响应示例**：
-```json
-{
-  "status": "running",
-  "progress": 0.6,
-  "current_step": 2,
-  "total_steps": 4,
-  "output": "..."
-}
-```
-
----
-
-## 3. 异常检测 API
-
-### 3.1 查询异常事件
-
-```
-GET /api/diagnosis/anomalies?pod_id=xxx&status=open
-```
-
-### 3.2 确认异常
-
-```
-POST /api/diagnosis/anomalies/{id}/acknowledge
-```
-
-### 3.3 忽略异常
-
-```
-POST /api/diagnosis/anomalies/{id}/ignore
-```
-
-### 3.4 触发诊断
-
-```
-POST /api/diagnosis/anomalies/{id}/diagnose
-```
-
-### 3.5 执行根因分析
-
-```
-POST /api/diagnosis/rca
-```
-
-### 3.6 查询分析结果
-
-```
-GET /api/diagnosis/rca/{diagnosis_id}
-```
-
----
-
-## 4. 知识库 API
-
-### 4.1 查询相似案例
-
-```
-GET /api/diagnosis/cases/similar?symptoms=high_cpu,slow_api&top_k=5
-```
-
-### 4.2 创建案例
-
-```
-POST /api/diagnosis/cases
-```
-
-### 4.3 验证案例
-
-```
-POST /api/diagnosis/cases/{id}/verify
-```
-
-### 4.4 生成诊断报告
-
-```
-POST /api/diagnosis/reports/generate
-```
-
-### 4.5 下载报告
-
-```
-GET /api/diagnosis/reports/{id}/download
-```
-
----
-
-## 5. 连接中心 API
-
-### 5.1 主动探活
-
-```
-POST /api/arthas/connections/{id}/ping
-```
-
-### 5.2 查询可用连接
-
-```
-GET /api/arthas/connections?status=ready&level=arthas
-```
-
----
-
-## 6. 工具箱 API
-
-### 6.1 工具包管理
-
-```
-GET  /api/tools/packages                   # 工具包列表
-GET  /api/tools/packages/{id}              # 工具包详情
-POST /api/tools/packages/sync              # 同步官方源
-```
-
-### 6.2 Arthas JAR 分发
-
-```
-POST /api/tools/arthas/install             # 分发 JAR 到 Pod
-POST /api/tools/arthas/bootstrap           # 兜底启动
-```
-
-### 6.3 Tunnel Server
-
-```
-POST /api/tools/tunnel-server/start        # 启动 Tunnel Server
-GET  /api/tools/tunnel-server/status       # 查询状态
-POST /api/tools/tunnel-server/stop         # 停止
-```
-
-### 6.4 在线修复
-
-```
-POST /api/hotfix/jad                       # 一键查看源码
-POST /api/hotfix/upload                    # 上传 .java/.class
-POST /api/hotfix/compile                   # mc 编译
-POST /api/hotfix/redefine                  # redefine 生效
-GET  /api/hotfix/artifacts                 # 查看产物
-```
-
----
-
-### 6.5 外部链接 API
-
-```
-GET  /api/external-menu/groups             # 查询启用的外部链接菜单
-POST /api/admin/external-menu/links        # 管理员新增链接
-PUT  /api/admin/external-menu/links/{id}   # 管理员编辑链接
-DELETE /api/admin/external-menu/links/{id} # 管理员删除链接
-POST /api/admin/external-menu/links/{id}/toggle  # 启停
-```
-
----
-
-## 7. Skill Package API
-
-| API | 说明 |
+| 请求 | 用途 |
 |---|---|
-| `POST /api/skills/registry/import` | 接受 JSON/单文件兼容导入，或上传包含根目录 `SKILL.md` 的完整 ZIP 包；完整包按安全规则复制到 `data/skills/`。 |
-| `GET /api/skills/registry/{skill_id}` | 返回 Skill 索引元数据，不返回 Skill 包绝对路径。 |
-| `GET /api/skills/registry/{skill_id}/viewer` | 只读返回当前用户拥有或管理员可访问的 `SKILL.md` Markdown 正文；不返回脚本内容，不执行包内文件。 |
+| `GET /api/live` | 判断进程存活 |
+| `GET /api/health` | 检查服务是否可以接收请求 |
+| `GET /api/health?details=1` | 按权限查看运行问题 |
+| `GET /api/auth/current` | 核实当前会话身份 |
 
-Skill 校验、发布、修改和删除接口同样执行 owner/admin 授权；用户上传采用流式大小限制，超限内容在进入 Registry 前拒绝。
+存活和就绪分开判断。连接中断时先确认服务状态，再查询原任务，避免重发有副作用的请求。
 
-服务端受控目录导入复用同一完整包校验器，不接受客户端提交任意服务器路径。服务画像通过 `PROFILE.yaml.skill_refs` 绑定 Skill 名称，不新增可绕过 Skill Registry 权限的读取 API。
+## 2. 连接与 JVM
 
----
+[连接池](../../api/pool_apis.py)挂载在 `/api/pool`。使用 `POST /connect` 发起连接，`POST /<conn_id>/focus` 聚焦，`GET /<conn_id>/status` 读状态，`GET /<conn_id>/workspace` 读工作区。含路径分隔符的连接标识需要按调用端路由规则编码。
+
+[工作台](../../server.py)另有 `POST /api/arthas/connect`、`POST /api/arthas/status` 和 `POST /api/arthas/exec`。执行前核对连接归属与 JVM 身份。
+
+## 3. Pod 监控
+
+路径前缀为 `/api/monitor`。请求目标使用 `cluster_name`、`namespace`、`pod_name` 和 `container`。有绑定身份时继续传 `pod_uid` 与 `container_id`。连接和显式目标矛盾时拒绝请求。
+
+| POST 路径 | 响应与客户端责任 |
+|---|---|
+| `/snapshot` | 读取 Pod、容器和事件。检查 `events_error`，不能用空数组代替查询失败 |
+| `/start-polling` | 传本次观察的 `poll_id`。`started=false` 可能复用已有线程 |
+| `/history` | 返回历史点数组，同一观察使用同一标识续期。缺失值保留为空 |
+| `/stop-polling` | 传原身份和订阅标识，只结束本次观察 |
+| `/events` | 返回当前 UID 对应的事件 |
+| `/logs`、`/logs/download` | 明确容器，`tail` 取 1 至 10000，`since` 可用 `5m`、`1h` 等时长 |
+
+## 4. 采样与工件
+
+[工作台路由](../../server.py)提供 `POST /api/profile/start`、`GET /api/profile/<task_id>`、`POST /api/profile/<task_id>/cancel` 和 `GET /api/profile/<task_id>/download`。查询历史用 `GET /api/profile/tasks`，可按 `conn_id` 筛选。预览通过下载路径附加 `?preview=1`，只支持指定文本格式。
+
+[采样任务蓝图](../../api/profiler.py)以 `/api/profiler/tasks` 为前缀，分别处理创建、启动、停止、查询和 `POST /<task_id>/recovery`。两个前缀不可直接替换。恢复需检查回执，不能仅修改客户端状态。
+
+## 5. 调查与执行
+
+- `GET /api/agent/incidents` 列出可见调查。`POST /api/agent/sessions/<session_id>/takeover` 接手，随后以本人的会话调用 `GET|POST /api/agent/sessions/<session_id>/incident-review`。请求顺序和参数见[调查手册](../references/incident-review.md)。
+- `GET /api/agent/sessions/<session_id>/evidence` 查询会话证据。报告列表使用 `GET /api/agent/sessions/<session_id>/reports`，单份记录使用 `GET /api/agent/sessions/<session_id>/reports/<report_id>`。
+- `/api/tasks` 下的定义、运行、证据重新投递与批次接口见[任务中心](04-task-center.md)。
+
+## 6. 工具与 Skill
+
+[Skill 注册表](../../api/skills.py)使用 `GET /api/skills/registry` 列表、`POST /api/skills/registry/import` 导入。单条记录的 `/viewer` 为只读，`/validate` 和 `/publish` 分别校验和发布。工具执行见[工具箱蓝图](../../api/toolbox.py)，热修复限制见 `GET /api/hotfix/limitations`。
+
+## 7. 错误与恢复
+
+| 情况 | 调用方处理 |
+|---|---|
+| 401 / 403 | 重新登录或检查授权，移除旧对象的操作入口 |
+| 404 | 确认任务、工件是否存在及保留期限 |
+| 409 | 按错误内容复核目标、工件完整性、占用或确认状态 |
+| 监控历史 410 | 原订阅已失效。仅在仍观察同一目标时重新建立订阅 |
+| 监控 502 | 目标核验或数据源读取失败，不渲染假零值 |
+| 工件交付 507 | 临时空间不足，检查容量，不改走未校验文件路径 |
 
 ## 8. Agent Session API（P0 目标契约）
 
-> 产品 Agent 语义以 [`docs/specs/15-intelligent-diagnosis-agent-platform.md`](15-intelligent-diagnosis-agent-platform.md) 为权威；本节是 07 的 canonical `/api/agent/*` REST 契约。Skill/MCP/Capability Gateway 治理以 12 号文档为准。
+> 产品 Agent 语义以 [`docs/specs/15-intelligent-diagnosis-agent-platform.md`](15-intelligent-diagnosis-agent-platform.md) 为权威；本节描述 `/api/agent/*` 的目标接口，不能据此推断路由已经上线。Skill/MCP/Capability Gateway 治理以 12 号文档为准。
 
 Agent 计划与运行入口只接受 `selected_role_key` 作为可选角色选择字段；
 持久化事件、计划步骤和委派任务内部使用 `role_key`。不接受
@@ -438,103 +208,8 @@ P0 使用 SSE，事件至少包括：
 
 响应包含 Scope Profile、runtime context、related scopes、`skill_refs`、已发布且可访问的 `skill_cards`、capability readiness、confirmed memory/candidates、reports、cases 和当前 target snapshots。service 旧工作台接口若保留，只能作为该契约的 compatibility adapter。
 
-旧分段式“单独分析、单独计划、独立执行”接口不再是权威方向；兼容实现只能转发到 session message/action/run 契约，不得形成第二套 Agent API。
+现有分步调用仍用于真实 CPU 演练。新客户端采用目标契约前，先核对部署版本已注册的路由。
 
 ---
 
-
-## 9. WebSocket 演进（P2 目标态）
-
-> **注意**：WebSocket 作为 P2 目标态，P0 阶段统一使用 HTTP 轮询。
-
-**P2 目标态设计**（后续迭代）：
-
-```
-/ws/arthas/session/{session_id}    Arthas 长命令输出
-/ws/profile/tasks/{task_id}        采样任务日志
-/ws/pod/terminal/{session_id}      Pod 终端交互
-/ws/diagnosis/stream/{run_id}      诊断执行实时输出
-```
-
-**降级策略**：浏览器不支持 WebSocket 时回退到 HTTP 轮询。
-
-**P0 轮询接口**：
-
-| 场景 | 接口 | 间隔 |
-|------|------|------|
-| 诊断执行状态 | `GET /api/diagnosis/runs/{run_id}/status` | 2秒 |
-| 任务执行状态 | `GET /api/tasks/{task_id}/status` | 3秒 |
-| 连接健康检查 | `GET /api/arthas/connections/{id}/health` | 30秒 |
-
----
-
-## 10. 统一错误码体系
-
-### 10.1 错误码格式
-
-```json
-{
-  "success": false,
-  "error": {
-    "code": 2001,
-    "message": "诊断能力不存在",
-    "detail": "capability_id=999 not found"
-  }
-}
-```
-
-### 10.2 错误码分类
-
-| 范围 | 类别 | 说明 |
-|------|------|------|
-| 1xxx | 认证/授权错误 | 登录、权限、Token |
-| 2xxx | 业务逻辑错误 | 数据不存在、状态冲突、参数校验 |
-| 3xxx | 外部依赖错误 | K8s API、kubectl、Arthas |
-| 4xxx | 系统内部错误 | 数据库、文件系统、网络 |
-
-### 10.3 错误码明细
-
-#### 1xxx 认证/授权
-
-| 错误码 | HTTP | 说明 |
-|--------|------|------|
-| 1001 | 401 | 未登录或 Token 过期 |
-| 1002 | 403 | 无权限访问该资源 |
-| 1003 | 401 | 用户名或密码错误 |
-| 1004 | 403 | 非管理员无权访问管理接口 |
-
-#### 2xxx 业务逻辑
-
-| 错误码 | HTTP | 说明 |
-|--------|------|------|
-| 2001 | 404 | 资源不存在（连接/能力/任务） |
-| 2002 | 400 | 参数校验失败 |
-| 2003 | 409 | 状态冲突（如连接未就绪时执行诊断） |
-| 2004 | 400 | 重复操作（如连接已存在） |
-| 2005 | 404 | Pod 不存在或不可达 |
-| 2006 | 400 | Arthas 未启动或未就绪 |
-| 2007 | 400 | 诊断能力参数错误 |
-| 2008 | 409 | 任务正在执行中，无法重复提交 |
-
-#### 3xxx 外部依赖
-
-| 错误码 | HTTP | 说明 |
-|--------|------|------|
-| 3001 | 502 | K8s API 调用失败 |
-| 3002 | 502 | kubectl 执行失败 |
-| 3003 | 502 | Arthas HTTP 调用失败 |
-| 3004 | 504 | 外部依赖超时 |
-| 3005 | 502 | LLM API 调用失败 |
-
-#### 4xxx 系统内部
-
-| 错误码 | HTTP | 说明 |
-|--------|------|------|
-| 4001 | 500 | 数据库操作失败 |
-| 4002 | 500 | 文件系统错误 |
-| 4003 | 500 | 内部服务异常 |
-| 4004 | 503 | 服务不可用（如正在维护） |
-
----
-
-**文档结束**
+接入时核对[会话实现](../../api/agent.py)与[会话契约测试](../../tests/test_agent_harness_api_contract.py)。分步调用示例见[真实 CPU 演练](../release/cpu-e2e-runbook.md)。

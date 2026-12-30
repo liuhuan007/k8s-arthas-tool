@@ -12,6 +12,17 @@
 
 > **MVP 阶段范围（2026-07-25）**：当前建设以 [`MVP_ARCHITECTURE.md`](../MVP_ARCHITECTURE.md) 与 [`specs/release-baseline.md`](release-baseline.md) 为权威。MVP 采用**单编排器**（确定性单 Agent / builtin runtime），不引入多智能体；Diagnosis Role 并行委派、协作组、incident 跨 scope 协作属 P1+ 非目标。本文 [§3.5](15-intelligent-diagnosis-agent-platform.md#35-diagnosis-role-framework-与-model-gateway) “P0 按确定性规则顺序路由，P1 再引入并行角色委派” 即此意。live MCP 默认启用、完整知识图谱、记忆自动晋升等均不在 MVP 范围，详见 [`MVP_ARCHITECTURE.md`](../MVP_ARCHITECTURE.md) [§2.3](15-intelligent-diagnosis-agent-platform.md#23-agent-facing-capability-reference) / [§6](15-intelligent-diagnosis-agent-platform.md#6-mcp-与平台能力消费边界)。
 
+## 怎样复核一次诊断
+
+| 问题 | 先查哪份记录 | 判断边界 |
+|---|---|---|
+| 诊断是否指向正确服务 | 会话范围、目标快照、版本和时间窗口 | 名称相同不能证明实例相同 |
+| 哪些动作真的执行过 | 已确认动作、运行编号、执行终态、工件摘要 | 计划或模型消息不能代替运行记录 |
+| 哪些结论可以采信 | 原始证据、相反信号、未决项与报告版本 | 样本不足时保留假设，不确认根因 |
+| 处置是否有效 | 外部变更引用、[Pod 复测](../references/incident-review.md)、[服务复测](../references/service-review.md) | 服务恢复与 JVM 信号消退分别评估 |
+
+当前交付边界见[单实例架构](../MVP_ARCHITECTURE.md)。下文包括目标态的能力消费、记忆、页面和接口设计。调用方以[已注册接口](07-api-design.md)为起点。角色运行时的实际验收见[单角色记录](../release/agentscope-single-role-completion-audit.md)。
+
 ## 术语决策：DiagnosisRole 与 Delegation Task
 
 平台不再使用 Expert/专家作为领域本体，统一采用以下目标命名：
@@ -1675,7 +1686,7 @@ P0 完成后应满足：
 | [`docs/specs/06-data-model.md`](06-data-model.md) | 后续只需补充 `data/memory` 文件索引和可选 `memory_file_index`，不在 P0 新增复杂记忆表 |
 | [`docs/specs/07-api-design.md`](07-api-design.md) | 已补充 scope-centered Agent Session API、action confirmation 和 run_id 契约 |
 | [`docs/specs/08-frontend-design.md`](08-frontend-design.md) | 已补充服务诊断 Agent 工作台、诊断时间线和证据卡片交互 |
-| [`docs/specs/release-baseline.md`](release-baseline.md) | 当前交付门禁、实现状态与 [Phase 6.5](release-baseline.md) 发布基线 |
+| [`docs/specs/release-baseline.md`](release-baseline.md) | 当前交付门禁、实现状态与 [可交付基线](release-baseline.md) 发布基线 |
 
 ---
 

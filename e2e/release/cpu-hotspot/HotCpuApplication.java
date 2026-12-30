@@ -1,6 +1,6 @@
 package com.example;
 
-/** Predictable single-process CPU hotspot for the Phase 6.5 real release gate. */
+/** Predictable single-process CPU hotspot for the real CPU release gate. */
 public final class HotCpuApplication {
     private HotCpuApplication() {}
 

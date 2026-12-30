@@ -1,5 +1,7 @@
 # 主动式诊断 — 任务对账与增量任务
 
+> 历史记录，保留当时的判断和验收依据。当前功能见[文档导航](../README.md)，最新实测见[验收记录](../plans/2026-12-28-arthas-reliability-verification.md)。
+
 > **文档定位**：本文**不替代** [`docs/plans/2026-11-22-proactive-diagnosis-architecture-and-tasks.md`](2026-11-22-proactive-diagnosis-architecture-and-tasks.md)（下称“11-22 任务书”），而是在它之上做两件事：① 对照当前代码逐项核对任务完成状态；② 补充它尚未覆盖的增量任务。五层架构与 Agent / 大模型 / 人工确认职责表以 11-22 任务书为准，本文只追加约束。
 > **范围**：方案 A（任务全部落在 [`docs/MVP_ARCHITECTURE.md`](../MVP_ARCHITECTURE.md) 非目标线以内）。主干为“收口现有链路”；大模型取证提议仅二期借用有界的一小块；常驻轻量采样与其余非目标进入后续门禁清单（[§5](2026-11-23-proactive-diagnosis-status-and-delta.md#5-门禁与边界依据-agentsmd-与-mvp-非目标)）。
 > **本文只做设计与任务拆解，不改运行时代码，不生成测试代码。**

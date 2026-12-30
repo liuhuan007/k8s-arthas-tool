@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Print the Phase 6.5 release preflight as a safe JSON or text summary."""
+"""Print the release preflight as a safe JSON or text summary."""
 
 from __future__ import annotations
 
@@ -87,7 +87,7 @@ def build_report(
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description="Phase 6.5 release preflight")
+    parser = argparse.ArgumentParser(description="Release preflight")
     parser.add_argument("--json", action="store_true", help="emit compact JSON")
     parser.add_argument(
         "--inspect-only",

@@ -1,8 +1,8 @@
-# [Phase 6.5](../specs/release-baseline.md) 发布运行手册
+# [可交付基线](../specs/release-baseline.md) 发布运行手册
 
 ## 1. 支持边界
 
-[Phase 6.5](../specs/release-baseline.md) 的正式发布基线为 Python 3.11+、Flask、SQLite、单实例。默认角色运行时为 `builtin`；`agentscope` 仅是同进程、显式选择的单诊断角色分析运行时，版本必须精确为 `agentscope==2.0.4.post1`。
+[可交付基线](../specs/release-baseline.md) 的正式发布基线为 Python 3.11+、Flask、SQLite、单实例。默认角色运行时为 `builtin`；`agentscope` 仅是同进程、显式选择的单诊断角色分析运行时，版本必须精确为 `agentscope==2.0.4.post1`。
 
 本版本只支持空库重建，不支持旧库迁移、原位升级、启动期 `ALTER TABLE`、reconcile 或 backfill。部署只支持一个应用进程/Pod，不支持 HA、多副本、共享 SQLite、HPA、多 worker、AgentScope Team 或隔离 Worker。
 
