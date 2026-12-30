@@ -122,7 +122,7 @@ def delivery_allowed(database, root, path, tasks, task_id, user):
     return all(access.allows(task) for task in current)
 
 
-def open_verified(database, root, path, tasks, *, preview=False, window=None):
+def open_verified(database, root, path, tasks, *, preview=False, window=None, require_receipt=False):
     """Return an immutable copy when integrity metadata exists."""
     expected = []
     for task in tasks:
@@ -132,6 +132,8 @@ def open_verified(database, root, path, tasks, *, preview=False, window=None):
         if artifact[1]:
             expected.append(artifact[1])
         files = receipt_files(database, root, task)
+        if require_receipt and not files:
+            raise ArtifactMismatch("missing publication receipt")
         if files:
             relative = path.relative_to(Path(root).resolve()).as_posix()
             if relative not in files:

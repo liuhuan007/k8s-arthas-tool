@@ -51,7 +51,7 @@ document.addEventListener('DOMContentLoaded', function() {
 <script src="js/app-terminal.js"></script>
 <script src="js/components/monitor.js"></script>
 <script src="js/components/profiler.js?v=20261229a"></script>
-<script src="js/components/sampling-history.js?v=20261229a"></script>
+<script src="js/components/sampling-history.js?v=20261230b"></script>
 <script src="js/components/filebrowser.js?v=20261228b"></script>
 <script src="js/components/clusters.js"></script>
 <script src="js/components/diagnose.js?v=20260411"></script>
@@ -61,7 +61,7 @@ document.addEventListener('DOMContentLoaded', function() {
 
 <!-- 应用入口 -->
 <script src="js/core/runtime-health.js?v=20261228b"></script>
-<script src="js/app-ui.js?v=20261230f"></script>
+<script src="js/app-ui.js?v=20261230g"></script>
 <script src="js/app.js?v=20261228b"></script>
 
 <!-- ✅ 新增: 统一状态管理 -->
@@ -1220,7 +1220,7 @@ document.addEventListener('DOMContentLoaded', function() {
               <select class="fs" id="pfFmt">
                 <option value="html">flamegraph — 交互式火焰图 HTML（推荐）</option>
                 <option value="jfr">jfr — async-profiler JFR 格式（JMC 打开）</option>
-                <option value="collapsed">collapsed — 折叠栈文本</option>
+                <option value="collapsed">collapsed — 折叠栈文本（CPU 热点摘要）</option>
                 <option value="md">md — Markdown 报告（AI 友好）</option>
               </select>
             </div>
@@ -1335,6 +1335,7 @@ document.addEventListener('DOMContentLoaded', function() {
               <button type="button" id="pfRecoveryBtn" class="ib" style="display:none" onclick="openSamplingHistory()">查看采样历史</button>
               <span id="pfInfoDownloadWrap" style="display:none"><button id="pfInfoDownloadBtn" class="btn btn-dl" style="padding:3px 10px;font-size:11px;cursor:pointer">↓ 下载结果</button></span>
             </div>
+            <div id="pfCpuSummary" role="status" hidden></div>
           </div>
           <!-- Log panel -->
           <div id="pfl-panel-log" style="flex:1;overflow-y:auto;padding:10px 14px;font-size:12px;line-height:1.8">

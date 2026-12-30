@@ -404,3 +404,82 @@ def test_sampling_never_rebuilds_stale_connection_or_uses_wrong_container(sample
         with server.app.test_request_context("/", json=dict(conn_id="opaque", container="sidecar")):
             assert server.start_profiler.__wrapped__()[1] == 409
     runner.assert_not_called()
+
+
+def _cpu_result(sample, stacks, event="cpu"):
+    from services.profiler_artifacts import publish
+    user, task_id, path, db = sample
+    path = path.with_suffix(".collapsed")
+    path.write_bytes(stacks)
+    db.update("profiler_tasks", dict(status="running", format="collapsed", mode="profiler", event=event),
+              "id=?", (task_id,))
+    task = db.fetch_one("SELECT * FROM profiler_tasks WHERE id=?", (task_id,))
+    publish(db, server.OUTPUT_DIR, task, str(path), [], "done", task["created_at"])
+    return task_id, path
+
+
+def _summary(task_id):
+    return server.app.make_response(server.cpu_summary.__wrapped__(task_id))
+
+
+@pytest.mark.parametrize("count,quality", [(19, "sparse"), (99, "sparse"), (100, "candidate")])
+def test_cpu_summary_sample_boundary(sample, count, quality):
+    task_id, _ = _cpu_result(sample, f"root;app.Run.hot {count}\n".encode())
+    response = _summary(task_id)
+    assert response.status_code == 200 and response.cache_control.no_store
+    data = response.json
+    assert data["quality"] == quality and data["total_samples"] == count
+    assert data["minimum_samples"] == 100 and data["methods"][0]["method"] == "app.Run.hot"
+    assert data["task_id"] == task_id and data["pod"] == "demo"
+    assert "output_path" not in data
+
+
+def test_cpu_summary_sparse_synthetic_distribution(sample):
+    stacks = "root;hot 2\n" + "".join(f"root;m{i} 1\n" for i in range(17))
+    task_id, _ = _cpu_result(sample, stacks.encode())
+    data = _summary(task_id).json
+    assert data["quality"] == "sparse" and data["methods"][0]["percent"] == 10.53
+    assert len(data["methods"]) == 3
+
+
+def test_cpu_summary_integrity_and_authorization(sample):
+    user, _, _, db = sample
+    task_id, path = _cpu_result(sample, b"root;hot 110")
+    path.write_bytes(b"root;bad 110")
+    assert _summary(task_id).status_code == 409
+    db.delete("user_namespaces", "user_id=?", (user.id,))
+    assert _summary(task_id).status_code == 403
+
+
+def test_cpu_summary_rejects_other_event_and_invalid_data(sample):
+    task_id, _ = _cpu_result(sample, b"root;wait 200", "wall")
+    assert _summary(task_id).status_code == 415
+    task_id, _ = _cpu_result(sample, b"sensitive-invalid-line")
+    result = _summary(task_id)
+    assert result.status_code == 422 and b"sensitive" not in result.data
+
+
+def test_cpu_summary_no_receipt_or_pending_task(sample):
+    _, task_id, path, db = sample
+    path = path.with_suffix(".collapsed")
+    path.write_text("root;hot 110")
+    db.update("profiler_tasks", dict(format="collapsed", event="cpu", output_path=str(path)),
+              "id=?", (task_id,))
+    assert _summary(task_id).status_code == 409
+    db.update("profiler_tasks", dict(status="running"), "id=?", (task_id,))
+    assert _summary(task_id).status_code == 409
+
+
+@pytest.mark.parametrize("payload,expected", [
+    (b"root;[unknown] 101", "unresolved"),
+    (b"root;a 20\nroot;b 20\nroot;c 20\nroot;d 20\nroot;e 20", "candidate"),
+    (b"root;a 19999\nroot;b 19999\nroot;c 19999\nroot;d 19999\nroot;e 19999\nroot;f 5", "distributed"),
+])
+def test_cpu_summary_classifies_before_rounding(sample, payload, expected):
+    task_id, _ = _cpu_result(sample, payload)
+    assert _summary(task_id).json["quality"] == expected
+
+
+def test_cpu_summary_refuses_partial_ranking(sample):
+    task_id, _ = _cpu_result(sample, b"root;a 100\n" + b" " * (2 * 1024 * 1024))
+    assert _summary(task_id).status_code == 413

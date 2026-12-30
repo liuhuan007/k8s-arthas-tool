@@ -5625,11 +5625,66 @@ async function gcDownload() {
 }
 
 // 更新任务信息面板
+// A detached status node also invalidates an in-flight response on task switch.
+async function showCpuSummary(host, taskId) {
+  if (!host || (taskId && host.dataset.taskId === taskId)) return;
+  host.replaceChildren();
+  host.hidden = !taskId;
+  host.dataset.taskId = taskId || '';
+  if (!taskId) return;
+  const status = document.createElement('div');
+  status.style.cssText = 'margin-top:6px;overflow-wrap:anywhere;max-height:145px;overflow:auto;color:var(--tx)';
+  status.textContent = '正在读取 CPU 样本…';
+  host.append(status);
+  try {
+    const response = await fetch(API + '/profile/' + encodeURIComponent(taskId) + '/cpu-summary', {credentials:'include'});
+    const data = await response.json();
+    if (!status.isConnected) return;
+    if (!response.ok) throw new Error(data.error || '无法读取摘要');
+    if (data.task_id !== taskId) throw new Error('任务已切换');
+    const labels = {
+      sparse: ['样本不足', '先核实请求量和异常时段，当前样本无法确认或排除热点。'],
+      unresolved: ['首位栈帧未解析', '请检查符号解析结果，再判断热点。'],
+      candidate: ['热点候选', '对照同期线程、GC 和请求量，单凭占比无法确定根因。'],
+      distributed: ['样本分散', '首位方法自身占比低于 ' + data.minimum_percent + '%，请结合 CPU 用量检查调用链。']
+    };
+    const [title, hint] = labels[data.quality];
+    const details = document.createElement('details');
+    const summary = document.createElement('summary');
+    summary.style.cssText = 'cursor:pointer;color:var(--a)';
+    summary.textContent = title + ' · ' + data.total_samples +
+      (data.quality === 'sparse' ? ' / ' + data.minimum_samples : '') + ' 个样本 · 查看方法自身占比';
+    details.append(summary);
+    const line = text => {
+      const row = document.createElement('div');
+      row.textContent = text;
+      details.append(row);
+    };
+    line([data.cluster, data.namespace, data.pod].join('/') + ' · 未解析 ' + data.unresolved_samples + ' 个样本');
+    for (const item of data.methods) line(item.percent + '% · ' + item.samples + ' 个 · ' + item.method);
+    status.replaceChildren(details, hint);
+  } catch (err) {
+    if (!status.isConnected) return;
+    const retry = document.createElement('button');
+    retry.type = 'button';
+    retry.className = 'ib';
+    retry.textContent = '重试摘要';
+    retry.onclick = () => {
+      delete host.dataset.taskId;
+      showCpuSummary(host, taskId);
+    };
+    status.replaceChildren('CPU 摘要不可用 · ' + err.message + ' ', retry);
+  }
+}
+
 function updatePfTaskInfo() {
   const panel = document.getElementById('pfTaskInfo');
   if (!panel) return;
   panel.style.display = 'block';
   const info = _pfTaskInfo || {};
+
+  showCpuSummary(document.getElementById('pfCpuSummary'),
+    info.status === 'completed' && info.event === 'cpu' && info.outputFile?.endsWith('.collapsed') ? info.taskId : null);
 
   // Status dot
   const dot = document.getElementById('pfStatusDot');
@@ -5728,6 +5783,7 @@ function updatePfTaskInfo() {
 
 // 隐藏任务信息面板
 function hidePfTaskInfo() {
+  showCpuSummary(document.getElementById('pfCpuSummary'), null);
   const panel = document.getElementById('pfTaskInfo');
   if (panel) panel.style.display = 'none';
   _pfTaskInfo = { type: '-', event: '-', duration: 0, status: '-' };

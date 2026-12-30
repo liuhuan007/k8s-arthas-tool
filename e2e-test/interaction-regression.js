@@ -357,8 +357,9 @@ async function run() {
       await route('profile/start',{ok:true,task_id:'qa-cpu',connection_id:id});
       let finished=false;
       await p.route('**/api/profile/qa-cpu',r=>r.fulfill({json:{
-        status:finished?'completed':'running',duration:60,progress:finished?100:25
+        status:finished?'completed':'running',event:'cpu',output_file:finished?'qa-cpu.collapsed':null,duration:60,progress:finished?100:25
       }}));
+      await p.selectOption('#pfFmt','collapsed');
       await p.fill('#pfDurNum','60');
       await p.click('#pfBtn');
       await expect(p.locator('#pfInfoStatus')).toHaveText('采样中');
@@ -366,6 +367,10 @@ async function run() {
       finished=true;
       await expect(p.locator('#pfInfoStatus')).toHaveText('已完成',{timeout:6500});
       await expect(p.locator('#pfBtn')).toBeEnabled();
+      const summary = p.locator('#pfCpuSummary');
+      await expect(summary).toContainText('样本不足 · 19 / 100');
+      await summary.locator('summary').click();
+      await expect(summary).toContainText('10.53% · 2 个 · app.Run.hot');
       await capture('sampling-complete');
     });
     await check('sampling-cancel-pending', async()=>{
@@ -379,6 +384,7 @@ async function run() {
           message:'Java <Sample> diagnostic'}});
       });
       await p.click('#pfBtn');
+      await expect(p.locator('#pfCpuSummary')).toBeHidden();
       await expect.poll(()=>polls).toBe(1);
       p.once('dialog',dialog=>dialog.accept());
       await p.getByRole('button',{name:'中断采样',exact:true}).click();

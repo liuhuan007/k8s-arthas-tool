@@ -1943,21 +1943,66 @@ def cancel_profiler_task(task_id: str):
 @login_required
 def download_profiler_result(task_id: str):
     """下载采样结果文件"""
+    return _profile_result(task_id, summary=False)
+
+
+@app.get('/api/profile/<task_id>/cpu-summary')
+@login_required
+def cpu_summary(task_id: str):
+    response = app.make_response(_profile_result(task_id, summary=True))
+    response.headers["Cache-Control"] = "private, no-store"
+    return response
+
+
+def _profile_result(task_id, *, summary):
     task = db.fetch_one(ARTIFACT_QUERY + " WHERE pt.id = ?", (task_id,))
     if not task:
         return jsonify({"error": "任务不存在"}), 404
     if not ProfilerAccess(current_user).allows(task):
         return jsonify({"error": "无权限"}), 403
     if task["status"] != "completed":
-        return jsonify({"error": "任务未完成"}), 400
+        return jsonify({"error": "任务未完成"}), 409 if summary else 400
     try:
         path = artifact_path(OUTPUT_DIR, task)
     except ValueError:
         return managed_path_forbidden_response()
     if path:
+        if summary:
+            return _cpu_summary_response(path, task)
         return _deliver_profile(path, [task], task_id)
 
     return jsonify({"error": "采样结果文件不存在，可能文件已被清理或下载失败"}), 404
+
+
+def _cpu_summary_response(path, task):
+    from services.audit_service import AuditService
+    from services.evidence_parsers.cpu_profile import SUMMARY_MAX_BYTES, ProfileTooLarge, cpu_summary_facts
+
+    if (task.get("event") != "cpu" or task.get("format") != "collapsed"
+            or path.suffix.lower() != ".collapsed" or task.get("mode") not in ("profiler", "cpu")):
+        return jsonify(error="仅支持 CPU 折叠栈，请下载原始文件查看"), 415
+    try:
+        if path.stat().st_size > SUMMARY_MAX_BYTES:
+            raise ProfileTooLarge
+        with open_verified(db, OUTPUT_DIR, path, [task], require_receipt=True) as stream:
+            result = cpu_summary_facts(stream.read(SUMMARY_MAX_BYTES + 1))
+    except ArtifactMismatch:
+        return jsonify(error="采样文件缺少发布凭据或内容不符，无法生成摘要"), 409
+    except ProfileTooLarge:
+        return jsonify(error="折叠栈超过在线分析上限，请下载完整文件分析"), 413
+    except (ValueError, OverflowError):
+        return jsonify(error="折叠栈数据无效或没有有效样本，无法判断热点"), 422
+    except SnapshotUnavailable:
+        return jsonify(error="临时空间不足，无法读取采样快照"), 507
+    except OSError:
+        return jsonify(error="采样文件不可用"), 404
+    if not delivery_allowed(db, OUTPUT_DIR, path, [task], task["id"], current_user):
+        return jsonify(error="采样任务或访问权限已变化，请刷新"), 403
+    AuditService.log_diagnostic_operation(current_user.id, "profiler_cpu_summary", task["id"], path.name)
+    return jsonify(
+        **result, task_id=task["id"], pod=task["pod_name"], cluster=task["cluster_name"],
+        namespace=task["namespace"], created_at=task["created_at"], duration=task["duration"],
+    )
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
