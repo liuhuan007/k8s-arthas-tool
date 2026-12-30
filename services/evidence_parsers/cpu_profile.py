@@ -281,3 +281,36 @@ __all__ = [
     "parse_collapsed_file",
     "parse_collapsed_stacks",
 ]
+
+
+# Bound interactive analysis separately from offline ingestion. Never rank a truncated profile.
+SUMMARY_MAX_BYTES = 2 * 1024 * 1024
+
+
+class ProfileTooLarge(ValueError):
+    pass
+
+
+def cpu_summary_facts(data: bytes) -> Dict[str, Any]:
+    if (len(data) > SUMMARY_MAX_BYTES or data.count(b";") > 150_000
+            or data.count(b"\n") + data.count(b"\r") > 30_000):
+        raise ProfileTooLarge
+    profile = parse_collapsed_stacks(data.decode("utf-8"), event="cpu", top_n=3)
+    lead = profile.top_self_methods[0]
+    if profile.total_samples < MIN_HOTSPOT_SAMPLES:
+        quality = "sparse"
+    elif lead.method.startswith(_UNRESOLVED_PREFIX):
+        quality = "unresolved"
+    elif lead.samples * 100 >= profile.total_samples * MIN_HOTSPOT_SELF_PERCENT:
+        quality = "candidate"
+    else:
+        quality = "distributed"
+    return {
+        "total_samples": profile.total_samples,
+        "minimum_samples": MIN_HOTSPOT_SAMPLES,
+        "minimum_percent": MIN_HOTSPOT_SELF_PERCENT,
+        "unresolved_samples": profile.unresolved_samples,
+        "quality": quality,
+        "methods": [dict(item.to_dict(), method=item.method[:240]) for item in profile.top_self_methods
+                    if item.samples > 0],
+    }

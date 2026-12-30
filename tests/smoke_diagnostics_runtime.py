@@ -202,6 +202,15 @@ def run(root):
                               connection_id="qa/orders/orders-1", status="running", **target))
                     sample = db.fetch_one("SELECT * FROM profiler_tasks WHERE id='qa-sample'")
                     publish(db, artifact.parent, sample, str(artifact), [], "sample", sample["created_at"])
+                    cpu_file = artifact.parent / "qa-cpu.collapsed"
+                    cpu_file.write_text("root;app.Run.hot 2\n" + "".join(f"root;m{i} 1\n" for i in range(17)), encoding="utf-8")
+                    cpu_target = dict(target, pod_name="orders-2")
+                    db.insert("connections", dict(id="qa/orders/orders-2", owner_user_id=1, **cpu_target))
+                    db.insert("profiler_tasks", dict(id="qa-cpu", user_id=1, type="profiler", mode="profiler",
+                              format="collapsed", event="cpu", duration=60, connection_id="qa/orders/orders-2",
+                              status="running", **cpu_target))
+                    cpu = db.fetch_one("SELECT * FROM profiler_tasks WHERE id='qa-cpu'")
+                    publish(db, artifact.parent, cpu, str(cpu_file), [], "cpu", cpu["created_at"])
                     project = Path(__file__).resolve().parents[1]
                     import multiprocessing
                     child = multiprocessing.get_context("spawn").Process(target=interrupted_worker)

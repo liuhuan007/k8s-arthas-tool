@@ -34,7 +34,11 @@
 
 ## 4. 采样与工件
 
-[工作台路由](../../server.py)提供 `POST /api/profile/start`、`GET /api/profile/<task_id>`、`POST /api/profile/<task_id>/cancel` 和 `GET /api/profile/<task_id>/download`。查询历史用 `GET /api/profile/tasks`，可按 `conn_id` 筛选。预览通过下载路径附加 `?preview=1`，只支持指定文本格式。
+[工作台路由](../../server.py)提供 `POST /api/profile/start`、`GET /api/profile/<task_id>`、`POST /api/profile/<task_id>/cancel` 和 `GET /api/profile/<task_id>/download`。查询历史用 `GET /api/profile/tasks`，可按 `conn_id` 筛选。
+
+`GET /api/profile/<task_id>/cpu-summary` 仅分析已完成且发布凭据校验通过的 CPU 折叠栈，返回目标、样本质量、未解析数量及前三个方法的自身占比。权限失效返回 403，未完成或凭据不符返回 409，超过在线预算（2 MiB、15 万个分号、3 万个换行控制字符）返回 413，格式不支持返回 415，无有效样本返回 422。响应禁止缓存。
+
+预览通过下载路径附加 `?preview=1`，只支持指定文本格式。
 
 [采样任务蓝图](../../api/profiler.py)以 `/api/profiler/tasks` 为前缀，分别处理创建、启动、停止、查询和 `POST /<task_id>/recovery`。两个前缀不可直接替换。恢复需检查回执，不能仅修改客户端状态。
 

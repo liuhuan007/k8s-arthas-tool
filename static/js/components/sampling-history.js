@@ -478,6 +478,8 @@ const SamplingHistory = (() => {
               <span class="sh-detail-value sh-mono sh-file">${esc(t.file_name || t.output_path || '—')}</span>
             </div>` : ''}
           </div>
+          ${t.status === 'completed' && t.has_file && event === 'cpu' && t.file_name?.endsWith('.collapsed')
+            ? '<div role="status"><button class="sh-btn-action" data-cpu-summary="' + esc(t.id) + '">查看 CPU 热点摘要</button></div>' : ''}
           <div class="sh-detail-actions">
             ${t.can_inspect_recovery ? `<button class="sh-btn-action" data-inspect="${esc(t.id)}">核实原 JVM</button>
               <span class="sh-detail-value" role="status">未确认采样结束。核实只查询状态，不会停止采样。</span>` : ''}
@@ -841,6 +843,13 @@ const SamplingHistory = (() => {
         _expandedId = _expandedId === taskId ? null : taskId;
         render();
       });
+    });
+
+    _root.querySelectorAll('[data-cpu-summary]').forEach(btn => {
+      btn.onclick = e => {
+        e.stopPropagation();
+        window.showCpuSummary(btn.parentElement, btn.dataset.cpuSummary);
+      };
     });
 
     // Download buttons
