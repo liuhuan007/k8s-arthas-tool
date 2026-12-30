@@ -8,15 +8,15 @@
 
 ---
 
-> **MVP 阶段范围（2026-07-25）**：当前建设以 `MVP_ARCHITECTURE.md` 与 `specs/phase65-release-baseline.md` 为权威。本文“全链路智能诊断平台”为长期目标视角；MVP 仅交付五步核心闭环（问题识别 → 意图识别 → 任务分发 → 诊断执行 → 结果汇总），采用单编排器（非多智能体），单实例 / 空库重建 / fail closed。文中多智能体、Diagnosis Role 并行委派、完整知识图谱、live MCP 默认启用等内容属 P1+ 非目标，详见 `MVP_ARCHITECTURE.md` §6。
+> **MVP 阶段范围（2026-07-25）**：当前建设以 [`MVP_ARCHITECTURE.md`](../MVP_ARCHITECTURE.md) 与 [`specs/release-baseline.md`](release-baseline.md) 为权威。本文“全链路智能诊断平台”为长期目标视角；MVP 仅交付五步核心闭环（问题识别 → 意图识别 → 任务分发 → 诊断执行 → 结果汇总），采用单编排器（非多智能体），单实例 / 空库重建 / fail closed。文中多智能体、Diagnosis Role 并行委派、完整知识图谱、live MCP 默认启用等内容属 P1+ 非目标，详见 [`MVP_ARCHITECTURE.md`](../MVP_ARCHITECTURE.md) [§6](../MVP_ARCHITECTURE.md#6-后续暂不实施的能力非目标)。
 
 ## 0. 权威边界
 
 本文只负责**平台定位、目标用户、总体架构、产品与模块边界、菜单/工作台关系、阶段范围和非功能通信策略**。
 
-- Agent Harness 与诊断域契约以 `15-intelligent-diagnosis-agent-platform.md` 为权威。
-- Skill、Workflow DSL、Capability Gateway、SafetyGate 集成与能力治理以 `12-skill-registry-workflow-engine-gateway.md` 为权威。
-- 高级人工诊断、场景执行、诊断角色工具回退、结果与执行历史以 `03-diagnosis-center.md` 为权威。
+- Agent Harness 与诊断域契约以 [`15-intelligent-diagnosis-agent-platform.md`](15-intelligent-diagnosis-agent-platform.md) 为权威。
+- Skill、Workflow DSL、Capability Gateway、SafetyGate 集成与能力治理以 [`12-skill-registry-workflow-engine-gateway.md`](12-skill-registry-workflow-engine-gateway.md) 为权威。
+- 高级人工诊断、场景执行、诊断角色工具回退、结果与执行历史以 [`03-diagnosis-center.md`](03-diagnosis-center.md) 为权威。
 - 本文不定义 `DiagnosisScope`、诊断角色路由、Evidence Schema、报告版本或 Skill DSL，只说明这些能力在总体架构中的位置。
 
 ---
@@ -89,20 +89,20 @@
 
 | 层级 | 模块 | 职责 | P0/P1/P2 |
 |------|------|------|----------|
-| 前端入口 | `static/index.html`、`static/js/app-ui.js`、`static/css/app.css` | 诊断工作台、连接面板、监控页、终端 | P0 |
-| Flask 主应用 | `server.py` | REST API、静态页路由、认证 | P0 |
+| 前端入口 | [`static/index.html`](../../static/index.html)、[`static/js/app-ui.js`](../../static/js/app-ui.js)、[`static/css/app.css`](../../static/css/app.css) | 诊断工作台、连接面板、监控页、终端 | P0 |
+| Flask 主应用 | [`server.py`](../../server.py) | REST API、静态页路由、认证 | P0 |
 | Blueprint API | `api/*.py` | 登录、用户、集群、审计、AI、MCP、性能诊断、任务中心 | P0 |
-| 核心执行层 | `backend/core/kubectl.py` | kubectl exec/cp/port-forward | P0 |
-| Arthas 连接层 | `backend/core/arthas_agent.py`、`backend/core/arthas_client.py`、`backend/core/connection.py`、`backend/core/pod_connection.py` | Agent 生命周期、HTTP API、Pod 连接、连接复用 | P0 |
-| 连接状态管理 | `backend/core/connection_state.py` | 连接状态机、TTL 清理、健康检查 | P0 |
-| 诊断能力 | `backend/core/diagnosis_capabilities.py`、`backend/core/arthas_executor.py` | 能力目录、统一执行器 | P0 |
-| **Skill Registry** | `services/skill_registry.py` | Skill导入、校验、版本、发布 | **P0** |
+| 核心执行层 | [`backend/core/kubectl.py`](../../backend/core/kubectl.py) | kubectl exec/cp/port-forward | P0 |
+| Arthas 连接层 | [`backend/core/arthas_agent.py`](../../backend/core/arthas_agent.py)、[`backend/core/arthas_client.py`](../../backend/core/arthas_client.py)、[`backend/core/connection.py`](../../backend/core/connection.py)、[`backend/core/pod_connection.py`](../../backend/core/pod_connection.py) | Agent 生命周期、HTTP API、Pod 连接、连接复用 | P0 |
+| 连接状态管理 | [`backend/core/connection_state.py`](../../backend/core/connection_state.py) | 连接状态机、TTL 清理、健康检查 | P0 |
+| 诊断能力 | [`backend/core/diagnosis_capabilities.py`](../../backend/core/diagnosis_capabilities.py)、[`backend/core/arthas_executor.py`](../../backend/core/arthas_executor.py) | 能力目录、统一执行器 | P0 |
+| **Skill Registry** | [`services/skill_registry.py`](../../services/skill_registry.py) | Skill导入、校验、版本、发布 | **P0** |
 | **Workflow Engine** | `services/skill_orchestrator.py` | DSL步骤编排、执行引擎 | **P0** |
-| **Capability Gateway** | `services/agent_tool_gateway.py`（历史实现名） | 能力注册、受控暴露、授权、可用性过滤和执行交接 | **P0** |
-| 采样工作流 | `backend/core/profiler.py` | profiler/JFR/thread dump/heap dump | P1 |
-| Pod 监控 | `backend/pod_monitor.py` | CPU/内存/进程/网络采集 | P1 |
-| 认证授权 | `models/user.py`、`services/auth_service.py`、`services/authorization_service.py`、`services/audit_service.py` | 用户、角色、集群授权、审计 | P0 |
-| 数据库 | `arthas.db`、`models/db.py` | SQLite 本地元数据 | P0 |
+| **Capability Gateway** | [`services/agent_tool_gateway.py`](../../services/agent_tool_gateway.py)（历史实现名） | 能力注册、受控暴露、授权、可用性过滤和执行交接 | **P0** |
+| 采样工作流 | [`backend/core/profiler.py`](../../backend/core/profiler.py) | profiler/JFR/thread dump/heap dump | P1 |
+| Pod 监控 | [`backend/pod_monitor.py`](../../backend/pod_monitor.py) | CPU/内存/进程/网络采集 | P1 |
+| 认证授权 | [`models/user.py`](../../models/user.py)、[`services/auth_service.py`](../../services/auth_service.py)、[`services/authorization_service.py`](../../services/authorization_service.py)、[`services/audit_service.py`](../../services/audit_service.py) | 用户、角色、集群授权、审计 | P0 |
+| 数据库 | `arthas.db`、[`models/db.py`](../../models/db.py) | SQLite 本地元数据 | P0 |
 
 ### 2.2 总体架构图
 
@@ -310,7 +310,7 @@
 └── 模型配置
 ```
 
-> **注意**：连接相关能力（终端、Pod监控、文件下载、采样工具、Arthas命令、在线修复）不在一级菜单中，而是作为**连接详情页**或**连接工作页**的入口。详见 `02-connection-center.md` 设计原则。
+> **注意**：连接相关能力（终端、Pod监控、文件下载、采样工具、Arthas命令、在线修复）不在一级菜单中，而是作为**连接详情页**或**连接工作页**的入口。详见 [`02-connection-center.md`](02-connection-center.md) 设计原则。
 
 ---
 

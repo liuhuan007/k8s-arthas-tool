@@ -119,6 +119,17 @@
     proactiveBriefs: []
   };
 
+  function refreshCurrentSession() {
+    var sessionId = state.sessionId;
+    if (!sessionId) return;
+    var token = state.operationToken;
+    Promise.all([
+      streamEvents(token, sessionId),
+      loadEvidence(token, sessionId),
+      loadReports(token, sessionId)
+    ]).catch(function () {});
+  }
+
   function handleProactiveBrief(brief) {
     if (!brief || !brief.session_id) return;
     var exists = state.proactiveBriefs.some(function (item) { return item.session_id === brief.session_id; });
@@ -135,12 +146,10 @@
     window.addEventListener('agent_session_update', function (evt) {
       var msg = evt && evt.detail;
       if (!msg || !msg.session_id || msg.session_id !== state.sessionId) return;
-      var token = state.operationToken;
-      Promise.all([
-        streamEvents(token, state.sessionId),
-        loadEvidence(token, state.sessionId),
-        loadReports(token, state.sessionId)
-      ]).catch(function () {});
+      refreshCurrentSession();
+    });
+    window.addEventListener('arthas_ws_restored', function () {
+      refreshCurrentSession();
     });
     if (typeof BroadcastChannel === 'function') {
       var _proactiveBc = new BroadcastChannel('arthas-proactive-diagnosis');

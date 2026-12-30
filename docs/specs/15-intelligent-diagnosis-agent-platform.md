@@ -6,11 +6,11 @@
 **创建日期**: 2026-06-26
 **状态**: 当前权威
 **优先级**: **P0/P1**
-**权威位置**: `docs/specs/15-intelligent-diagnosis-agent-platform.md`
+**权威位置**: [`docs/specs/15-intelligent-diagnosis-agent-platform.md`](15-intelligent-diagnosis-agent-platform.md)
 
 ---
 
-> **MVP 阶段范围（2026-07-25）**：当前建设以 `MVP_ARCHITECTURE.md` 与 `specs/phase65-release-baseline.md` 为权威。MVP 采用**单编排器**（确定性单 Agent / builtin runtime），不引入多智能体；Diagnosis Role 并行委派、协作组、incident 跨 scope 协作属 P1+ 非目标。本文 §3.5 “P0 按确定性规则顺序路由，P1 再引入并行角色委派” 即此意。live MCP 默认启用、完整知识图谱、记忆自动晋升等均不在 MVP 范围，详见 `MVP_ARCHITECTURE.md` §2.3 / §6。
+> **MVP 阶段范围（2026-07-25）**：当前建设以 [`MVP_ARCHITECTURE.md`](../MVP_ARCHITECTURE.md) 与 [`specs/release-baseline.md`](release-baseline.md) 为权威。MVP 采用**单编排器**（确定性单 Agent / builtin runtime），不引入多智能体；Diagnosis Role 并行委派、协作组、incident 跨 scope 协作属 P1+ 非目标。本文 [§3.5](15-intelligent-diagnosis-agent-platform.md#35-diagnosis-role-framework-与-model-gateway) “P0 按确定性规则顺序路由，P1 再引入并行角色委派” 即此意。live MCP 默认启用、完整知识图谱、记忆自动晋升等均不在 MVP 范围，详见 [`MVP_ARCHITECTURE.md`](../MVP_ARCHITECTURE.md) [§2.3](15-intelligent-diagnosis-agent-platform.md#23-agent-facing-capability-reference) / [§6](15-intelligent-diagnosis-agent-platform.md#6-mcp-与平台能力消费边界)。
 
 ## 术语决策：DiagnosisRole 与 Delegation Task
 
@@ -55,10 +55,10 @@
 ### 0.2 文档职责边界
 
 - 本文负责 `DiagnosisScope`、Diagnosis Agent Harness、Diagnosis Role Framework、Model Gateway、问题理解、上下文组装、诊断角色路由、计划/动作契约、Evidence、报告、案例和文件记忆候选。
-- `01-system-overview.md` 只负责平台总览、用户、模块和阶段边界。
-- `03-diagnosis-center.md` 只负责高级人工诊断工作台、场景执行、诊断工具回退、结果、产物、报告展示和执行历史。
-- `12-skill-registry-workflow-engine-gateway.md` 只负责 Skill、Workflow DSL、Capability Gateway、SafetyGate 集成和 Task Center 执行交接。
-- `06-data-model.md`、`07-api-design.md`、`09-security-audit.md` 分别承载数据库、通用 API 与安全审计约束；冲突时本文的产品 Agent 语义优先，后续再同步对应专项文档。
+- [`01-system-overview.md`](01-system-overview.md) 只负责平台总览、用户、模块和阶段边界。
+- [`03-diagnosis-center.md`](03-diagnosis-center.md) 只负责高级人工诊断工作台、场景执行、诊断工具回退、结果、产物、报告展示和执行历史。
+- [`12-skill-registry-workflow-engine-gateway.md`](12-skill-registry-workflow-engine-gateway.md) 只负责 Skill、Workflow DSL、Capability Gateway、SafetyGate 集成和 Task Center 执行交接。
+- [`06-data-model.md`](06-data-model.md)、[`07-api-design.md`](07-api-design.md)、[`09-security-audit.md`](09-security-audit.md) 分别承载数据库、通用 API 与安全审计约束；冲突时本文的产品 Agent 语义优先，后续再同步对应专项文档。
 
 ### 0.3 核心用户
 
@@ -330,7 +330,7 @@ Agent 诊断必须先把用户自然语言问题落到稳定的诊断本体上�
 
 #### 3.3.1 本体 Schema：实体、属性与关系
 
-P0 采用**轻量领域本体 + 进程内图索引**，不引入图数据库。权威定义保存在 `data/config/agents/diagnosis/ontology.json`，运行时由 `OntologyClassifier` 只读加载；数据库继续保存运行事实、报告和案例，`data/memory/` 继续保存服务画像与确认记忆。
+P0 采用**轻量领域本体 + 进程内图索引**，不引入图数据库。权威定义保存在 [`data/config/agents/diagnosis/ontology.json`](../../data/config/agents/diagnosis/ontology.json)，运行时由 `OntologyClassifier` 只读加载；数据库继续保存运行事实、报告和案例，`data/memory/` 继续保存服务画像与确认记忆。
 
 核心实体及其权威标识如下：
 
@@ -418,7 +418,7 @@ DiagnosisPlan / need_action / need_confirmation
 
 能力选择优先级固定为：诊断角色显式且合法的 `capability_requests` > `ontology.json.capability_refs` > `ontology_graph` 的 `can_use` 关系 > 当前服务 `PROFILE.yaml.skill_refs`。当角色没有提出能力请求时，Planner 才使用本体图与服务画像补全计划；所有引用仍必须由 `CapabilityRegistry` 解析为当前用户、当前 scope 下可用的 `CapabilityOption`，再经过参数 Schema、revision digest、风险确认、SafetyGate 和 Task Center。`capability_refs` 和图关系只是声明式提示，不能直接执行。
 
-诊断角色配置必须区分协议工具和平台能力：`mcp_tool_refs` 只填写 `services/mcp_server.py` 已注册的真实 MCP tool name，例如 `trace_method`、`jvm_dashboard`、`pod_status`；`tool_refs` 只保留平台工具或 Task Center capability reference。两者不得用同一逻辑名称重复表达。
+诊断角色配置必须区分协议工具和平台能力：`mcp_tool_refs` 只填写 [`services/mcp_server.py`](../../services/mcp_server.py) 已注册的真实 MCP tool name，例如 `trace_method`、`jvm_dashboard`、`pod_status`；`tool_refs` 只保留平台工具或 Task Center capability reference。两者不得用同一逻辑名称重复表达。
 
 #### 3.3.4 记忆与诊断联动逻辑
 
@@ -443,15 +443,15 @@ DiagnosisPlan / need_action / need_confirmation
 
 | 模块 | 代码落点 | 职责 |
 |---|---|---|
-| 本体配置 | `data/config/agents/diagnosis/ontology.json` | 实体/关系枚举、症状与意图词表、证据要求 |
-| 本体分类 | `services/agent_harness/ontology_classifier.py` | 自然语言到 symptom/intent/constraints/matched concepts/capability refs |
-| 问题理解 | `services/agent_harness/problem_analyzer.py` | scope 解析、调用本体分类器、生成初始假设 |
-| 知识装载 | `services/agent_harness/knowledge_context_loader.py` | 文件画像/确认记忆/已审核案例的安全只读加载 |
-| 本体图索引 | `services/agent_harness/ontology_graph.py` | 编译实体、关系、记忆关联和能力提示；有界、可重建、不持久化运行事实 |
-| 上下文组装 | `services/agent_harness/context_assembler.py` | 合并短期、情景、语义记忆与运行时目标 |
-| 能力关联 | `services/agent_harness/capability_registry.py` | 把 Skill/MCP/平台工具映射为 Capability 实体 |
-| 证据归因 | `services/agent_harness/correlation_analyzer.py` | 生成 supports/contradicts 和未决项 |
-| 知识沉淀 | `services/agent_harness/memory_candidate_extractor.py` | Evidence 驱动候选记忆与审核引用 |
+| 本体配置 | [`data/config/agents/diagnosis/ontology.json`](../../data/config/agents/diagnosis/ontology.json) | 实体/关系枚举、症状与意图词表、证据要求 |
+| 本体分类 | [`services/agent_harness/ontology_classifier.py`](../../services/agent_harness/ontology_classifier.py) | 自然语言到 symptom/intent/constraints/matched concepts/capability refs |
+| 问题理解 | [`services/agent_harness/problem_analyzer.py`](../../services/agent_harness/problem_analyzer.py) | scope 解析、调用本体分类器、生成初始假设 |
+| 知识装载 | [`services/agent_harness/knowledge_context_loader.py`](../../services/agent_harness/knowledge_context_loader.py) | 文件画像/确认记忆/已审核案例的安全只读加载 |
+| 本体图索引 | [`services/agent_harness/ontology_graph.py`](../../services/agent_harness/ontology_graph.py) | 编译实体、关系、记忆关联和能力提示；有界、可重建、不持久化运行事实 |
+| 上下文组装 | [`services/agent_harness/context_assembler.py`](../../services/agent_harness/context_assembler.py) | 合并短期、情景、语义记忆与运行时目标 |
+| 能力关联 | [`services/agent_harness/capability_registry.py`](../../services/agent_harness/capability_registry.py) | 把 Skill/MCP/平台工具映射为 Capability 实体 |
+| 证据归因 | [`services/agent_harness/correlation_analyzer.py`](../../services/agent_harness/correlation_analyzer.py) | 生成 supports/contradicts 和未决项 |
+| 知识沉淀 | [`services/agent_harness/memory_candidate_extractor.py`](../../services/agent_harness/memory_candidate_extractor.py) | Evidence 驱动候选记忆与审核引用 |
 
 `Evidence` 的最小结构必须区分：
 
@@ -741,7 +741,7 @@ P0 不新增 `service_memory_items`。如后续需要全文检索、多用户协
 
 ### 5.1 Agent-facing capability requirements
 
-15 号文档只定义 Agent 如何发现、选择和消费已治理能力。Skill 导入/校验/发布、Workflow DSL、MCP/平台工具注册、Capability Gateway 实现、授权/可用性过滤和 SafetyGate 规则统一由 `12-skill-registry-workflow-engine-gateway.md` 定义。
+15 号文档只定义 Agent 如何发现、选择和消费已治理能力。Skill 导入/校验/发布、Workflow DSL、MCP/平台工具注册、Capability Gateway 实现、授权/可用性过滤和 SafetyGate 规则统一由 [`12-skill-registry-workflow-engine-gateway.md`](12-skill-registry-workflow-engine-gateway.md) 定义。
 
 Agent-facing capability requirements 至少包含：
 
@@ -849,7 +849,7 @@ MCP Token 对 `service/workload` 保存稳定 scope，而不是保存某个 Pod�
 - service/workload 当前目标失效时，Capability Gateway 可在同一稳定 scope 和权限内重新解析；高风险动作必须重新确认。
 - 多副本目标必须记录选择策略和实际实例；Evidence 不得混合不同实例而不标识来源。
 - availability 或连接恢复失败时返回结构化缺口，不创建伪失败 run，也不降级为直接 shell。
-- 用户需要指定实例、修改高级参数或查看原始产物时，回退 `03-diagnosis-center.md`。
+- 用户需要指定实例、修改高级参数或查看原始产物时，回退 [`03-diagnosis-center.md`](03-diagnosis-center.md)。
 
 ---
 
@@ -1192,13 +1192,13 @@ Agent 必须遵守：
 
 | 现有实现 | 当前能力 | 差距 | 补齐方向 |
 |---|---|---|---|
-| `api/ai_chat.py` | OpenAI-compatible 对话、Function Calling、部分 Arthas/K8s 工具调用。 | 偏聊天和直接工具调用，没有显式诊断本体、假设和计划。 | 在工具调用前增加问题分析、症状分类、计划生成和风险确认。 |
-| `api/agent.py` | `/api/agent/send_message` 会话包装、SSE 流、异常上下文注入。 | 会话上下文仍围绕 `connection_id`，缺少 `service_name`、服务记忆和证据链。 | 会话主键升级为服务优先，输入输出携带 ontology/session envelope。 |
-| `api/agent_framework.py` | 简单多 Agent 注册与路由。 | 更像关键词路由，不是服务诊断工作台和诊断协作组编排。 | 作为内部 `DiagnosisRoleRouter`，按本体对象选择诊断角色，不暴露给用户手选。 |
-| `services/agent_tool_gateway.py` | 工具白名单、权限检查、审计、Arthas/JVM/Profiler 工具。 | 工具执行结果未统一沉淀为 Evidence 对象。 | 所有工具返回结构化 `Evidence`，并关联 `Hypothesis`、`Action`、`step_logs`。 |
-| `services/skill_registry.py` | Skill 导入、校验、发布、版本和能力创建。 | Skill 未明确声明适用症状、本体输入输出和证据类型。 | 扩展 JVM Diagnosis Skill 元数据：`symptom_types`、`evidence_schema`、`risk_level`、`memory_policy`。 |
-| `services/workflow_engine.py` | 执行 Skill DSL 并写运行/步骤状态。 | 执行层存在，但计划层和报告层不完整。 | 由 `DiagnosisPlanner` 生成计划，再交给 Workflow Engine 执行。 |
-| `static/js/components/agent-chat.js` | 聊天气泡、流式响应、tool_start/tool_result、异常卡片。 | UI 仍是聊天抽屉，没有展示问题理解、假设、计划、证据和记忆候选。 | 改为“诊断时间线 + 证据面板 + 报告 + 记忆审核”。 |
+| [`api/ai_chat.py`](../../api/ai_chat.py) | OpenAI-compatible 对话、Function Calling、部分 Arthas/K8s 工具调用。 | 偏聊天和直接工具调用，没有显式诊断本体、假设和计划。 | 在工具调用前增加问题分析、症状分类、计划生成和风险确认。 |
+| [`api/agent.py`](../../api/agent.py) | `/api/agent/send_message` 会话包装、SSE 流、异常上下文注入。 | 会话上下文仍围绕 `connection_id`，缺少 `service_name`、服务记忆和证据链。 | 会话主键升级为服务优先，输入输出携带 ontology/session envelope。 |
+| [`api/agent_framework.py`](../../api/agent_framework.py) | 简单多 Agent 注册与路由。 | 更像关键词路由，不是服务诊断工作台和诊断协作组编排。 | 作为内部 `DiagnosisRoleRouter`，按本体对象选择诊断角色，不暴露给用户手选。 |
+| [`services/agent_tool_gateway.py`](../../services/agent_tool_gateway.py) | 工具白名单、权限检查、审计、Arthas/JVM/Profiler 工具。 | 工具执行结果未统一沉淀为 Evidence 对象。 | 所有工具返回结构化 `Evidence`，并关联 `Hypothesis`、`Action`、`step_logs`。 |
+| [`services/skill_registry.py`](../../services/skill_registry.py) | Skill 导入、校验、发布、版本和能力创建。 | Skill 未明确声明适用症状、本体输入输出和证据类型。 | 扩展 JVM Diagnosis Skill 元数据：`symptom_types`、`evidence_schema`、`risk_level`、`memory_policy`。 |
+| [`services/workflow_engine.py`](../../services/workflow_engine.py) | 执行 Skill DSL 并写运行/步骤状态。 | 执行层存在，但计划层和报告层不完整。 | 由 `DiagnosisPlanner` 生成计划，再交给 Workflow Engine 执行。 |
+| [`static/js/components/agent-chat.js`](../../static/js/components/agent-chat.js) | 聊天气泡、流式响应、tool_start/tool_result、异常卡片。 | UI 仍是聊天抽屉，没有展示问题理解、假设、计划、证据和记忆候选。 | 改为“诊断时间线 + 证据面板 + 报告 + 记忆审核”。 |
 
 ### 8.5 Agent Harness 目标组件
 
@@ -1435,7 +1435,7 @@ Agent Workbench 的知识面板按 scope 展示：
 
 ### 9.4 管理入口引用
 
-Skill Registry、Workflow、Capability Gateway、MCP/平台工具注册、权限和管理 UI 全部以 `12-skill-registry-workflow-engine-gateway.md` 为权威。15 只要求 Agent Workbench 能读取已发布 capability view、可用性、风险和审计状态，不定义导入、发布、白名单或管理页面实现。
+Skill Registry、Workflow、Capability Gateway、MCP/平台工具注册、权限和管理 UI 全部以 [`12-skill-registry-workflow-engine-gateway.md`](12-skill-registry-workflow-engine-gateway.md) 为权威。15 只要求 Agent Workbench 能读取已发布 capability view、可用性、风险和审计状态，不定义导入、发布、白名单或管理页面实现。
 
 ---
 
@@ -1517,7 +1517,7 @@ Skill Registry、Workflow、Capability Gateway、MCP/平台工具注册、权限
 
 ### 10.5 Governed capability dependencies
 
-15 不定义 Skill Registry、Workflow、MCP token/binding、Tool 白名单或 Capability Gateway 管理 API。上述接口、兼容路径和治理行为统一以 `12-skill-registry-workflow-engine-gateway.md` 与 `07-api-design.md` 为权威。
+15 不定义 Skill Registry、Workflow、MCP token/binding、Tool 白名单或 Capability Gateway 管理 API。上述接口、兼容路径和治理行为统一以 [`12-skill-registry-workflow-engine-gateway.md`](12-skill-registry-workflow-engine-gateway.md) 与 [`07-api-design.md`](07-api-design.md) 为权威。
 
 产品 Agent 只依赖以下消费结果：
 
@@ -1668,14 +1668,14 @@ P0 完成后应满足：
 
 | 文档 | 关系 |
 |---|---|
-| `docs/specs/01-system-overview.md` | 平台定位、目标用户、总体架构、模块边界、阶段范围和通信策略入口 |
-| `docs/specs/03-diagnosis-center.md` | 高级人工诊断工作台、Agent 失败回退、场景执行、结果、产物、报告展示与历史 |
+| [`docs/specs/01-system-overview.md`](01-system-overview.md) | 平台定位、目标用户、总体架构、模块边界、阶段范围和通信策略入口 |
+| [`docs/specs/03-diagnosis-center.md`](03-diagnosis-center.md) | 高级人工诊断工作台、Agent 失败回退、场景执行、结果、产物、报告展示与历史 |
 | （已清空）`docs/archive/specs/11-agent-integration-architecture.md` | 历史 Agent SDK 集成参考（已于 2026-08-02 清空归档，备份见仓库根 `_docs_archive_backup_20260802.tar.gz`）；产品级 Agent 契约以本文为准 |
-| `docs/specs/12-skill-registry-workflow-engine-gateway.md` | Skill/Workflow/Capability Gateway 能力治理与 Task Center 执行交接 |
-| `docs/specs/06-data-model.md` | 后续只需补充 `data/memory` 文件索引和可选 `memory_file_index`，不在 P0 新增复杂记忆表 |
-| `docs/specs/07-api-design.md` | 已补充 scope-centered Agent Session API、action confirmation 和 run_id 契约 |
-| `docs/specs/08-frontend-design.md` | 已补充服务诊断 Agent 工作台、诊断时间线和证据卡片交互 |
-| `docs/specs/phase65-release-baseline.md` | 当前交付门禁、实现状态与 Phase 6.5 发布基线 |
+| [`docs/specs/12-skill-registry-workflow-engine-gateway.md`](12-skill-registry-workflow-engine-gateway.md) | Skill/Workflow/Capability Gateway 能力治理与 Task Center 执行交接 |
+| [`docs/specs/06-data-model.md`](06-data-model.md) | 后续只需补充 `data/memory` 文件索引和可选 `memory_file_index`，不在 P0 新增复杂记忆表 |
+| [`docs/specs/07-api-design.md`](07-api-design.md) | 已补充 scope-centered Agent Session API、action confirmation 和 run_id 契约 |
+| [`docs/specs/08-frontend-design.md`](08-frontend-design.md) | 已补充服务诊断 Agent 工作台、诊断时间线和证据卡片交互 |
+| [`docs/specs/release-baseline.md`](release-baseline.md) | 当前交付门禁、实现状态与 [Phase 6.5](release-baseline.md) 发布基线 |
 
 ---
 

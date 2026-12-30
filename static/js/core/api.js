@@ -49,7 +49,7 @@ async function safePost(url, body, timeoutMs = 15000) {
     }
     
     const d = await r.json();
-    if (!r.ok) throw new Error(d.error || d.message || `请求失败 (${r.status})`);
+    if (!r.ok) throw Object.assign(new Error(d.error || d.message || `请求失败 (${r.status})`), {status:r.status});
     return d;
   } catch (e) {
     clearTimeout(timer);

@@ -1,20 +1,20 @@
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: phase65-cpu-hotspot
+  name: cpu-hotspot
   labels:
-    app: phase65-cpu-hotspot
+    app: cpu-hotspot
 spec:
   replicas: 1
   strategy:
     type: Recreate
   selector:
     matchLabels:
-      app: phase65-cpu-hotspot
+      app: cpu-hotspot
   template:
     metadata:
       labels:
-        app: phase65-cpu-hotspot
+        app: cpu-hotspot
     spec:
       containers:
         - name: cpu-hotspot
@@ -33,7 +33,7 @@ spec:
               command:
                 - sh
                 - -c
-                - "ps -eo args | grep '[c]om.example.phase65.HotCpuApplication'"
+                - "ps -eo args | grep '[c]om.example.HotCpuApplication'"
             initialDelaySeconds: 5
             periodSeconds: 5
             timeoutSeconds: 2
@@ -59,12 +59,12 @@ spec:
 apiVersion: v1
 kind: Service
 metadata:
-  name: phase65-cpu-hotspot
+  name: cpu-hotspot
   labels:
-    app: phase65-cpu-hotspot
+    app: cpu-hotspot
 spec:
   selector:
-    app: phase65-cpu-hotspot
+    app: cpu-hotspot
   ports:
     - name: placeholder
       port: 8080

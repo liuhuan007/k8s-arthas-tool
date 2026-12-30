@@ -103,7 +103,10 @@ def test_registered_arthas_blueprint_exec_routes_are_gone_without_side_effects(
     ensure_connection = MagicMock(side_effect=AssertionError("connection must not be created"))
     monkeypatch.setattr(arthas_routes, "ensure_connection", ensure_connection)
     monkeypatch.setattr(arthas_routes, "save_arthas_command", MagicMock(side_effect=AssertionError("history must not be written")))
-    monkeypatch.setattr(arthas_routes.db, "update", MagicMock(side_effect=AssertionError("db must not be written")))
+    # Patching a method on the shared lazy proxy restores a stale bound database method.
+    database = MagicMock()
+    database.update.side_effect = AssertionError("db must not be written")
+    monkeypatch.setattr(arthas_routes, "db", database)
     execute = MagicMock(side_effect=AssertionError("executor must not run"))
     monkeypatch.setattr(arthas_executor.ArthasCommandExecutor, "execute", execute)
     monkeypatch.setattr(arthas_executor.ArthasCommandExecutor, "execute_async", execute)
@@ -114,11 +117,12 @@ def test_registered_arthas_blueprint_exec_routes_are_gone_without_side_effects(
     assert status == 410
     assert _response_json(response)["reason_code"] == "governed_action_required"
     ensure_connection.assert_not_called()
+    database.update.assert_not_called()
     execute.assert_not_called()
 
 
 def test_local_download_allows_managed_file_and_rejects_traversal_or_absolute_escape(
-    monkeypatch, tmp_path
+    monkeypatch, tmp_path, conformant_database
 ):
     root = tmp_path / "profiler"
     root.mkdir()
@@ -128,7 +132,7 @@ def test_local_download_allows_managed_file_and_rejects_traversal_or_absolute_es
     outside = tmp_path / "outside.txt"
     outside.write_text("secret", encoding="utf-8")
     monkeypatch.setattr(server, "OUTPUT_DIR", root)
-    monkeypatch.setattr(server, "current_user", SimpleNamespace(id=7, is_admin=True))
+    monkeypatch.setattr(server, "current_user", SimpleNamespace(id=1, is_admin=True))
     monkeypatch.setattr(
         "services.audit_service.AuditService.log_file_downloaded", lambda *args: None
     )
@@ -164,7 +168,7 @@ def test_local_download_rejects_symlink_escape(monkeypatch, tmp_path):
 
 
 def test_profile_download_accepts_managed_absolute_path_but_rejects_escape(
-    monkeypatch, tmp_path
+    monkeypatch, tmp_path, conformant_database
 ):
     root = tmp_path / "profiler"
     root.mkdir()
@@ -172,18 +176,19 @@ def test_profile_download_accepts_managed_absolute_path_but_rejects_escape(
     managed.write_text("profile", encoding="utf-8")
     outside = tmp_path / "outside.hprof"
     outside.write_text("secret", encoding="utf-8")
-    task = {"status": "completed", "user_id": 7, "output_path": str(managed)}
-    database = MagicMock()
-    database.fetch_one.return_value = task
-    monkeypatch.setattr(server, "db", database)
+    monkeypatch.setattr("services.audit_service.AuditService.log_profiler_download", lambda *args: None)
+    database = server.db
+    database.insert("connections", dict(id="qa", owner_user_id=1, cluster_name="qa", namespace="ns", pod_name="pod"))
+    database.insert("profiler_tasks", dict(id="task-1", status="completed", user_id=1, output_path=str(managed),
+                                           connection_id="qa", type="cpu"))
     monkeypatch.setattr(server, "OUTPUT_DIR", root)
-    monkeypatch.setattr(server, "current_user", SimpleNamespace(id=7, is_admin=True))
+    monkeypatch.setattr(server, "current_user", SimpleNamespace(id=1, is_admin=True))
 
     with server.app.test_request_context("/"):
         response = _unwrapped(server.download_profiler_result)("task-1")
     assert _download_bytes(response) == "profile"
 
-    task["output_path"] = str(outside)
+    database.update("profiler_tasks", {"output_path": str(outside)}, "id=?", ("task-1",))
     with server.app.test_request_context("/"):
         response, status = _unwrapped(server.download_profiler_result)("task-1")
     assert status == 403

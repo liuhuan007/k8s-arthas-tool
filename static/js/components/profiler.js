@@ -85,12 +85,14 @@ async function startProfilerTask(connId, mode, duration) {
 // 轮询采样状态
 async function pollProfilerStatus(connId) {
   if (!_pfTaskId) return;
+  const taskId = _pfTaskId;
   
   try {
     const resp = await safePost('/api/profile/status', {
       task_id: _pfTaskId
     });
     
+    if (taskId !== _pfTaskId) return;
     const task = pfGetTask(connId);
     if (task) {
       task.status = resp.status;
@@ -101,11 +103,11 @@ async function pollProfilerStatus(connId) {
     // 更新 UI
     renderProfilerStatus(resp);
     
-    if (resp.status === 'completed' || resp.status === 'failed') {
+    if (['completed', 'failed', 'stopped'].includes(resp.status)) {
       _pfPollTimer = null;
       _pfTaskId = null;
     } else {
-      _pfPollTimer = setTimeout(() => pollProfilerStatus(connId), 2000);
+      _pfPollTimer = setTimeout(() => pollProfilerStatus(connId), resp.recovery_required ? 8000 : 2000);
     }
   } catch (e) {
     console.error('轮询采样状态失败:', e);
@@ -120,7 +122,7 @@ function renderProfilerStatus(resp) {
   el.innerHTML = `
     <div class="pf-status">
       <span class="pf-status-label">状态:</span>
-      <span class="pf-status-value pf-status-${resp.status}">${resp.status}</span>
+      <span class="pf-status-value pf-status-${resp.status}">${resp.recovery_required ? '待核实' : resp.status}</span>
       <span class="pf-progress">${resp.progress || 0}%</span>
     </div>`;
 }
@@ -130,13 +132,9 @@ async function stopProfilerTask() {
   if (!_pfTaskId) return;
   
   try {
-    await safePost('/api/profile/stop', { task_id: _pfTaskId });
-    _pfTaskId = null;
-    if (_pfPollTimer) {
-      clearTimeout(_pfPollTimer);
-      _pfPollTimer = null;
-    }
-    toast('采样任务已停止', 'info');
+    const result = await safePost('/api/profile/stop', { task_id: _pfTaskId });
+    if (!result.ok) throw new Error(result.msg || '无法停止');
+    toast('已请求中断，等待采样结束', 'info');
   } catch (e) {
     toast('停止采样失败: ' + e.message, 'error');
   }

@@ -1291,6 +1291,8 @@ function sameProfilerConnection(a, b) {
 }
 
 function resetProfilerPollTimer() {
+  _pfPendingPoll?.abort();
+  _pfPendingPoll = null;
   if (_pfPollTimer) {
     clearInterval(_pfPollTimer);
     _pfPollTimer = null;
@@ -1429,7 +1431,7 @@ let _pfLastMsg = '';          // 上次后端 message，用于去重
 let _pfLastProgressLog = 0;   // 上次输出进度日志的时间戳
 let _pfTaskInfo = { type: '-', event: '-', duration: 0, status: '-' }; // 当前任务信息
 let _snap = null, _histData = [], _logRaw = '', _logWrap = true;
-let _fbSelected = null, _fbCurPath = '/tmp';
+
 // 每个连接的采样任务状态缓存
 let _pfTasksByConn = {}; // { connId: { taskId, startTime, duration, logLines, status } }
 let _metricsPolling = false, _metricsTimer = null;
@@ -1500,33 +1502,6 @@ function resetCommandSessionState() {
   if (stopBtn) stopBtn.style.display = 'none';
 }
 
-// ── Server Health Check ──────────────────────────────────────────────────
-async function checkServerHealth() {
-  const dot = document.getElementById('svDot');
-  const lbl = document.getElementById('svLbl');
-  const verTop = document.getElementById('arthasVerTop');
-  try {
-    const r = await fetch(`${API}/health`, { credentials: 'include' });
-    const d = await r.json();
-    if (d.ok) {
-      if (dot) { dot.className = 'dot live'; }
-      if (lbl) { lbl.textContent = '服务在线'; }
-      if (verTop && d.version) {
-        verTop.textContent = `v${d.version}`;
-        verTop.style.display = '';
-      }
-    } else {
-      if (dot) { dot.className = 'dot'; }
-      if (lbl) { lbl.textContent = '服务异常'; }
-      if (verTop) verTop.style.display = 'none';
-    }
-  } catch(e) {
-    if (dot) { dot.className = 'dot'; }
-    if (lbl) { lbl.textContent = '服务离线'; }
-    if (verTop) verTop.style.display = 'none';
-  }
-}
-
 // ── Helpers ───────────────────────────────────────────────────────────────────
 // esc, fmtSz, fmtTs, mkv, gRow, toast 已在 utils.js 中定义
 
@@ -1553,7 +1528,7 @@ const WORKSPACE_META = {
   hotfix: { kicker: 'Hotfix Workbench', title: '热修复', sub: 'jad 查看源码 → 在线编辑/上传 → mc 编译 → redefine 热更新 → 验证报告' },
   terminal: { kicker: 'Pod Terminal', title: '终端', sub: '通过 kubectl exec 进入目标 Pod，不依赖 Arthas' },
   monitor: { kicker: 'Pod Monitor', title: 'Pod 监控', sub: '查看 CPU、内存、网络、磁盘和事件等 Pod 级指标' },
-  filebrowser: { kicker: 'File Browser', title: '文件下载', sub: '浏览和下载 Pod 内文件，不依赖 Arthas' },
+  filebrowser: { kicker: 'Artifacts', title: '采样文件', sub: '查看当前连接的历史采样结果' },
   ai: { kicker: 'Intelligent Diagnosis', title: '智能诊断', sub: '诊断入口会自动跳转到统一智能诊断工作台' },
   'model-config': { kicker: 'Model Config', title: '模型配置', sub: '配置大模型供应商、Base URL、模型名称和系统提示词' },
   'mcp-center': { kicker: 'MCP Access', title: 'MCP 接入', sub: '管理 MCP Token 和客户端接入配置，按需加载配置详情' },
@@ -2448,10 +2423,7 @@ async function switchConnection(connId) {
       resetCommandSessionState();
 
       // 停止当前采样轮询
-      if (_pfPollTimer) {
-        clearInterval(_pfPollTimer);
-        _pfPollTimer = null;
-      }
+      resetProfilerPollTimer();
 
       _pfTaskId = null;
       _pfLL = 0;
@@ -3415,9 +3387,7 @@ function switchTab(n) {
   if(typeof csbRefresh === 'function') csbRefresh();
   // 离开监控 tab 时清理 history 轮询
   if(tab!=='monitor') {
-    clearInterval(window._histTimer);
-    window._histTimer = null;
-    stopMonitorBackendPolling();
+    leaveMonitorView();
   }
   if(tab==='profiler') {
     setTimeout(() => {
@@ -3517,6 +3487,13 @@ function switchHistTab(name) {
 
 
 
+function chooseMonitorPanel(tab) {
+  if (window.ConnectionWorkspace?.switchPm && window.ConnectionStore?.getFocusConnection?.()) {
+    return ConnectionWorkspace.switchPm(tab);
+  }
+  switchPm(tab);
+}
+
 function switchPm(n) {
   const tabs = ['ov','mt','pr','nw','dk','ev','lg','cf','fb'];
   tabs.forEach(x => {
@@ -3527,25 +3504,12 @@ function switchPm(n) {
   // Fix logs panel flex
   const lg = document.getElementById('pmp-lg');
   if(lg && n==='lg') lg.style.display = 'flex'; // override block
+  if(n==='fb') loadArtifacts('artifactsMon');
   if(n==='mt' && _snap) renderMetrics(_snap);
   if(n==='dk' && _snap) renderDisk(_snap);
 }
 
 // ── Server health ──────────────────────────────────────────────────────────────
-async function checkHealth() {
-  try {
-    const r = await fetch(`${API}/health`, {signal: AbortSignal.timeout(2000)});
-    const ok = r.ok;
-    document.getElementById('svDot').className = 'dot' + (ok ? ' live' : '');
-    document.getElementById('svLbl').textContent = ok ? '服务在线' : '服务离线';
-    return ok;
-  } catch {
-    document.getElementById('svDot').className = 'dot';
-    document.getElementById('svLbl').textContent = '服务离线';
-    return false;
-  }
-}
-
 // ── Target helpers ─────────────────────────────────────────────────────────────
 function normalizeConnTarget(conn) {
   if (!conn) return null;
@@ -3586,6 +3550,9 @@ function syncPodTargetFromConnection(conn) {
     ptCtr.value = value;
   }
   if (ptArthas && t.arthas_jar) ptArthas.value = t.arthas_jar;
+  resetArtifactViews(true);
+  if (monitorAddress && monitorAddress !== collectionTarget()) resetMonitor();
+  if (logSource && logSource !== logSelection()) clearLogSnapshot();
   _ap = t;
   return t;
 }
@@ -3630,6 +3597,9 @@ function getCurrentPodTarget() {
 }
 
 function resetConnectionFlowForTargetChange() {
+  resetMonitor();
+  resetArtifactViews();
+  clearLogSnapshot();
   window._manualTargetDirty = true;
   _currentConnId = null;
   window._currentConnId = null;
@@ -5297,7 +5267,40 @@ function pfSetDur(s) {
   const nm = document.getElementById('pfDurNum');  if(nm) nm.value = s;
 }
 
+let samplingPending = false;
 async function pfStart() {
+  if (!validateSelectedNamespace()) return;
+  if (samplingPending) return;
+  const btn = document.getElementById('pfBtn');
+  if (btn.disabled) return;
+  if (_pfMode === 'profiler' || _pfMode === 'jfr') {
+    const prefix = _pfMode === 'jfr' ? 'jfr' : 'pf';
+    const input = document.getElementById(prefix + 'DurNum');
+    const seconds = input.valueAsNumber;
+    if (!Number.isInteger(seconds) || seconds < Number(input.min) || seconds > Number(input.max)) {
+      toast('请输入 ' + input.min + ' 至 ' + input.max + ' 之间的整数秒数', 'warn');
+      input.focus();
+      return;
+    }
+    document.getElementById(prefix + 'Dur').value = seconds;
+  }
+  samplingPending = true;
+  btn.disabled = true;
+  btn.setAttribute('aria-busy', 'true');
+  const label = btn.innerHTML;
+  const mode = _pfMode;
+  btn.textContent = '正在提交…';
+  try {
+    await submitSampling();
+  } finally {
+    samplingPending = false;
+    btn.removeAttribute('aria-busy');
+    if (_pfMode === mode) btn.innerHTML = label;
+    btn.disabled = !!_pfTaskId && _pfTaskInfo.status === 'running';
+  }
+}
+
+async function submitSampling() {
   if(window.ConnectionGuard && !ConnectionGuard.guard('profiler')) {
     // ConnectionGuard 已经显示了引导面板，这里添加额外的 toast 提示
     const level = ConnectionGuard.getCurrentLevel();
@@ -5571,12 +5574,7 @@ async function pfRunGcLog(t) {
   } catch(e) {
     pfLog('探测失败: ' + e.message, 'err');
   } finally {
-    // Re-enable start button
-    const startBtn = document.getElementById('pfBtn');
-    if (startBtn) {
-      startBtn.disabled = false;
-      startBtn.classList.remove('running');
-    }
+    hidePfTaskInfo();
   }
 }
 
@@ -5628,7 +5626,7 @@ async function gcDownload() {
 
 // 更新任务信息面板
 function updatePfTaskInfo() {
-  const panel = document.getElementById('pfStatusPanel');
+  const panel = document.getElementById('pfTaskInfo');
   if (!panel) return;
   panel.style.display = 'block';
   const info = _pfTaskInfo || {};
@@ -5640,10 +5638,12 @@ function updatePfTaskInfo() {
   }
 
   // Status text
-  const statusText = document.getElementById('pfStatusText');
+  const statusText = document.getElementById('pfInfoStatus');
   if (statusText) {
-    const statusLabels = { starting: '启动中...', running: '采样中', completed: '已完成', failed: '失败', stopped: '已停止' };
+    const statusLabels = { starting: '启动中...', running: '采样中', recovery: '待核实', cancelling: '正在中断', completed: '已完成', failed: '失败', stopped: '已停止', timeout: '已超时' };
     statusText.textContent = statusLabels[info.status] || info.status || '准备中...';
+    const colors = { completed: '--a3', failed: '--a5', recovery: '--a6', cancelling: '--a6', stopped: '--tx2' };
+    statusText.style.color = 'var(' + (colors[info.status] || '--a') + ')';
   }
 
   // Status time
@@ -5680,6 +5680,7 @@ function updatePfTaskInfo() {
   const isDump = info.type === 'Thread Dump' || info.type === 'Heap Dump' || info.event === 'threaddump' || info.event === 'heapdump';
   const durDisplay = isDump || !info.duration || info.duration === '-' || info.duration === 0 ? '-' : `${info.duration}s`;
   document.getElementById('pfInfoDur').textContent = durDisplay;
+  document.getElementById('pfInfoProgress').textContent = info.progress || '等待中...';
 
   // Progress bar
   const fill = document.getElementById('pfProgFill');
@@ -5692,13 +5693,15 @@ function updatePfTaskInfo() {
   // Stop button
   const stopBtn = document.getElementById('pfStopBtn');
   if (stopBtn) {
-    stopBtn.style.display = (info.status === 'running' || info.status === 'starting') ? 'inline-flex' : 'none';
+    stopBtn.style.display = info.status === 'running' && _pfTaskId ? 'inline-flex' : 'none';
   }
+  const recoveryBtn = document.getElementById('pfRecoveryBtn');
+  if (recoveryBtn) recoveryBtn.style.display = info.status === 'recovery' ? 'inline-flex' : 'none';
 
   // Start button state
   const startBtn = document.getElementById('pfBtn');
   if (startBtn) {
-    const isRunning = info.status === 'running' || info.status === 'starting';
+    const isRunning = ['running', 'starting', 'recovery', 'cancelling'].includes(info.status);
     startBtn.disabled = isRunning;
     startBtn.classList.toggle('running', isRunning);
   }
@@ -5725,7 +5728,7 @@ function updatePfTaskInfo() {
 
 // 隐藏任务信息面板
 function hidePfTaskInfo() {
-  const panel = document.getElementById('pfStatusPanel');
+  const panel = document.getElementById('pfTaskInfo');
   if (panel) panel.style.display = 'none';
   _pfTaskInfo = { type: '-', event: '-', duration: 0, status: '-' };
   // Re-enable start button
@@ -5785,14 +5788,11 @@ async function cancelProfilerTask(taskId) {
     const r = await fetch(`${API}/profile/${taskId}/cancel`, { method: 'POST', credentials: 'include' });
     const d = await r.json();
     if (d.ok) {
-      toast('任务已中断', 'success');
-      // 如果是当前正在轮询的任务，也停止轮询
+      toast('已请求中断，等待采样结束', 'info');
       if (_pfTaskId === taskId) {
-        if (_pfPollTimer) { clearInterval(_pfPollTimer); _pfPollTimer = null; }
-        _pfTaskId = null;
-        _pfPollingForConn = null;
-        document.getElementById('pfBtn').disabled = false;
-        hidePfTaskInfo();
+        _pfTaskInfo.status = 'cancelling';
+        _pfTaskInfo.progress = '等待后端确认停止';
+        updatePfTaskInfo();
       }
       // 刷新历史列表（如果历史面板可见且筛选激活）
       if (typeof refreshHistoryIfFiltered === 'function') refreshHistoryIfFiltered();
@@ -5809,10 +5809,16 @@ async function downloadOutputFile(filename) {
   await safeDownload(`/files/${encodeURIComponent(filename)}`, filename);
 }
 
+let _pfPendingPoll = null;
 async function pfPoll() {
-  if(!_pfTaskId) return;
+  if(!_pfTaskId || _pfPendingPoll) return;
+  const taskId = _pfTaskId, connId = _pfPollingForConn;
+  const poll = new AbortController();
+  _pfPendingPoll = poll;
+  const timeout = setTimeout(() => poll.abort(), 15000);
   try {
-    const r = await fetch(`${API}/profile/${_pfTaskId}`); const d = await r.json();
+    const r = await fetch(`${API}/profile/${taskId}`, {signal: poll.signal}); const d = await r.json();
+    if (taskId !== _pfTaskId || connId !== _pfPollingForConn || poll.signal.aborted) return;
 
     // 只为当前连接输出日志和更新 UI
     if (sameProfilerConnection(_pfPollingForConn, _currentConnId || window._currentConnId)) {
@@ -5835,6 +5841,16 @@ async function pfPoll() {
       }
       _pfLL = logs.length;
 
+      if (d.recovery_required || (d.status === 'running' && _pfTaskInfo.status === 'cancelling')) {
+        if (d.recovery_required && _pfTaskInfo.status !== 'recovery') {
+          resetProfilerPollTimer();
+          _pfPollTimer = setInterval(pfPoll, 8000);
+          _pfTaskInfo.status = 'recovery';
+          _pfTaskInfo.progress = '请联系管理员在采样历史核实原 JVM';
+          updatePfTaskInfo();
+        }
+        return;
+      }
       const el = profilerElapsedSeconds(d);
       const totalDur = _pfDur || Number(d.duration) || 30;
       const serverProgress = Number.isFinite(Number(d.progress)) ? Math.max(0, Math.min(100, Number(d.progress))) : 0;
@@ -5886,7 +5902,7 @@ async function pfPoll() {
       }
       updatePfTaskInfo();
 
-      if(d.status==='completed'||d.status==='failed') {
+      if(d.status==='completed'||d.status==='failed'||d.status==='stopped') {
         clearInterval(_pfPollTimer); _pfPollTimer = null; _pfLL = 0;
         _pfPollingForConn = null;
         if(d.status==='completed') {
@@ -5903,6 +5919,8 @@ async function pfPoll() {
             await pfLog(`📄 输出文件: ${d.output_file}`, 'info');
           }
           toast('完成！','success'); loadLocalFiles(); loadPfHistory();
+        } else if (d.status === 'stopped') {
+          await pfLog('任务已停止', 'warn');
         } else {
           _pfTaskInfo.status = 'failed';
           updatePfTaskInfo();
@@ -5923,7 +5941,12 @@ async function pfPoll() {
     } else {
       _pfLL = d.logs?.length||0;
     }
-  } catch(e) { console.error('[pfPoll] error:', e); }
+  } catch(e) {
+    if (!poll.signal.aborted) console.error('[pfPoll] error:', e);
+  } finally {
+    clearTimeout(timeout);
+    if (_pfPendingPoll === poll) _pfPendingPoll = null;
+  }
 }
 
 function _isQuickTask() {
@@ -5939,7 +5962,11 @@ async function pfLog(msg, lv='info', timestamp=null) {
   const ts = timestamp ? formatProfilerLogTime(timestamp) : new Date().toLocaleTimeString('zh-CN', {hour12:false});
   const d = document.createElement('div');
   d.className = cls;
-  d.innerHTML = '<span style="color:var(--tx3);margin-right:6px">[' + ts + ']</span>' + msg.replace(/\n/g, '<br>');
+  const stamp = document.createElement('span');
+  stamp.style.cssText = 'color:var(--tx3);margin-right:6px';
+  stamp.textContent = '[' + ts + ']';
+  d.style.whiteSpace = 'pre-wrap';
+  d.append(stamp, String(msg));
   el.appendChild(d);
   el.scrollTop = el.scrollHeight;
 
@@ -6090,7 +6117,7 @@ window._monitorPollingPayload = window._monitorPollingPayload || null;
 function renderMonitorMessage(message, type = 'info') {
   const color = type === 'error' ? 'var(--a5)' : type === 'warn' ? 'var(--warn)' : 'var(--tx3)';
   const html = `<div style="color:${color};padding:30px;text-align:center;line-height:1.8"><div style="font-size:14px;margin-bottom:8px">${esc(message)}</div><div style="font-size:11px;color:var(--tx3)">请在连接中心确认当前 Pod 连接后重试</div></div>`;
-  ['pmp-ov','pmp-dk','pmp-pr','pmp-nw','pmp-ev','pmp-cf'].forEach(id => {
+  ['pmp-ov','pmp-mt','pmp-dk','pmp-pr','pmp-nw','pmp-ev','pmp-cf'].forEach(id => {
     const el = document.getElementById(id);
     if (el) el.innerHTML = html;
   });
@@ -6108,17 +6135,93 @@ function stopMonitorBackendPolling() {
   window._monitorPollingKey = '';
 }
 
+let monitorAddress = '';
+let historyError = '';
+
+function leaveMonitorView() {
+  if (monitorAddress || window._monitorSnapshotInflight) resetMonitor();
+}
+
+function resetMonitor(message = '请选择目标并刷新监控', type = 'info') {
+  monitorAddress = '';
+  window._monitorSnapshotInflight = null;
+  window._monitorSnapshotLast = { key:'', at:0 };
+  clearInterval(window._histTimer);
+  window._histTimer = null;
+  stopMonitorBackendPolling();
+  _snap = null;
+  _histData = [];
+  historyError = '';
+  clearLogSnapshot();
+  for (const id of ['pmTs','evBdg','logCtr']) document.getElementById(id)?.replaceChildren();
+  renderMonitorMessage(message, type);
+}
+
+function instancePayload(target, snapshot, container) {
+  const selected = snapshot?.pod_info?.containers?.find(c => c.name === container);
+  return {...target, container, pod_uid:snapshot?.pod_uid || '', container_id:selected?.container_id || ''};
+}
+
+function observeHistory(payload, key) {
+  if (window._monitorPollingKey === key) return;
+  stopMonitorBackendPolling();
+  clearInterval(window._histTimer);
+  _histData = [];
+  historyError = '';
+  // Scope stop and heartbeat to this observation, including tabs of the same account.
+  payload.poll_id = window.crypto?.randomUUID?.() || Date.now().toString(36) + '-' + Math.random().toString(36).slice(2);
+  window._monitorPollingKey = key;
+  window._monitorPollingPayload = payload;
+  const current = () => window._monitorPollingPayload === payload && monitorAddress === collectionTarget();
+  let busy = false, started = false;
+  async function refresh() {
+    if (busy || !current() || !document.getElementById('tab-monitor')?.classList.contains('on')) return;
+    busy = true;
+    try {
+      if (!started) {
+        const result = await safePost('/monitor/start-polling', payload);
+        if (!current()) {
+          if (result.ok) safePost('/monitor/stop-polling', payload).catch(()=>{});
+          return;
+        }
+        if (!result.ok) throw new Error(result.error || '历史采集未启动');
+        started = true;
+      }
+      const points = await safePost('/monitor/history', payload);
+      if (!current()) return;
+      if (!Array.isArray(points)) throw new Error('历史数据格式无效');
+      _histData = points;
+      historyError = '';
+    } catch (err) {
+      if (!current()) return;
+      if ([403,409].includes(err.status)) return resetMonitor(err.message, 'error');
+      started = false;
+      _histData = [];
+      historyError = err.message;
+    } finally {
+      busy = false;
+      if (current() && document.getElementById('pms-mt')?.classList.contains('on')) renderMetrics(_snap);
+    }
+  }
+  window._histTimer = setInterval(refresh, 16000);
+  refresh();
+}
+
 async function loadSnap(silent = false) {
   if (!silent) _syncState();
-  if(window.ConnectionGuard && !ConnectionGuard.guard('monitor')) return;
+  if(window.ConnectionGuard && !ConnectionGuard.guard('monitor')) return resetMonitor();
   const t = getCurrentPodTarget();
   if(!t.cluster_name || !t.pod_name) {
     const msg = '请先在连接中心建立或选择一个 Pod 连接';
     if(!silent) toast(msg, 'warn');
-    renderMonitorMessage(msg, 'warn');
+    resetMonitor(msg, 'warn');
     return;
   }
-  const snapKey = `${t.cluster_name}/${t.namespace}/${t.pod_name}/${t.container || ''}`;
+  const snapKey = collectionTarget();
+  if (monitorAddress !== snapKey) {
+    resetMonitor('正在读取当前实例');
+    monitorAddress = snapKey;
+  }
   const now = Date.now();
   if (silent && window._monitorSnapshotInflight?.key === snapKey) return window._monitorSnapshotInflight.promise;
   if (silent && window._monitorSnapshotLast.key === snapKey && now - window._monitorSnapshotLast.at < 5000) return _snap;
@@ -6132,39 +6235,36 @@ async function loadSnap(silent = false) {
   }
   const requestPromise = safePost(`${API}/monitor/snapshot`, t, 60000);
   window._monitorSnapshotInflight = { key: snapKey, promise: requestPromise };
+  const current = () => window._monitorSnapshotInflight?.promise === requestPromise &&
+    snapKey === monitorAddress && snapKey === collectionTarget();
   try {
-    // snapshot 接口涉及多次 kubectl 调用，超时设为 60 秒
-    _snap = await requestPromise;
+    const result = await requestPromise;
+    if (!current()) return;
+    if (result.error || !result.pod_uid) throw new Error(result.error || '无法确认监控实例');
+    const ctrs = result.pod_info.containers;
+    const payload = instancePayload(t, result, result.target_container || t.container);
+    const key = JSON.stringify([snapKey, payload.pod_uid, payload.container, payload.container_id]);
+    const select = document.getElementById('logCtr');
+    const previous = select.value;
+    const retained = ctrs.find(c => c.name === previous);
+    const oldContainer = _snap?.pod_info?.containers?.find(c => c.name === previous);
+    if (key !== window._monitorPollingKey || !retained || oldContainer?.container_id !== retained.container_id) {
+      clearLogSnapshot();
+    }
+    select.replaceChildren(...ctrs.map(c => new Option(c.name, c.name)));
+    select.value = retained ? previous : payload.container;
+    _snap = result;
     window._monitorSnapshotLast = { key: snapKey, at: Date.now() };
-    if(_snap.error) {
-      if(!silent) toast(_snap.error, 'error');
-      renderMonitorMessage(_snap.error, 'error');
-      return;
-    }
     document.getElementById('pmTs').textContent = new Date().toLocaleTimeString('zh-CN',{hour12:false});
-    renderOverview(_snap); renderProcs(_snap); renderNetwork(_snap); renderDisk(_snap); renderEvents(_snap); renderConfig(_snap);
-    const ctrs = _snap.pod_info?.containers||[];
-    const lcsel = document.getElementById('logCtr');
-    if(lcsel) lcsel.innerHTML = ctrs.map(c => `<option value="${esc(c.name)}">${esc(c.name)}</option>`).join('');
-    // start history polling
-    if (window._monitorPollingKey !== snapKey) {
-      stopMonitorBackendPolling();
-      fetch(`${API}/monitor/start-polling`, {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(t)}).catch(()=>{});
-      window._monitorPollingKey = snapKey;
-      window._monitorPollingPayload = t;
-    }
-    clearInterval(window._histTimer);
-    window._histTimer = setInterval(async () => {
-      // 只在监控 tab 激活且指标子 tab 可见时才请求
-      const monitorTab = document.getElementById('tab-monitor');
-      if (!monitorTab || !monitorTab.classList.contains('on')) return;
-      const r2 = await fetch(`${API}/monitor/history`, {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(t)}).catch(()=>null);
-      if(r2) { _histData = await r2.json(); if(document.getElementById('pms-mt')?.classList.contains('on')) renderMetrics(_snap); }
-    }, 16000);
+    renderOverview(result); renderProcs(result); renderNetwork(result); renderDisk(result);
+    renderEvents(result); renderConfig(result);
+    observeHistory(payload, key);
+    renderMetrics(result);
   } catch(e) {
+    if (!current()) return;
     const msg = '加载失败: '+e.message;
     if(!silent) toast(msg, 'error');
-    renderMonitorMessage(msg, 'error');
+    resetMonitor(msg, 'error');
   } finally {
     if (window._monitorSnapshotInflight?.promise === requestPromise) {
       window._monitorSnapshotInflight = null;
@@ -6198,8 +6298,6 @@ function renderOverview(snap) {
   const info = snap.pod_info, top = snap.top_metrics||{}, cm = snap.container_metrics||{};
   const ctrs = info.containers||[];
   const readyN = ctrs.filter(c=>c.ready).length, restN = ctrs.reduce((s,c)=>s+c.restart_count,0);
-  const mu = cm.cgroup_mem_usage_bytes||0, ml = cm.cgroup_mem_limit_bytes||0;
-  const mp = ml ? Math.round(mu/ml*100) : 0;
   const dp = cm.disk_use_pct ? parseInt(cm.disk_use_pct) : 0;
   const dc = dp>85?'var(--a5)':dp>70?'var(--a4)':'var(--a3)';
   // 获取当前 Arthas 版本
@@ -6210,8 +6308,8 @@ function renderOverview(snap) {
   let html = `<div class="sg">
     <div class="sc" style="--sc-ac:var(--a)"><div class="sc-lbl">状态</div><div class="sc-val" style="font-size:16px;color:${info.phase==='Running'?'var(--a3)':'var(--a4)'}">${info.phase}</div><div class="sc-sub">${info.namespace}/${info.name}</div></div>
     <div class="sc" style="--sc-ac:var(--a3)"><div class="sc-lbl">容器就绪</div><div class="sc-val">${readyN}<span style="font-size:14px;color:var(--tx2)">/${ctrs.length}</span></div><div class="sc-sub">重启合计: ${restN}</div></div>
-    <div class="sc" style="--sc-ac:var(--a4)"><div class="sc-lbl">CPU</div><div class="sc-val" style="font-size:16px">${top.cpu_raw||'—'}</div><div class="sc-sub">毫核 (kubectl top)</div></div>
-    <div class="sc" style="--sc-ac:var(--a2)"><div class="sc-lbl">内存</div><div class="sc-val" style="font-size:16px">${mu?fmtSz(mu):(top.memory_raw||'—')}</div><div class="sc-sub">限制: ${ml?fmtSz(ml):'—'}${mp?' · '+mp+'%':''}</div></div>
+    <div class="sc" style="--sc-ac:var(--a4)"><div class="sc-lbl">Pod CPU</div><div class="sc-val" style="font-size:16px">${esc(top.cpu_raw||'—')}</div><div class="sc-sub">${podLimitCaption(top.cpu_percent)}</div></div>
+    <div class="sc" style="--sc-ac:var(--a2)"><div class="sc-lbl">Pod 内存</div><div class="sc-val" style="font-size:16px">${esc(top.memory_raw||'—')}</div><div class="sc-sub">${podLimitCaption(top.memory_percent)}</div></div>
   </div>
   <div class="sg">
     <div class="sc" style="--sc-ac:var(--a)"><div class="sc-lbl">节点</div><div class="sc-val" style="font-size:13px">${info.node_name||'—'}</div><div class="sc-sub">HostIP: ${info.host_ip||'—'}</div></div>
@@ -6245,7 +6343,7 @@ function renderOverview(snap) {
           <div class="ctr-ri"><div class="ctr-rl">内存 请求</div><div class="ctr-rv">${c.requests_mem||'—'}</div></div>
           <div class="ctr-ri"><div class="ctr-rl">内存 限制</div><div class="ctr-rv">${c.limits_mem||'—'}</div></div>
         </div>
-        ${c.ports.length?`<div style="font-size:11px;margin-bottom:6px"><b style="color:var(--tx2)">Ports:</b> ${c.ports.map(p=>`<code>${p.containerPort}/${p.protocol||'TCP'}</code>`).join(' ')}</div>`:''}
+        ${c.ports?.length?`<div style="font-size:11px;margin-bottom:6px"><b style="color:var(--tx2)">Ports:</b> ${c.ports.map(p=>`<code>${p.containerPort}/${p.protocol||'TCP'}</code>`).join(' ')}</div>`:''}
         ${c.state_reason?`<div style="font-size:11px;color:var(--a4)">原因: ${esc(c.state_reason)}</div>`:''}
         ${c.state_message?`<div style="font-size:10px;color:var(--tx2);margin-top:3px">${esc(c.state_message)}</div>`:''}
       </div>
@@ -6262,72 +6360,104 @@ function renderOverview(snap) {
 }
 function toggleCtr(i) { const el = document.getElementById(`ctrbd${i}`); if(el) el.classList.toggle('open'); }
 
+function usageLabel(value) {
+  if (!Number.isFinite(value)) return '—';
+  if (value > 0 && value < 0.1) return '低于 0.1%';
+  return Number(value.toFixed(1)) + '%';
+}
+
+function podLimitCaption(percent) {
+  return Number.isFinite(percent) ? '占 Pod 限额 ' + usageLabel(percent) : 'Pod 使用率未知';
+}
+
 function renderMetrics(snap) {
   const cm = snap?.container_metrics||{}, top = snap?.top_metrics||{};
-  const mu = cm.cgroup_mem_usage_bytes||0, ml = cm.cgroup_mem_limit_bytes||0, mp = ml?Math.round(mu/ml*100):0;
-  const dp = cm.disk_use_pct?parseInt(cm.disk_use_pct):0;
-  const lc = snap?.pod_info?.containers?.[0]?.limits_cpu||'';
-  let lm = 0; if(lc.endsWith('m')) lm=parseFloat(lc); else if(lc) lm=parseFloat(lc)*1000;
-  const cpuM = top.cpu_millicores||0, cp = lm>0?Math.min(100,Math.round(cpuM/lm*100)):0;
+  const mu = cm.cgroup_mem_usage_bytes, ml = cm.cgroup_mem_limit_bytes;
+  const dp = cm.disk_use_pct ? parseInt(cm.disk_use_pct) : 0;
+  const cp = top.cpu_percent, mp = top.memory_percent;
+  const cpuLimit = Number.isFinite(top.cpu_limit_millicores) ? top.cpu_limit_millicores + 'm' : '—';
+  const memLimit = Number.isFinite(top.memory_limit_bytes) ? fmtSz(top.memory_limit_bytes) : '—';
   const cc = cp>85?'var(--a5)':cp>70?'var(--a4)':'var(--a)';
   const mc = mp>85?'var(--a5)':mp>70?'var(--a4)':'var(--a2)';
   const dc = dp>85?'var(--a5)':dp>70?'var(--a4)':'var(--a3)';
   const gauge = (pct,color,lbl,unit) => {
-    const r=30,cx=38,cy=38,ci=2*Math.PI*r,fill=ci*(1-Math.min(pct,100)/100);
+    const r=30,cx=38,cy=38,ci=2*Math.PI*r,fill=ci*(1-Math.min(Number.isFinite(pct) ? pct : 0,100)/100);
     return `<div class="gauge-ring"><svg viewBox="0 0 76 76"><circle class="gr-bg" cx="${cx}" cy="${cy}" r="${r}"/><circle class="gr-f" cx="${cx}" cy="${cy}" r="${r}" stroke="${color}" stroke-dasharray="${ci}" stroke-dashoffset="${fill}"/></svg><div class="gauge-lbl"><span class="gauge-pct" style="color:${color}">${lbl}</span><span class="gauge-unit">${unit}</span></div></div>`;
   };
   let html = `<div class="ch-grid">
-    <div class="gauge-card"><div class="gauge-hd"><div class="gauge-live"></div><span class="gauge-tt">CPU</span><span class="gauge-bv" style="color:${cc}">${top.cpu_raw||'—'}</span></div>
-    <div class="gauge-in">${gauge(cp,cc,cp+'%','CPU')}<div class="gauge-rows">${gRow('当前',top.cpu_raw||'—')}${gRow('限制',lc||'未设置')}${gRow('使用率',lm?cp+'%':'—')}${gRow('节流次数',cm.cpu_nr_throttled||'—')}</div></div></div>
+    <div class="gauge-card"><div class="gauge-hd"><div class="gauge-live"></div><span class="gauge-tt">Pod CPU</span><span class="gauge-bv" style="color:${cc}">${esc(top.cpu_raw||'—')}</span></div>
+    <div class="gauge-in">${gauge(cp,cc,usageLabel(cp),'CPU')}<div class="gauge-rows">${gRow('当前',top.cpu_raw||'—')}${gRow('Pod 限额',cpuLimit)}${gRow('使用率',usageLabel(cp))}</div></div></div>
 
-    <div class="gauge-card"><div class="gauge-hd"><div class="gauge-live"></div><span class="gauge-tt">内存</span><span class="gauge-bv" style="color:${mc}">${mu?fmtSz(mu):(top.memory_raw||'—')}</span></div>
-    <div class="gauge-in">${gauge(mp,mc,mp+'%','MEM')}<div class="gauge-rows">${gRow('cgroup用量',mu?fmtSz(mu):'—')}${gRow('cgroup限制',ml?fmtSz(ml):'—')}${gRow('kubectl top',top.memory_raw||'—')}${gRow('使用率',mp?mp+'%':'—')}</div></div></div>
+    <div class="gauge-card"><div class="gauge-hd"><div class="gauge-live"></div><span class="gauge-tt">Pod 内存</span><span class="gauge-bv" style="color:${mc}">${esc(top.memory_raw||'—')}</span></div>
+    <div class="gauge-in">${gauge(mp,mc,usageLabel(mp),'MEM')}<div class="gauge-rows">${gRow('当前',top.memory_raw||'—')}${gRow('Pod 限额',memLimit)}${gRow('使用率',usageLabel(mp))}</div></div></div>
 
     <div class="gauge-card"><div class="gauge-hd"><div class="gauge-live"></div><span class="gauge-tt">磁盘 /</span><span class="gauge-bv" style="color:${dc}">${cm.disk_use_pct||'—'}</span></div>
     <div class="gauge-in">${gauge(dp,dc,cm.disk_use_pct||'—','DISK')}<div class="gauge-rows">${gRow('总量',cm.disk_total||'—')}${gRow('已用',cm.disk_used||'—')}${gRow('可用',cm.disk_avail||'—')}</div></div></div>
 
-    <div class="gauge-card"><div class="gauge-hd"><span class="gauge-tt">其他指标</span></div>
+    <div class="gauge-card"><div class="gauge-hd"><span class="gauge-tt">容器 · ${esc(snap.target_container || '—')}</span></div>
     <div class="gauge-in"><div class="gauge-rows" style="width:100%">
-      ${gRow('打开 FD 数',cm.open_fds||'—')}
+      ${gRow('cgroup 内存',Number.isFinite(mu) ? fmtSz(mu) : '—')}
+      ${gRow('cgroup 限额',ml ? fmtSz(ml) : '—')}
+      ${gRow('打开 FD 数',cm.open_fds??'—')}
       ${gRow('CPU 节流时间',cm.cpu_throttled_time!=null?(cm.cpu_throttled_time/1e9).toFixed(2)+'s':'—')}
-      ${gRow('CPU 节流次数',cm.cpu_nr_throttled||'—')}
-      ${gRow('Restart 合计',snap?.pod_info?.containers?.reduce((s,c)=>s+c.restart_count,0)||0)}
-      ${gRow('QoS Class',snap?.pod_info?.qos_class||'—')}
+      ${gRow('CPU 节流次数',cm.cpu_nr_throttled??'—')}
+      ${gRow('Pod 重启合计',snap?.pod_info?.containers?.reduce((s,c)=>s+c.restart_count,0)||0)}
+      ${gRow('Pod QoS',snap?.pod_info?.qos_class||'—')}
     </div></div></div>
   </div>`;
 
-  html += _histData.length>=2
+  html += historyError ? `<div class="o-err" role="status">历史读取失败，稍后重试 · ${esc(historyError)}</div>`
+    : _histData.length>=2
     ? `<div class="ch-grid">
-        <div class="ch-card"><div class="ch-hd"><span class="ch-tt">CPU 历史 (毫核)</span><span id="hcv" style="font-size:14px;color:var(--a)"></span></div><div class="ch-body"><canvas id="chCpu" height="70"></canvas></div></div>
-        <div class="ch-card"><div class="ch-hd"><span class="ch-tt">内存历史</span><span id="hmv" style="font-size:14px;color:var(--a2)"></span></div><div class="ch-body"><canvas id="chMem" height="70"></canvas></div></div>
+        <div class="ch-card"><div class="ch-hd"><span class="ch-tt">Pod CPU 历史 (毫核)</span><span id="hcv" style="font-size:14px;color:var(--a)"></span></div><div class="ch-body"><canvas id="chCpu" height="70"></canvas></div></div>
+        <div class="ch-card"><div class="ch-hd"><span class="ch-tt">Pod 内存历史</span><span id="hmv" style="font-size:14px;color:var(--a2)"></span></div><div class="ch-body"><canvas id="chMem" height="70"></canvas></div></div>
       </div>`
-    : '<div style="color:var(--tx3);font-size:11px;padding:10px">历史趋势图将在后台采集 15 秒后可用（每 15s 一个采样点）</div>';
+    : '<div style="color:var(--tx3);font-size:11px;padding:10px">等待两个 Pod 采样点，每 15 秒采集一次</div>';
 
   document.getElementById('pmp-mt').innerHTML = html;
   if(_histData.length>=2) {
     const last = _histData[_histData.length-1];
     const cv = document.getElementById('hcv'), mv = document.getElementById('hmv');
-    if(cv) cv.textContent = last.cpu_raw||Math.round(last.cpu_m)+'m';
-    if(mv) mv.textContent = last.mem_raw||fmtSz(last.mem_bytes||0);
-    drawSpark('chCpu', _histData.map(d=>d.cpu_m||0), '#38bdf8');
-    drawSpark('chMem', _histData.map(d=>d.mem_bytes||0), '#a78bfa');
+    if(cv) cv.textContent = Number.isFinite(last.cpu_m) ? (last.cpu_raw || Math.round(last.cpu_m)+'m') : '暂无数据';
+    if(mv) mv.textContent = Number.isFinite(last.mem_bytes) ? (last.mem_raw || fmtSz(last.mem_bytes)) : '暂无数据';
+    drawSpark('chCpu', _histData.map(d=>d.cpu_m), '#38bdf8');
+    drawSpark('chMem', _histData.map(d=>d.mem_bytes), '#a78bfa');
   }
 }
 
 function drawSpark(id, vals, color) {
-  const c = document.getElementById(id); if(!c) return;
-  const W = c.parentElement.clientWidth-24, H = 70; c.width=W; c.height=H;
-  const ctx = c.getContext('2d'); ctx.clearRect(0,0,W,H);
-  const max = Math.max(...vals,1), rng = max||1;
+  const c = document.getElementById(id);
+  if (!c || !c.parentElement.clientWidth) return;
+  const W = Math.max(1,c.parentElement.clientWidth-24), H = 70;
+  c.width = W; c.height = H;
+  const ctx = c.getContext('2d');
+  const max = Math.max(...vals.filter(Number.isFinite),1);
   ctx.strokeStyle='rgba(255,255,255,.05)'; ctx.lineWidth=1;
   for(let i=1;i<4;i++){const y=H*i/4;ctx.beginPath();ctx.moveTo(0,y);ctx.lineTo(W,y);ctx.stroke();}
-  const pts = vals.map((v,i)=>({x:i/(vals.length-1)*W, y:H-(v/rng)*(H-10)-5}));
-  ctx.beginPath(); pts.forEach((p,i)=>i===0?ctx.moveTo(p.x,p.y):ctx.lineTo(p.x,p.y));
-  ctx.lineTo(W,H); ctx.lineTo(0,H); ctx.closePath();
-  const g=ctx.createLinearGradient(0,0,0,H); g.addColorStop(0,color+'44'); g.addColorStop(1,color+'00');
-  ctx.fillStyle=g; ctx.fill();
-  ctx.beginPath(); pts.forEach((p,i)=>i===0?ctx.moveTo(p.x,p.y):ctx.lineTo(p.x,p.y));
-  ctx.strokeStyle=color; ctx.lineWidth=2; ctx.stroke();
+  // Missing samples break the curve. A measured zero stays on the baseline.
+  const gradient = ctx.createLinearGradient(0,0,0,H);
+  gradient.addColorStop(0,color+'44'); gradient.addColorStop(1,color+'00');
+  let first = null, last;
+  for (let i=0;i<=vals.length;i++) {
+    const value = vals[i];
+    if (Number.isFinite(value)) {
+      const x = i/Math.max(vals.length-1,1)*W, y = H-value/max*(H-10)-5;
+      if (first === null) {
+        first = x;
+        ctx.beginPath(); ctx.moveTo(x,y);
+      } else ctx.lineTo(x,y);
+      last = {x,y};
+    } else if (first !== null) {
+      if (first === last.x) {
+        ctx.arc(first,last.y,2,0,2*Math.PI); ctx.fillStyle=color; ctx.fill();
+      } else {
+        ctx.strokeStyle=color; ctx.lineWidth=2; ctx.stroke();
+        ctx.lineTo(last.x,H); ctx.lineTo(first,H); ctx.closePath();
+        ctx.fillStyle=gradient; ctx.fill();
+      }
+      first = null;
+    }
+  }
 }
 
 function renderProcs(snap) {
@@ -6375,7 +6505,7 @@ function renderNetwork(snap) {
     <div class="ic"><div class="ic-hd"><span>🌐</span><span class="ic-tt">Pod 网络</span></div>
     <div class="ic-bd">${mkv('Pod IP',info.pod_ip||'—')}${mkv('Host IP',info.host_ip||'—')}${mkv('节点',info.node_name||'—')}</div></div>
     <div class="ic"><div class="ic-hd"><span>🔌</span><span class="ic-tt">暴露端口</span></div>
-    <div class="ic-bd">${(info.containers||[]).flatMap(c=>c.ports.map(p=>mkv(c.name+':'+p.containerPort,p.protocol||'TCP'))).join('')||mkv('无','—')}</div></div>
+    <div class="ic-bd">${(info.containers||[]).flatMap(c=>(c.ports||[]).map(p=>mkv(c.name+':'+p.containerPort,p.protocol||'TCP'))).join('')||mkv('无','—')}</div></div>
   </div>`;
   if(net.length) {
     html += `<div style="background:var(--bg2);border:1px solid var(--ln);border-radius:7px;overflow:hidden">
@@ -6463,6 +6593,10 @@ function renderEvents(snap) {
   const warns = events.filter(e=>e.type==='Warning').length;
   const bdg = document.getElementById('evBdg');
   if(bdg) bdg.innerHTML = warns>0 ? `<span style="margin-left:4px;background:var(--warn);color:var(--on-status);border-radius:10px;padding:1px 6px;font-size:9px">${warns}</span>` : '';
+  if (snap.events_error) {
+    el.innerHTML = `<div class="o-err" role="status" style="padding:30px;text-align:center">${esc(snap.events_error)}</div>`;
+    return;
+  }
   if(!events.length) { el.innerHTML='<div style="color:var(--tx3);padding:30px;text-align:center">无事件记录</div>'; return; }
   const icons = {Warning:'⚠️',Normal:'✅',Error:'❌'};
   el.innerHTML = `<div class="ev-list">${events.map(e=>`<div class="ev-item ${e.type||'Normal'}">
@@ -6477,7 +6611,7 @@ function renderEvents(snap) {
 
 function renderConfig(snap) {
   const info = snap.pod_info, el = document.getElementById('pmp-cf');
-  const ann = info.annotations||{}, vols = info.volumes||{}, ctrs = info.containers||[];
+  const ann = info.annotations||{}, vols = Array.isArray(info.volumes) ? info.volumes : [], ctrs = info.containers||[];
   el.innerHTML = `<div class="two-col">
     <div class="ic"><div class="ic-hd"><span>📌</span><span class="ic-tt">Annotations</span></div>
     <div class="ic-bd" style="max-height:180px;overflow-y:auto">
@@ -6493,15 +6627,39 @@ function renderConfig(snap) {
         <div>${mkv('Image',c.image)}${mkv('Pull Policy',c.image_pull_policy)}${mkv('State',c.state)}${mkv('Ready',c.ready?'✓ true':'✗ false')}${mkv('Restart Count',c.restart_count)}</div>
         <div>${mkv('CPU Requests',c.requests_cpu||'—')}${mkv('CPU Limits',c.limits_cpu||'—')}${mkv('Mem Requests',c.requests_mem||'—')}${mkv('Mem Limits',c.limits_mem||'—')}</div>
       </div>
-      ${c.env.length?`<div style="margin-top:9px"><div style="font-size:10px;color:var(--tx2);text-transform:uppercase;letter-spacing:1px;margin-bottom:5px">环境变量 (前20)</div><div style="max-height:160px;overflow-y:auto">${c.env.map(e=>mkv(e.name,typeof e.value==='string'?e.value:'[valueFrom]')).join('')}</div></div>`:''}
-      ${c.volume_mounts.length?`<div style="margin-top:9px"><div style="font-size:10px;color:var(--tx2);text-transform:uppercase;letter-spacing:1px;margin-bottom:5px">Volume Mounts</div>${c.volume_mounts.map(vm=>mkv(vm.name,`${vm.mountPath}${vm.readOnly?' (ro)':''}`)).join('')}</div>`:''}
+      ${c.env?.length?`<div style="margin-top:9px"><div style="font-size:10px;color:var(--tx2);text-transform:uppercase;letter-spacing:1px;margin-bottom:5px">环境变量 (前20)</div><div style="max-height:160px;overflow-y:auto">${c.env.map(e=>mkv(e.name,typeof e.value==='string'?e.value:'[valueFrom]')).join('')}</div></div>`:''}
+      ${c.volume_mounts?.length?`<div style="margin-top:9px"><div style="font-size:10px;color:var(--tx2);text-transform:uppercase;letter-spacing:1px;margin-bottom:5px">Volume Mounts</div>${c.volume_mounts.map(vm=>mkv(vm.name,`${vm.mountPath}${vm.readOnly?' (ro)':''}`)).join('')}</div>`:''}
     </div>
   </div>`).join('')}
   ${info.tolerations?.length?`<div class="ic"><div class="ic-hd"><span>🔑</span><span class="ic-tt">Tolerations</span></div><div class="ic-bd">${info.tolerations.map(t=>mkv(t.key||'(全部)',`${t.operator||'Exists'}${t.effect?' : '+t.effect:''}`)).join('')}</div></div>`:''}`;
 }
 
 // ── Logs ──────────────────────────────────────────────────────────────────────
+let logGeneration = 0;
+let logSource = '';
+function collectionTarget() {
+  const t = getT();
+  return JSON.stringify([_currentConnId, t.cluster_name, t.namespace, t.pod_name, t.container]);
+}
+function logSelection() {
+  return JSON.stringify([collectionTarget(), ...['logCtr','logTail','logSince'].map(id => document.getElementById(id).value)]);
+}
+function clearLogSnapshot() {
+  ++logGeneration;
+  _logRaw = logSource = '';
+  document.getElementById('logStat').textContent = '';
+  document.getElementById('btnDlLog').disabled = true;
+  document.getElementById('logBox').textContent = '请加载日志';
+}
+document.addEventListener('change', event => {
+  if (['logCtr','logTail','logSince'].includes(event.target.id)) clearLogSnapshot();
+});
 async function loadLogs() {
+  clearLogSnapshot();
+  if (!validateSelectedNamespace()) return;
+  const request = logGeneration;
+  const source = logSelection();
+  const current = () => request === logGeneration && source === logSelection();
   const t = getT();
   if(!t.cluster_name || !t.pod_name) { toast('请先配置目标 Pod','warn'); return; }
   const container = document.getElementById('logCtr').value;
@@ -6512,7 +6670,7 @@ async function loadLogs() {
   box.innerHTML = '<div class="o-dim">加载中...</div>';
   try {
     const r = await fetch(`${API}/monitor/logs`, {method:'POST', headers:{'Content-Type':'application/json'},
-      body: JSON.stringify({...t, container, tail, since})});
+      body: JSON.stringify({...instancePayload(t, _snap, container || t.container), tail, since})});
     // 先检查 Content-Type，防止 server 返回 HTML 错误页被误当 JSON 解析
     const ct = r.headers.get('content-type') || '';
     if(!ct.includes('application/json')) {
@@ -6523,11 +6681,17 @@ async function loadLogs() {
       const e = await r.json();
       throw new Error(e.error || `请求失败 (${r.status})`);
     }
-    const d = await r.json(); _logRaw = d.logs||'';
+    const d = await r.json();
+    if (!current()) return;
+    if (d.pod_uid && _snap && d.pod_uid !== _snap.pod_uid) throw new Error('实例已变化，请刷新监控');
+    if (d.error || typeof d.logs !== 'string') throw new Error(d.error || '日志格式无效');
+    _logRaw = d.logs;
+    logSource = source;
     renderLogs(_logRaw, filter);
     document.getElementById('logStat').textContent = `${_logRaw.split('\n').length} 行`;
     document.getElementById('btnDlLog').disabled = !_logRaw;
   } catch(e) {
+    if (!current()) return;
     box.innerHTML = `<div class="o-err" style="white-space:pre-wrap;font-size:11px">加载失败: ${esc(e.message)}</div>`;
   }
 }
@@ -6558,7 +6722,11 @@ function toggleWrap() {
 }
 
 function downloadLogsFile() {
-  if(!_logRaw) { toast('请先加载日志','warn'); return; }
+  if (!_logRaw || logSource !== logSelection()) {
+    clearLogSnapshot();
+    toast('请重新加载当前目标的日志', 'warn');
+    return;
+  }
   const t = getT();
   const ctr = document.getElementById('logCtr').value || 'default';
   const fname = `logs-${t.pod_name}-${ctr||'default'}-${fmtNowTs()}.log`;
@@ -6566,287 +6734,6 @@ function downloadLogsFile() {
   const url = URL.createObjectURL(blob); const a = document.createElement('a');
   a.href=url; a.download=fname; a.click(); URL.revokeObjectURL(url);
   toast(`已下载: ${fname}`, 'success');
-}
-
-// ── Pod File Browser ──────────────────────────────────────────────────────────
-async function fbList() {
-  const t = getT();
-  if(!t.cluster_name || !t.pod_name) { toast('请先配置集群和 Pod','warn'); return; }
-  const path = document.getElementById('fbPath').value || '/tmp';
-  _fbCurPath = path; _fbSelected = null;
-  document.getElementById('fbDlBtn').disabled = true;
-  document.getElementById('fbPreviewBtn').disabled = true;
-  document.getElementById('fbSelInfo').textContent = '';
-  document.getElementById('fbStatus').textContent = '加载中...';
-  document.getElementById('fbCurPath').textContent = path;
-  document.getElementById('fbPreviewBox').classList.remove('show');
-
-  try {
-    const r = await fetch(`${API}/pod/files`, {method:'POST', headers:{'Content-Type':'application/json'},
-      body: JSON.stringify({...t, path})});
-    const d = await r.json();
-    if(d.error) { document.getElementById('fbStatus').textContent = ''; document.getElementById('fbList').innerHTML = `<div style="color:var(--a5);padding:20px;font-size:12px">✗ ${esc(d.error)}</div>`; return; }
-    const files = d.files||[];
-    document.getElementById('fbStatus').textContent = '';
-    document.getElementById('fbCount').textContent = `  ${files.length} 项`;
-
-    let html = '';
-    // Parent dir shortcut
-    if(path !== '/') {
-      html += `<div class="fb-item fb-dir" onclick="fbNav('..')">
-        <span class="fb-icon">📁</span>
-        <span class="fb-name">..</span>
-        <span class="fb-meta" style="color:var(--tx3)">上级目录</span>
-      </div>`;
-    }
-    if(!files.length) { html += `<div style="color:var(--tx3);padding:20px;text-align:center;font-size:12px">目录为空</div>`; }
-    for(const f of files) {
-      const icon = f.is_dir ? '📁' : getFileIcon(f.name);
-      html += `<div class="fb-item ${f.is_dir?'fb-dir':''}"
-        data-path="${esc(f.path)}" data-name="${esc(f.name)}" data-isdir="${f.is_dir}"
-        onclick="fbSelectEl(this)" ondblclick="fbDblClickEl(this)">
-        <span class="fb-icon">${icon}</span>
-        <span class="fb-name" title="${esc(f.path)}">${esc(f.name)}${f.is_link?' ↗':''}</span>
-        <span class="fb-size">${f.is_dir?'':esc(f.size)}</span>
-        <span class="fb-meta">${esc(f.modified)}</span>
-      </div>`;
-    }
-    document.getElementById('fbList').innerHTML = html;
-  } catch(e) { document.getElementById('fbStatus').textContent = ''; document.getElementById('fbList').innerHTML = `<div style="color:var(--a5);padding:20px;font-size:12px">✗ ${esc(e.message)}</div>`; }
-}
-
-function getFileIcon(name) {
-  const n = name.toLowerCase();
-  if(n.endsWith('.log')||n.endsWith('.txt')) return '📄';
-  if(n.endsWith('.java')||n.endsWith('.class')) return '☕';
-  if(n.endsWith('.json')||n.endsWith('.yaml')||n.endsWith('.yml')) return '📋';
-  if(n.endsWith('.sh')||n.endsWith('.bash')) return '⚡';
-  if(n.endsWith('.html')||n.endsWith('.htm')) return '🔥';
-  if(n.endsWith('.jfr')||n.endsWith('.hprof')) return '📊';
-  if(n.endsWith('.zip')||n.endsWith('.tar')||n.endsWith('.gz')) return '📦';
-  if(n.endsWith('.xml')||n.endsWith('.properties')||n.endsWith('.conf')) return '⚙️';
-  return '📄';
-}
-
-function fbSelectEl(el) {
-  document.querySelectorAll('.fb-item').forEach(e => e.classList.remove('selected'));
-  el.classList.add('selected');
-  const path  = el.dataset.path;
-  const name  = el.dataset.name;
-  const isDir = el.dataset.isdir === 'true';
-  if(!isDir) {
-    _fbSelected = path;
-    document.getElementById('fbDlBtn').disabled = false;
-    document.getElementById('fbPreviewBtn').disabled = false;
-    document.getElementById('fbSelInfo').textContent = `已选: ${name}`;
-    document.getElementById('fbPreviewBox').classList.remove('show');
-  } else {
-    _fbSelected = null;
-    document.getElementById('fbDlBtn').disabled = true;
-    document.getElementById('fbPreviewBtn').disabled = true;
-    document.getElementById('fbSelInfo').textContent = `目录: ${name}`;
-  }
-}
-
-function fbDblClickEl(el) {
-  const path  = el.dataset.path;
-  const isDir = el.dataset.isdir === 'true';
-  if(isDir) { document.getElementById('fbPath').value = path; fbList(); }
-}
-
-function fbNav(relative) {
-  const cur = document.getElementById('fbPath').value || '/';
-  let newPath;
-  if(relative === '..') {
-    const parts = cur.split('/').filter(Boolean);
-    parts.pop();
-    newPath = '/' + parts.join('/') || '/';
-  } else {
-    newPath = (cur.endsWith('/') ? cur : cur+'/') + relative;
-  }
-  document.getElementById('fbPath').value = newPath;
-  fbList();
-}
-
-function fbUp() {
-  fbNav('..');
-}
-
-async function fbDownload() {
-  if(!_fbSelected) { toast('请先选择文件','warn'); return; }
-  const t = getT();
-  if(!t.cluster_name || !t.pod_name) { toast('请先配置集群和 Pod','warn'); return; }
-  document.getElementById('fbDlBtn').disabled = true;
-  document.getElementById('fbStatus').textContent = '下载中...';
-  try {
-    // Use form POST to trigger browser download
-    const form = document.createElement('form'); form.method='POST'; form.action=`${API}/pod/files/download`;
-    form.style.display='none'; form.target='_blank';
-    // Can't directly POST JSON to get file download, so use fetch+blob
-    console.log('fbDownload:', {t, path: _fbSelected});
-    const r = await fetch(`${API}/pod/files/download`, {
-      method: 'POST', headers: {'Content-Type':'application/json'},
-      body: JSON.stringify({...t, path: _fbSelected})
-    });
-    if(!r.ok) {
-      const e = await r.json();
-      const detail = [e.error, e.debug ? JSON.stringify(e.debug) : null].filter(Boolean).join('\n');
-      throw new Error(detail || '下载失败');
-    }
-    const blob = await r.blob();
-    const fname = _fbSelected.split('/').pop();
-    const url = URL.createObjectURL(blob); const a = document.createElement('a');
-    a.href=url; a.download=fname; a.click(); URL.revokeObjectURL(url);
-    toast(`已下载: ${fname}`, 'success');
-    document.getElementById('fbStatus').textContent = `✓ 已下载 ${fname}`;
-  } catch(e) {
-    const msg = e.message || String(e);
-    toast(msg.split('\n')[0], 'error');
-    document.getElementById('fbStatus').textContent = '✗ ' + msg.split('\n')[0];
-  }
-  document.getElementById('fbDlBtn').disabled = false;
-}
-
-async function fbPreview() {
-  if(!_fbSelected) return;
-  const t = getT();
-  const box = document.getElementById('fbPreviewBox');
-  box.textContent = '加载中...'; box.classList.add('show');
-  try {
-    const d = await safePost(`${API}/pod/files/tail`, {...t, path: _fbSelected, lines: 200});
-    if(d.error) { box.textContent = '✗ ' + d.error; return; }
-    box.textContent = d.content || '(空文件)';
-  } catch(e) { box.textContent = '✗ ' + e.message; }
-}
-
-// ── Monitor File Browser ──────────────────────────────────────────────────────
-let _fbMonSelected = null;
-async function fbListMon() {
-  // Use ConnectionStore to get current connection
-  var conn = null;
-  if (window.ConnectionStore && typeof ConnectionStore.getCurrentConnection === 'function') {
-    conn = ConnectionStore.getCurrentConnection();
-  }
-  if (!conn) { toast('请先连接 Pod', 'warn'); return; }
-  var t = {
-    cluster_name: conn.cluster || conn.cluster_name || '',
-    namespace: conn.namespace || 'default',
-    pod_name: conn.pod || conn.pod_name || '',
-    container: conn.container || '',
-  };
-  if (!t.pod_name) { toast('请先连接 Pod', 'warn'); return; }
-  const path = document.getElementById('fbPathMon')?.value || '/tmp';
-  const listEl = document.getElementById('fbListMon');
-  if (!listEl) return;
-  listEl.innerHTML = '<div style="color:var(--tx3);padding:20px;text-align:center">加载中...</div>';
-  try {
-    const d = await safePost(`${API}/pod/files`, {...t, path});
-    if (d.error) { listEl.innerHTML = `<div style="color:var(--err);padding:20px;text-align:center">✗ ${d.error}</div>`; return; }
-    const files = d.files || [];
-    if (!files.length) { listEl.innerHTML = '<div style="color:var(--tx3);padding:20px;text-align:center">空目录</div>'; return; }
-    // 添加上级目录链接
-    let html = '';
-    if (path !== '/') {
-      html = `<div class="fb-item fb-dir" onclick="fbUpMon()">
-        <span>📁</span>
-        <span>..</span>
-        <span style="margin-left:auto;color:var(--tx3);font-size:10px">上级目录</span>
-      </div>`;
-    }
-    html += files.map(f => {
-      const isDir = f.is_dir || f.type === 'dir';
-      const icon = isDir ? '📁' : '📄';
-      const type = isDir ? 'dir' : 'file';
-      return `
-        <div class="fb-item ${_fbMonSelected===f.path?'on':''} ${isDir?'fb-dir':''}" data-path="${esc(f.path)}" data-type="${type}" onclick="fbSelectMon(this,'${esc(f.path)}','${type}')">
-          <span>${icon}</span>
-          <span>${esc(f.name)}</span>
-          <span style="margin-left:auto;color:var(--tx3);font-size:10px">${isDir?'':(f.size||'')}</span>
-        </div>
-      `;
-    }).join('');
-    listEl.innerHTML = html;
-    document.getElementById('fbCurPathMon').textContent = path;
-    document.getElementById('fbCountMon').textContent = ` (${files.length} 项)`;
-  } catch(e) { listEl.innerHTML = `<div style="color:var(--err);padding:20px;text-align:center">✗ ${e.message}</div>`; }
-}
-function fbSelectMon(el, path, type) {
-  _fbMonSelected = path;
-  document.querySelectorAll('#fbListMon .fb-item').forEach(i => i.classList.remove('on'));
-  el.classList.add('on');
-  // 启用下载和预览按钮
-  const dlBtn = document.getElementById('fbDlBtnMon');
-  const pvBtn = document.getElementById('fbPreviewBtnMon');
-  const selInfo = document.getElementById('fbSelInfoMon');
-  if (type === 'dir') {
-    // 目录：点击进入，不启用下载/预览
-    if (dlBtn) dlBtn.disabled = true;
-    if (pvBtn) pvBtn.disabled = true;
-    if (selInfo) selInfo.textContent = '';
-    document.getElementById('fbPathMon').value = path;
-    fbListMon();
-  } else {
-    // 文件：启用下载/预览
-    if (dlBtn) dlBtn.disabled = false;
-    if (pvBtn) pvBtn.disabled = false;
-    if (selInfo) selInfo.textContent = path.split('/').pop();
-  }
-}
-function fbUpMon() {
-  const path = document.getElementById('fbPathMon')?.value || '/tmp';
-  const parts = path.split('/').filter(Boolean);
-  parts.pop();
-  document.getElementById('fbPathMon').value = '/' + parts.join('/');
-  fbListMon();
-}
-async function fbDownloadMon() {
-  if (!_fbMonSelected) return;
-  var conn = null;
-  if (window.ConnectionStore && typeof ConnectionStore.getCurrentConnection === 'function') {
-    conn = ConnectionStore.getCurrentConnection();
-  }
-  if (!conn) { toast('请先连接 Pod', 'warn'); return; }
-  var t = {
-    cluster_name: conn.cluster || conn.cluster_name || '',
-    namespace: conn.namespace || 'default',
-    pod_name: conn.pod || conn.pod_name || '',
-    container: conn.container || '',
-  };
-  try {
-    const r = await fetch(`${API}/pod/files/download`, {
-      method: 'POST', headers: {'Content-Type':'application/json'}, credentials: 'include',
-      body: JSON.stringify({...t, path: _fbMonSelected})
-    });
-    if (!r.ok) throw new Error('下载失败');
-    const blob = await r.blob();
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a'); a.href = url; a.download = _fbMonSelected.split('/').pop(); a.click();
-    URL.revokeObjectURL(url);
-  } catch(e) { toast('下载失败: ' + e.message, 'err'); }
-}
-async function fbPreviewMon() {
-  if (!_fbMonSelected) return;
-  var conn = null;
-  if (window.ConnectionStore && typeof ConnectionStore.getCurrentConnection === 'function') {
-    conn = ConnectionStore.getCurrentConnection();
-  }
-  if (!conn) { toast('请先连接 Pod', 'warn'); return; }
-  var t = {
-    cluster_name: conn.cluster || conn.cluster_name || '',
-    namespace: conn.namespace || 'default',
-    pod_name: conn.pod || conn.pod_name || '',
-    container: conn.container || '',
-  };
-  const pane = document.getElementById('fbPreviewPaneMon');
-  const content = document.getElementById('fbPreviewContentMon');
-  if (!pane || !content) return;
-  pane.style.display = 'flex';
-  content.textContent = '加载中...';
-  try {
-    const d = await safePost(`${API}/pod/files/tail`, {...t, path: _fbMonSelected, lines: 200});
-    if (d.error) { content.textContent = '✗ ' + d.error; return; }
-    content.textContent = d.content || '(空文件)';
-  } catch(e) { content.textContent = '✗ ' + e.message; }
 }
 
 // ── Cluster management ─────────────────────────────────────────────────────────
@@ -6999,8 +6886,8 @@ async function autoLoadNs(clusterName) {
   try {
     const r = await fetch(`${API}/clusters/${encodeURIComponent(clusterName)}/namespaces`);
     const d = await r.json();
-    const ns = d.namespaces||[];
-    if(!ns.length) return;
+    if (r.status !== 403 && (!r.ok || !Array.isArray(d.namespaces))) return;
+    const ns = r.status === 403 ? [] : d.namespaces;
     // store in global for reuse
     window._clusterNs = window._clusterNs||{};
     window._clusterNs[clusterName] = ns;
@@ -7015,8 +6902,17 @@ function normalizeActiveNamespace(nsList) {
   const allowed = nsList || [];
   // 重建选项前记住当前连接的真实 namespace
   const prevValue = ptNs.value;
-  const connNs = (window._currentConnId || '').split('/')[1] || '';
+  const active = _connections.find(c => c.id === _currentConnId);
+  const connNs = active?.namespace || (_currentConnId || '').split('/')[1] || '';
   ptNs.dataset.allowedNamespaces = JSON.stringify(allowed);
+  if (connNs && !allowed.includes(connNs)) {
+    const unavailable = new Option(connNs + ' · 无访问权限', connNs, true, true);
+    unavailable.disabled = true;
+    ptNs.replaceChildren(unavailable, ...allowed.map(ns => new Option(ns, ns)));
+    clearLogSnapshot();
+    resetArtifactViews();
+    return;
+  }
   if (!allowed.length) {
     ptNs.innerHTML = '<option value="">无可用 namespace</option>';
     ptNs.value = '';
@@ -7038,7 +6934,7 @@ function validateSelectedNamespace() {
   if (!ptNs) return true;
   let allowed = [];
   try { allowed = JSON.parse(ptNs.dataset.allowedNamespaces || '[]'); } catch {}
-  if (allowed.length && !allowed.includes(ptNs.value)) {
+  if (ptNs.dataset.allowedNamespaces && !allowed.includes(ptNs.value)) {
     toast('请选择已授权的 namespace', 'warn');
     return false;
   }
@@ -7333,8 +7229,7 @@ document.addEventListener('DOMContentLoaded', async function() {
   renderCmdPal();
   hardenCommandSearchAutofill();
   setTimeout(hardenCommandSearchAutofill, 300);
-  checkHealth();
-  setInterval(checkHealth, 8000);
+  startHealthPolling();
   // 连接健康检查：加载后 3 秒首次检查，之后每 60 秒检查一次
   setTimeout(checkConnectionsHealth, 3000);
   setInterval(checkConnectionsHealth, 60000);
@@ -7411,15 +7306,6 @@ window.toggleAutoRefresh = toggleAutoRefresh;
 window.loadLogs = loadLogs;
 window.downloadLogsFile = downloadLogsFile;
 window.toggleWrap = toggleWrap;
-
-// 文件浏览器
-window.fbList = fbList;
-window.fbUp = fbUp;
-window.fbNav = fbNav;
-window.fbDownload = fbDownload;
-window.fbPreview = fbPreview;
-window.fbSelectEl = fbSelectEl;
-window.fbDblClickEl = fbDblClickEl;
 
 // 终端
 window.termInit = termInit;
@@ -7799,12 +7685,6 @@ window.showThreadStack = showThreadStack;
 window.checkDeadlock = checkDeadlock;
 window.closeThreadDiag = closeThreadDiag;
 window.closeThreadStack = closeThreadStack;
-
-// 来自 components/filebrowser.js
-window.fbGetCurPath = fbGetCurPath;
-window.fbSetCurPath = fbSetCurPath;
-window.fbGetFiles = fbGetFiles;
-window.renderFileBrowser = renderFileBrowser;
 
 // ══ Hot Swap Workbench 热替换工作台 ══════════════════════════════════════════
 // 四步工作流：jad 反编译 → 编辑 → mc 编译 → retransform 热加载

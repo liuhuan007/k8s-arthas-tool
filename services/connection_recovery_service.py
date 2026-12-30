@@ -14,6 +14,30 @@ from models.db import Database
 log = logging.getLogger(__name__)
 
 
+SAMPLING_BUSY = "连接仍有采样任务，请等待结束或核实中断任务后再删除"
+
+
+def delete_idle_connection(db, connection_id, *, stale_only=False, owner_id=None):
+    """Return the deleted count, or None when an existing connection must be retained.
+
+    The guard must be part of DELETE. A separate pre-check races with reservation
+    and deleting a connection cascades to profiler_tasks.
+    """
+    where = """id = ? AND NOT EXISTS (
+        SELECT 1 FROM profiler_tasks WHERE connection_id = connections.id
+        AND status IN ('starting','running'))"""
+    params = (connection_id,)
+    if stale_only:
+        where += " AND status = 'stale'"
+    if owner_id is not None:
+        where += " AND owner_user_id = ?"
+        params += (owner_id,)
+    count = db.delete("connections", where, params)
+    if not count and db.fetch_one("SELECT id FROM connections WHERE id=?", (connection_id,)):
+        return None
+    return count
+
+
 class ConnectionRecoveryService:
     """服务重启时的连接恢复服务。
 
@@ -175,27 +199,10 @@ class ConnectionRecoveryService:
         Returns:
             {"ok": True, "cleaned": [...], "count": int}
         """
-        if conn_ids:
-            cleaned = []
-            for cid in conn_ids:
-                row = self.db.fetch_one(
-                    "SELECT id FROM connections WHERE id = ? AND status = ?",
-                    (cid, "stale"),
-                )
-                if row:
-                    self.db.delete("connections", "id = ?", (cid,))
-                    cleaned.append(cid)
-        else:
-            rows = self.db.fetch_all(
-                "SELECT id FROM connections WHERE status = ?",
-                ("stale",),
-            )
-            cleaned = []
-            for row in (rows or []):
-                cid = row.get("id", "")
-                if cid:
-                    self.db.delete("connections", "id = ?", (cid,))
-                    cleaned.append(cid)
+        if not conn_ids:
+            rows = self.db.fetch_all("SELECT id FROM connections WHERE status = ?", ("stale",))
+            conn_ids = [row["id"] for row in rows]
+        cleaned = [cid for cid in conn_ids if cid and delete_idle_connection(self.db, cid, stale_only=True)]
 
         log.info("[ConnectionRecovery] 清理了 %d 个 stale 连接", len(cleaned))
         return {"ok": True, "cleaned": cleaned, "count": len(cleaned)}

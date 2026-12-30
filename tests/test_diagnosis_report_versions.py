@@ -350,6 +350,46 @@ def test_report_prompt_explains_that_collected_but_unobserved_evidence_is_not_mi
     assert "not missing" in joined and "do not request" in joined
 
 
+def test_sparse_profile_revalidates_prior_support_once(report_env):
+    database, store, session = report_env
+    _seed_idle_cpu_run(store, session)
+    loader = ReportContextLoader(session_store=store)
+    context = loader.load(session["id"], 1001)
+    payload = {"plan_id": context.plan.plan_id, **context.correlation.to_dict()}
+    stale = next(item for item in payload["unresolved_items"] if item.get("field") == "headline_total_samples")
+    payload["unresolved_items"].remove(stale)
+    payload["supported_hypotheses"] = [stale["hypothesis_id"]]
+    inference = payload["inferences"][0]
+    inference["supporting_evidence_ids"] = stale["evidence_ids"]
+    inference["confidence"] = 95
+    store.append_event(session["id"], AgentEvent("correlation", payload, status=payload["status"]), user_id=1001)
+    for _ in range(2):
+        current = loader.load(session["id"], 1001)
+        assert not current.correlation.supported_hypotheses
+        assert current.correlation.inferences[0].confidence == 0
+    rows = database.fetch_all("SELECT id FROM agent_events WHERE session_id=? AND event_type='correlation'",
+                              (session["id"],))
+    assert len(rows) == 3
+
+
+def test_sparse_cpu_report_rejects_unsubstantiated_model_diagnosis(report_env, monkeypatch):
+    database, store, session = report_env
+    monkeypatch.setattr(report_writer_module, "load_default_model_config", lambda *a, **kw: {"id": 9})
+    gateway = _Gateway(content={
+        "summary": "Confirmed service hotspot", "root_cause": "Confirmed service hotspot",
+        "confidence": 99, "inferences": ["Confirmed service hotspot"],
+        "recommendations": ["Immediately restart all instances"], "next_actions": ["Run another CPU profile"],
+    })
+    _seed_idle_cpu_run(store, session)
+    report = _writer(database, store, gateway).generate(session["id"], 1001)["report_json"]
+    assert report["confidence"] == 0
+    assert "39" in report["summary"]
+    assert "Confirmed service hotspot" not in json.dumps(report)
+    assert "Immediately restart" not in json.dumps(report)
+    assert report["next_actions"]
+    assert not report["root_causes"]
+
+
 def test_next_actions_never_recollect_evidence_that_claim_not_observed_covers(report_env, monkeypatch):
     """D12: on a second real idle-pod run the v5 prompt produced an accurate summary and root_cause,
     but still listed "Obtain extended thread stack traces over time" in next_actions although

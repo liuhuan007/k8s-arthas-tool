@@ -51,6 +51,23 @@ def _insert_task_log(database, run_id, status, finished_at):
     })
 
 
+@pytest.mark.parametrize("status", ["starting", "running"])
+def test_archive_must_not_cascade_an_unresolved_sampling(cleanup_database, status):
+    db = cleanup_database
+    db.insert("connections", dict(id="conn", cluster_name="qa", namespace="orders", pod_name="app"))
+    _insert_task_log(db, "run-interrupted", "failed", _timestamp(40))
+    _insert_task_log(db, "run-finished", "success", _timestamp(40))
+    db.insert("profiler_tasks", dict(id="job", run_id="run-interrupted", connection_id="conn",
+                                     type="cpu", status=status))
+    cleanup_module.TaskLogsCleanupService().cleanup_expired_logs()
+    assert db.exists("profiler_tasks", "id=? AND status=?", ("job", status))
+    assert db.exists("task_logs", "id=?", ("run-interrupted",))
+    assert db.fetch_all("SELECT id FROM task_logs_archive") == [{"id": "run-finished"}]
+    db.update("profiler_tasks", {"status": "failed"}, "id=?", ("job",))
+    cleanup_module.TaskLogsCleanupService().cleanup_expired_logs()
+    assert db.exists("task_logs_archive", "id=?", ("run-interrupted",))
+
+
 def test_cleanup_archives_expired_finished_rows_then_deletes_active_copy(cleanup_database):
     cleanup_database.update(
         'system_configs', {'value': '30'}, 'key = ?', ('task_logs.retention_days',),

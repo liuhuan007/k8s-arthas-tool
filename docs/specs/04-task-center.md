@@ -4,7 +4,7 @@
 **更新日期**: 2026-07-17
 **状态**: 当前权威设计
 
-> 本文档承载任务中心的当前设计口径。实施细节以 `docs/plans/03-task-center-plan.md` 为准；工具包元数据、压缩包执行和产物归属规则以 `docs/tool-management.md` 为准。
+> 本文档承载任务中心的当前设计口径。实施细节以 `docs/plans/03-task-center-plan.md` 为准；工具包元数据、压缩包执行和产物归属规则以 [`docs/tool-management.md`](../tool-management.md) 为准。
 
 ---
 
@@ -302,7 +302,7 @@ tool_packages.source_manifest.parameters_schema
 - 负向：执行前可能增加一次 Pod 文件复制和 sha256 校验；必须处理并发锁、超时和补分发失败恢复。
 - 中性：P0 的 `manual` 行为保持不变，P1 仅在用户显式选择自动策略时增加副作用。
 
-**参考：** `docs/tool-management.md` 的工具分发规则、`docs/plans/03-task-center-plan.md` F10 实施计划、`docs/plans/11-intelligent-diagnosis-platform-roadmap.md` 的 Agent 受控执行边界。
+**参考：** [`docs/tool-management.md`](../tool-management.md) 的工具分发规则、`docs/plans/03-task-center-plan.md` F10 实施计划、`docs/plans/11-intelligent-diagnosis-platform-roadmap.md` 的 Agent 受控执行边界。
 
 ---
 
@@ -563,7 +563,7 @@ P0 不恢复空壳 `task_artifacts` 表；后续确有跨 run 检索、统计和
 
 ### 12.2 Agent 接入已验证契约
 
-- [x] Agent 服务层已有任务中心桥接契约：计划步骤只能转换为 `task_definition_draft`，执行前调用预检，执行后 Evidence 必须携带 `run_id`。验证：`tests/test_agent_task_center_bridge.py`
+- [x] Agent 服务层已有任务中心桥接契约：计划步骤只能转换为 `task_definition_draft`，执行前调用预检，执行后 Evidence 必须携带 `run_id`。验证：[`tests/test_agent_task_center_bridge.py`](../../tests/test_agent_task_center_bridge.py)
 - [x] Agent 服务层选择工具箱工具时必须接收来自任务中心 `tool-options` 的 option 契约，并把 `source_snapshot` 固化到任务草稿，不直接拼接命令。验证：`tests/test_agent_task_center_bridge.py::test_agent_tool_package_action_uses_task_center_option_contract`
 - [x] Agent API 层已把 `/api/agent/sessions/{session_id}/execute` 接到 `AgentTaskCenterBridge + TaskExecutionGateway`；预检失败返回 `need_action` 且不创建 run，成功执行返回携带真实 `run_id` 的 Evidence。验证：`tests/test_agent_task_center_api.py::test_agent_execute_endpoint_returns_need_action_when_preflight_fails`、`tests/test_agent_task_center_api.py::test_agent_execute_endpoint_returns_evidence_with_real_run_id`
 - [x] 前端 Agent 证据卡片可从真实 Agent 执行事件打开任务运行详情，并展示/下载 Evidence 携带的 artifacts。验证：`tests/test_diagnosis_frontend.py::TestAgentChatJs::test_agent_evidence_can_open_task_run_and_artifacts`

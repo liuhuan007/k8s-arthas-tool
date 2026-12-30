@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
+import hashlib
 import http.cookiejar
 import json
 import os
@@ -30,6 +31,38 @@ from tools.collect_release_evidence import EvidenceBundleWriter, verify_manifest
 PASS = "PASS"
 FAIL = "FAIL"
 BLOCKED = "BLOCKED"
+# The release image runs exactly one JVM by main class. Never return argv or environment.
+_HOTSPOT_PROBE = r"""
+set -eu
+blocked() { printf '%s\n' "$1"; exit 0; }
+for tool in awk tr; do command -v "$tool" >/dev/null || blocked probe_tool_missing; done
+pid=
+for comm in /proc/[0-9]*/comm; do
+    [ -r "$comm" ] || continue
+    read -r name < "$comm" || continue
+    [ "$name" = java ] || continue
+    [ -z "$pid" ] || blocked java_process_not_unique
+    dir=${comm%/comm}
+    pid=${dir##*/}
+done
+[ -n "$pid" ] || blocked java_process_missing
+ticks() { awk '{print $22}' "/proc/$pid/stat"; }
+before=$(ticks) || blocked java_identity_unreadable
+[ -r "/proc/$pid/cmdline" ] || blocked java_identity_unreadable
+tr '\000' '\n' < "/proc/$pid/cmdline" | awk '
+    NR == 1 { next }
+    seen { next }
+    cp == 1 { if ($0 != "/app/cpu-hotspot.jar") exit 1; cp = 2; next }
+    cp == 2 { if ($0 != "com.example.HotCpuApplication") exit 1; seen = 1; next }
+    $0 == "-cp" { cp = 1; next }
+    $0 !~ /^-/ || $0 == "-jar" { exit 1 }
+    END { if (!seen) exit 1 }
+' || blocked hotspot_class_mismatch
+[ "$before" = "$(ticks)" ] || blocked java_identity_changed
+printf '%s %s\n' "$pid" "$before"
+"""
+_PROBE_REASONS = {"probe_tool_missing", "java_process_missing", "java_process_not_unique",
+                  "java_identity_unreadable", "hotspot_class_mismatch", "java_identity_changed"}
 _FIXED_CAPABILITIES = (
     "jvm_dashboard",
     "thread_top",
@@ -49,8 +82,9 @@ class HarnessConfig:
     namespace: str = ""
     service_name: str = ""
     container_name: str = ""
-    expected_hot_method_regex: str = r"com\.example\.phase65\.HotCpuApplication\.spinCpu"
-    evidence_dir: Path = Path("phase65-evidence")
+    workload_image: str = ""
+    expected_hot_method_regex: str = r"com\.example\.HotCpuApplication\.spinCpu"
+    evidence_dir: Path = Path("evidence")
     runtime: str = "builtin"
     timeout_seconds: int = 180
 
@@ -61,18 +95,14 @@ class HarnessConfig:
             base_url=str(values.get("E2E_BASE_URL", "")).rstrip("/"),
             username=str(values.get("E2E_USERNAME", "")),
             password=str(values.get("E2E_PASSWORD", "")),
-            kube_context=str(values.get("E2E_KUBE_CONTEXT", "")),
+            kube_context=str(values.get("E2E_KUBE_CONTEXT", "")).strip(),
+            workload_image=str(values.get("CPU_E2E_WORKLOAD_IMAGE", "")).strip(),
             cluster_name=str(values.get("E2E_CLUSTER_NAME", "")),
             namespace=str(values.get("E2E_NAMESPACE", "")),
             service_name=str(values.get("E2E_SERVICE_NAME", "")),
             container_name=str(values.get("E2E_CONTAINER_NAME", "")),
-            expected_hot_method_regex=str(
-                values.get(
-                    "E2E_EXPECTED_HOT_METHOD_REGEX",
-                    r"com\.example\.phase65\.HotCpuApplication\.spinCpu",
-                )
-            ),
-            evidence_dir=Path(str(values.get("E2E_EVIDENCE_DIR", "phase65-evidence"))),
+            expected_hot_method_regex=str(values.get("E2E_EXPECTED_HOT_METHOD_REGEX") or cls.expected_hot_method_regex),
+            evidence_dir=Path(str(values.get("E2E_EVIDENCE_DIR", "evidence"))),
             runtime=str(values.get("E2E_RUNTIME", "builtin")).lower(),
             timeout_seconds=int(str(values.get("E2E_TIMEOUT_SECONDS", "180"))),
         )
@@ -131,7 +161,8 @@ class ReleaseApiClient:
         url = path if path.startswith(("http://", "https://")) else f"{self.config.base_url}/{path.lstrip('/')}"
         request = Request(url, method="GET")
         with self._opener.open(request, timeout=60) as response:
-            destination.write_bytes(response.read())
+            with destination.open("wb") as output:
+                shutil.copyfileobj(response, output)
 
 
 class RealKubectl:
@@ -143,7 +174,124 @@ class RealKubectl:
         if self.context:
             command.extend(["--context", self.context])
         command.extend(arguments)
-        return subprocess.run(command, text=True, capture_output=True, timeout=30, check=False)
+        return subprocess.run(command, encoding="utf-8", errors="replace", capture_output=True, timeout=30, check=False)
+
+
+class TargetRejected(Exception):
+    """Only predefined non-sensitive reasons may cross the target-check boundary."""
+
+
+class ReleaseTargetProbe:
+    """Read-only target checks shared by operators and the protected release job."""
+
+    def __init__(self, config: HarnessConfig, kubectl: KubectlTransport | None = None):
+        self.config = config
+        self.kubectl = kubectl or RealKubectl(config.kube_context)
+
+    def missing_config(self) -> list[str]:
+        missing = []
+        required = {
+            "kube_context": self.config.kube_context,
+            "workload_image": self.config.workload_image,
+            "cluster_name": self.config.cluster_name,
+            "namespace": self.config.namespace,
+            "service_name": self.config.service_name,
+            "container_name": self.config.container_name,
+        }
+        missing.extend(name for name, value in required.items() if not value.strip())
+        try:
+            pattern = self.config.expected_hot_method_regex
+            if not pattern.strip() or re.search(pattern, ""):
+                missing.append("expected_hot_method_regex")
+        except re.error:
+            missing.append("expected_hot_method_regex")
+        if shutil.which("kubectl") is None and isinstance(self.kubectl, RealKubectl):
+            missing.append("kubectl")
+        return missing
+
+    def _ready_target(self) -> dict[str, str]:
+        result = self.kubectl.run((
+            "-n", self.config.namespace, "get", "pods", "-l",
+            f"app={self.config.service_name}", "-o", "json",
+        ))
+        if result.returncode != 0:
+            raise OSError("Kubernetes Pod query failed")
+        try:
+            ready = [
+                pod for pod in json.loads(result.stdout)["items"]
+                if not pod["metadata"].get("deletionTimestamp")
+                and any(condition.get("type") == "Ready" and condition.get("status") == "True"
+                        for condition in pod["status"].get("conditions", []))
+            ]
+            if len(ready) != 1:
+                return {}
+            pod = ready[0]
+            spec, = [entry for entry in pod["spec"]["containers"] if entry["name"] == self.config.container_name]
+            if pod["metadata"]["namespace"] != self.config.namespace or pod["status"]["phase"] != "Running":
+                return {}
+            if spec["image"] != self.config.workload_image:
+                raise TargetRejected("workload_image_mismatch")
+            container, = [
+                entry for entry in pod["status"]["containerStatuses"]
+                if entry["name"] == self.config.container_name and entry.get("ready") is True
+            ]
+            target = {
+                "pod_name": pod["metadata"]["name"],
+                "pod_uid": pod["metadata"]["uid"],
+                "container_name": container["name"],
+                "container_id": container["containerID"],
+                "namespace": self.config.namespace,
+                "cluster_name": self.config.cluster_name,
+            }
+            if not all(isinstance(value, str) and value for value in target.values()):
+                return {}
+            return target
+        except (AttributeError, TypeError, KeyError, ValueError):
+            return {}
+
+    def _jvm_identity(self, target: dict[str, str]) -> dict[str, str]:
+        probe = self.kubectl.run((
+            "-n", target["namespace"], "exec", target["pod_name"], "-c", target["container_name"],
+            "--", "sh", "-c", _HOTSPOT_PROBE,
+        ))
+        if probe.returncode == 0 and probe.stdout.strip() in _PROBE_REASONS:
+            raise TargetRejected(probe.stdout.strip())
+        match = re.fullmatch(r"([1-9][0-9]{0,9}) ([1-9][0-9]{0,19})", probe.stdout.strip())
+        if probe.returncode != 0 or not match:
+            return {}
+        return {"java_pid": match[1], "start_ticks": match[2]}
+
+    def unchanged(self, expected: dict[str, str]) -> bool:
+        try:
+            target = self._ready_target()
+            if not target or any(expected.get(k) != v for k, v in target.items()):
+                return False
+            return {**target, **self._jvm_identity(target)} == expected
+        except TargetRejected:
+            return False
+
+    def check(self) -> HarnessResult:
+        missing = self.missing_config()
+        if missing:
+            return HarnessResult(BLOCKED, 2, "prerequisites_missing", missing_prerequisites=missing)
+        try:
+            identity = self._ready_target()
+        except TargetRejected as error:
+            return HarnessResult(BLOCKED, 2, str(error), missing_prerequisites=["workload_image"])
+        except (OSError, subprocess.TimeoutExpired):
+            return HarnessResult(BLOCKED, 2, "kubernetes_unavailable", missing_prerequisites=["kubernetes"])
+        if not identity:
+            return HarnessResult(BLOCKED, 2, "ready_java_pod_not_unique", missing_prerequisites=["java_pod"])
+        try:
+            jvm = self._jvm_identity(identity)
+        except TargetRejected as error:
+            return HarnessResult(BLOCKED, 2, str(error), missing_prerequisites=["java_process"])
+        except (OSError, subprocess.TimeoutExpired):
+            jvm = {}
+        if not jvm:
+            return HarnessResult(BLOCKED, 2, "java_process_unavailable", missing_prerequisites=["java_process"])
+        identity.update(jvm)
+        return HarnessResult("TARGET_READY", 0, identifiers=identity)
 
 
 class CpuReleaseHarness:
@@ -157,24 +305,13 @@ class CpuReleaseHarness:
     ) -> None:
         self.config = config
         self.api = api_client or ReleaseApiClient(config)
-        self.kubectl = kubectl or RealKubectl(config.kube_context)
+        self.target = ReleaseTargetProbe(config, kubectl)
         timestamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
         self.bundle = EvidenceBundleWriter(config.evidence_dir / timestamp)
 
     def preflight(self) -> HarnessResult:
-        missing = []
-        required = {
-            "base_url": self.config.base_url,
-            "username": self.config.username,
-            "password": self.config.password,
-            "cluster_name": self.config.cluster_name,
-            "namespace": self.config.namespace,
-            "service_name": self.config.service_name,
-            "container_name": self.config.container_name,
-        }
-        missing.extend(name for name, value in required.items() if not value)
-        if shutil.which("kubectl") is None and isinstance(self.kubectl, RealKubectl):
-            missing.append("kubectl")
+        missing = self.target.missing_config()
+        missing.extend(name for name in ("base_url", "username", "password") if not getattr(self.config, name).strip())
         if self.config.runtime not in {"builtin", "agentscope"}:
             missing.append("runtime")
         if missing:
@@ -183,55 +320,13 @@ class CpuReleaseHarness:
             health = self.api.request("GET", "/api/health")
         except (HTTPError, URLError, TimeoutError, OSError, ValueError):
             return self._finish(BLOCKED, "platform_unreachable", missing=["platform_health"])
-        if health.get("ok") is not True or health.get("status") != "ready":
+        if not isinstance(health, dict) or health.get("ok") is not True or health.get("status") != "ready":
             return self._finish(BLOCKED, "platform_not_ready", missing=["platform_health"])
-        pod_result = self.kubectl.run(
-            (
-                "-n",
-                self.config.namespace,
-                "get",
-                "pods",
-                "-l",
-                f"app={self.config.service_name}",
-                "-o",
-                "json",
-            )
-        )
-        if pod_result.returncode != 0:
-            return self._finish(BLOCKED, "kubernetes_unavailable", missing=["kubernetes"])
-        try:
-            pod_data = json.loads(pod_result.stdout)
-            ready_pods = [
-                item
-                for item in pod_data.get("items", [])
-                if any(
-                    condition.get("type") == "Ready" and condition.get("status") == "True"
-                    for condition in item.get("status", {}).get("conditions", [])
-                )
-            ]
-        except (TypeError, ValueError):
-            ready_pods = []
-        if len(ready_pods) != 1:
-            return self._finish(BLOCKED, "ready_java_pod_not_unique", missing=["java_pod"])
-        pod_name = ready_pods[0]["metadata"]["name"]
-        java = self.kubectl.run(
-            (
-                "-n",
-                self.config.namespace,
-                "exec",
-                pod_name,
-                "-c",
-                self.config.container_name,
-                "--",
-                "sh",
-                "-c",
-                "ps -eo args | grep '[j]ava'",
-            )
-        )
-        if java.returncode != 0 or "java" not in java.stdout.lower():
-            return self._finish(BLOCKED, "java_process_unavailable", missing=["java_process"])
-        self.bundle.add_json("kubernetes/pod-snapshot.json", ready_pods[0], "kubectl")
-        return HarnessResult(PASS, 0, identifiers={"pod_name": pod_name})
+        result = self.target.check()
+        if result.status != "TARGET_READY":
+            return self._finish(BLOCKED, result.reason_code, missing=result.missing_prerequisites)
+        self.bundle.add_json("kubernetes/pod-snapshot.json", result.identifiers, "kubectl")
+        return HarnessResult(PASS, 0, identifiers=result.identifiers)
 
     def run(self) -> HarnessResult:
         preflight = self.preflight()
@@ -286,15 +381,12 @@ class CpuReleaseHarness:
                 return self._finish(FAIL, "cpu_plan_contract_failed", failed=["five_step_order"])
             pending_confirmation = plan.get("pending_confirmation") if isinstance(plan, dict) else None
             profiler = actions[-1]
-            profiler_requires_confirmation = bool(profiler.get("requires_confirmation"))
-            if isinstance(pending_confirmation, dict):
-                profiler_requires_confirmation = (
-                    profiler_requires_confirmation
-                    and pending_confirmation.get("status") == "needs_confirmation"
-                    and str(pending_confirmation.get("action_id") or "")
-                    == str(profiler.get("action_id") or profiler.get("id") or "")
-                )
-            if not profiler_requires_confirmation:
+            if not (
+                profiler.get("requires_confirmation") is True
+                and isinstance(pending_confirmation, dict)
+                and pending_confirmation.get("status") == "needs_confirmation"
+                and pending_confirmation.get("action_id") == (profiler.get("action_id") or profiler.get("id"))
+            ):
                 return self._finish(FAIL, "profiler_confirmation_missing", failed=["profiler_state"])
             action_id = str(profiler.get("action_id") or profiler.get("id") or "")
             if not action_id:
@@ -308,11 +400,14 @@ class CpuReleaseHarness:
                     "GET", f"/api/agent/sessions/{session_id}/events?after_sequence=0"
                 )
                 completed_low_risk_run_ids = _completed_low_risk_run_ids(events, actions[:4])
-                if len(completed_low_risk_run_ids) == 4:
+                if len(set(completed_low_risk_run_ids)) == 4:
                     break
                 time.sleep(2)
             else:
                 return self._finish(FAIL, "low_risk_runs_incomplete", failed=["four_low_risk_runs"])
+            target = preflight.identifiers
+            if not _same_target(plan.get("scope"), target) or not self.target.unchanged(target):
+                return self._finish(FAIL, "sampling_target_changed", failed=["target_before_confirmation"])
             first_confirm = self.api.request(
                 "POST",
                 f"/api/agent/sessions/{session_id}/actions/{action_id}/confirm",
@@ -327,7 +422,7 @@ class CpuReleaseHarness:
             second_run_id = str(second_confirm.get("run_id") or "")
             first_profiler_task_id = _profiler_task_id(first_confirm)
             second_profiler_task_id = _profiler_task_id(second_confirm)
-            if not first_run_id or first_run_id != second_run_id:
+            if not first_run_id or first_run_id != second_run_id or first_run_id in completed_low_risk_run_ids:
                 return self._finish(FAIL, "profiler_confirmation_not_idempotent", failed=["unique_run"])
             if (
                 not first_profiler_task_id
@@ -347,16 +442,23 @@ class CpuReleaseHarness:
                     "GET", f"/api/agent/sessions/{session_id}/evidence"
                 )
                 profiler_evidence = _find_run_evidence(evidence, first_run_id)
-                if _profiler_artifact_is_bound(profiler_evidence):
+                if profiler_evidence:
                     break
                 time.sleep(2)
             else:
                 return self._finish(FAIL, "profiler_artifact_missing", failed=["collapsed_artifact"])
+            if (not _same_target(profiler_evidence.get("target_snapshot"), target)
+                    or not self.target.unchanged(target)):
+                return self._finish(FAIL, "sampling_target_changed", failed=["target_after_sampling"])
             artifact = self.bundle.root / "artifacts" / "cpu-profile.collapsed"
             self.api.download(profiler_download_ref, artifact)
+            if not _matches_profile(profiler_evidence, first_run_id, artifact):
+                return self._finish(FAIL, "profiler_artifact_mismatch", failed=["artifact_binding"])
             facts = _parse_collapsed_artifact(artifact)
             if facts is None or artifact.stat().st_size == 0:
                 return self._finish(FAIL, "profiler_artifact_invalid", failed=["collapsed_artifact"])
+            if not _matches_headline(profiler_evidence, facts):
+                return self._finish(FAIL, "profiler_facts_mismatch", failed=["profile_headline"])
             if not _hot_method_in_facts(facts, self.config.expected_hot_method_regex):
                 return self._finish(FAIL, "expected_hot_method_not_found", failed=["hot_method"])
             self.bundle.add_json(
@@ -412,6 +514,11 @@ class CpuReleaseHarness:
                     "report_version_not_initial",
                     failed=["report_version"],
                 )
+            evidence_ids = {
+                item["evidence_id"] for item in _extract_runs(evidence)
+                if isinstance(item.get("evidence_id"), str) and item["evidence_id"].strip()
+                and _evidence_run_id(item) in expected_run_ids
+            }
             report_facts = report.get("facts")
             if (
                 not isinstance(report_facts, list)
@@ -420,6 +527,7 @@ class CpuReleaseHarness:
                     isinstance(fact, dict)
                     and isinstance(fact.get("evidence_ids"), list)
                     and bool(fact["evidence_ids"])
+                    and all(isinstance(ref, str) and ref in evidence_ids for ref in fact["evidence_ids"])
                     for fact in report_facts
                 )
             ):
@@ -428,21 +536,26 @@ class CpuReleaseHarness:
                     "report_fact_evidence_missing",
                     failed=["report_fact_evidence"],
                 )
-            if not re.search(
-                self.config.expected_hot_method_regex,
-                json.dumps(report_facts, ensure_ascii=False),
+            if not any(
+                profiler_evidence.get("evidence_id") in fact["evidence_ids"]
+                and isinstance(fact.get("text"), str)
+                and _matches_method(fact["text"], self.config.expected_hot_method_regex)
+                for fact in report_facts
             ):
                 return self._finish(
                     FAIL,
                     "report_hotspot_facts_missing",
                     failed=["report_hotspot_facts"],
                 )
-            if first_run_id not in set(report.get("evidence_run_ids") or []):
+            report_runs = report.get("evidence_run_ids")
+            if not isinstance(report_runs, list) or not all(run in report_runs for run in expected_run_ids):
                 return self._finish(
                     FAIL,
                     "report_run_binding_invalid",
                     failed=["profiler_report_run_id"],
                 )
+            if not _supports_profile_hotspot(report, profiler_evidence["evidence_id"], evidence_ids):
+                return self._finish(FAIL, "report_hotspot_unsupported", failed=["profile_root_cause"])
             report_id = str(
                 report_projection.get("report_id")
                 or report.get("report_id")
@@ -494,16 +607,6 @@ class CpuReleaseHarness:
                     "memory_candidate_not_idempotent",
                     failed=["memory_candidate_append"],
                 )
-            searchable = json.dumps(
-                {
-                    "evidence": evidence,
-                    "report": report,
-                    "memory_candidates": candidates,
-                },
-                ensure_ascii=False,
-            )
-            if not re.search(self.config.expected_hot_method_regex, searchable):
-                return self._finish(FAIL, "expected_hot_method_not_found", failed=["hot_method"])
             self.bundle.add_json("agent/events.json", events, "public-api")
             self.bundle.add_json("agent/evidence.json", evidence, "public-api")
             self.bundle.add_json("agent/report.json", report_projection, "public-api")
@@ -531,7 +634,7 @@ class CpuReleaseHarness:
                     "pod_name": pod_name,
                 },
             )
-        except (HTTPError, URLError, TimeoutError, OSError, ValueError, KeyError) as error:
+        except (HTTPError, URLError, TimeoutError, OSError, ValueError, KeyError, subprocess.TimeoutExpired) as error:
             return self._finish(FAIL, f"harness_execution_{type(error).__name__.lower()}", failed=["public_flow"])
 
     def _finish(
@@ -643,40 +746,45 @@ def _extract_runs(evidence: Any) -> list[dict[str, Any]]:
     return []
 
 
+def _same_target(scope: Any, expected: dict[str, str]) -> bool:
+    if not isinstance(scope, dict):
+        return False
+    runtime = scope.get("runtime_target", {})
+    if not isinstance(runtime, dict):
+        return False
+    for key in ("cluster_name", "namespace", "pod_name", "container_name", "pod_uid"):
+        values = [item.get(key) for item in (scope, runtime) if item.get(key) not in (None, "")]
+        if not values and key != "pod_uid":
+            return False
+        if any(value != expected[key] for value in values):
+            return False
+    return True
+
+
+def _evidence_run_id(item: dict[str, Any]) -> str:
+    source = item.get("source")
+    ref = item.get("source_ref")
+    ids = [
+        item.get("run_id"),
+        source.get("run_id") if isinstance(source, dict) else None,
+        ref.get("run_id") if isinstance(ref, dict) else None,
+        ref[9:] if isinstance(ref, str) and ref.startswith("task-run:") else None,
+    ]
+    values = [value for value in ids if value is not None]
+    if not values or not all(isinstance(value, str) and value == values[0] for value in values):
+        return ""
+    return values[0]
+
+
 def _find_run_evidence(evidence: Any, run_id: str) -> dict[str, Any]:
     for item in _extract_runs(evidence):
-        source = item.get("source") if isinstance(item.get("source"), dict) else {}
-        source_ref = item.get("source_ref") if isinstance(item.get("source_ref"), dict) else {}
-        item_run_id = str(
-            item.get("run_id")
-            or item.get("id")
-            or source.get("run_id")
-            or source_ref.get("run_id")
-            or ""
-        )
-        if item_run_id == run_id:
+        if _evidence_run_id(item) == run_id and _profile_refs(item):
             return item
     return {}
 
 
 def _all_evidence_run_ids(evidence: Any) -> set[str]:
-    run_ids: set[str] = set()
-    for item in _extract_runs(evidence):
-        source = item.get("source") if isinstance(item.get("source"), dict) else {}
-        source_ref = item.get("source_ref")
-        structured_source_ref = source_ref if isinstance(source_ref, dict) else {}
-        run_id = str(
-            item.get("run_id")
-            or item.get("id")
-            or source.get("run_id")
-            or structured_source_ref.get("run_id")
-            or ""
-        )
-        if not run_id and isinstance(source_ref, str) and source_ref.startswith("task-run:"):
-            run_id = source_ref.removeprefix("task-run:")
-        if run_id:
-            run_ids.add(run_id)
-    return run_ids
+    return {_evidence_run_id(item) for item in _extract_runs(evidence)} - {""}
 
 
 def _profiler_task_id(response: Any) -> str:
@@ -708,45 +816,47 @@ def _has_enabled_model_config(response: Any) -> bool:
     return False
 
 
-def _profiler_artifact_is_bound(evidence: dict[str, Any]) -> bool:
-    """Verify that same-run Evidence records the collapsed profile or its facts sidecar."""
-    if not evidence:
+def _profile_refs(evidence: dict[str, Any]) -> list[dict[str, Any]]:
+    attributes = evidence.get("attributes")
+    refs = attributes.get("artifact_refs") if isinstance(attributes, dict) else None
+    if not isinstance(refs, list):
+        return []
+    return [
+        ref for ref in refs if isinstance(ref, dict)
+        and ref.get("type") == "profiler_artifact" and ref.get("format") == "collapsed"
+    ]
+
+
+def _matches_profile(evidence: dict[str, Any], run_id: str, path: Path) -> bool:
+    """Require the exact bytes published by the confirmed Task Center run."""
+    refs = _profile_refs(evidence)
+    if len(refs) != 1 or _evidence_run_id(evidence) != run_id:
         return False
-    artifacts = evidence.get("artifacts")
-    if not isinstance(artifacts, list):
-        attributes = evidence.get("attributes")
-        if isinstance(attributes, dict):
-            artifacts = attributes.get("artifact_refs")
-    if not isinstance(artifacts, list):
-        data = evidence.get("data") if isinstance(evidence.get("data"), dict) else {}
-        artifacts = data.get("artifacts")
-    if not isinstance(artifacts, list):
+    ref = refs[0]
+    name = ref.get("path")
+    if not isinstance(name, str) or not re.fullmatch(
+        rf"data/profiler/{re.escape(run_id)}/[^/\\]+[.]collapsed", name
+    ):
         return False
-    for artifact in artifacts:
-        if not isinstance(artifact, dict):
-            continue
-        artifact_type = str(
-            artifact.get("artifact_type")
-            or artifact.get("type")
-            or artifact.get("evidence_type")
-            or ""
-        ).lower()
-        artifact_format = str(artifact.get("format") or "").lower()
-        artifact_path = str(
-            artifact.get("path")
-            or artifact.get("external_ref")
-            or artifact.get("ref")
-            or ""
-        ).lower()
-        collapsed_profile = "profiler" in artifact_type and (
-            artifact_format == "collapsed" or artifact_path.endswith(".collapsed")
-        )
-        facts_sidecar = artifact_type == "cpu_profile_facts" and (
-            artifact_format == "json" or artifact_path.endswith(".facts.json")
-        )
-        if collapsed_profile or facts_sidecar:
-            return True
-    return False
+    with path.open("rb") as stream:
+        return (ref.get("size") == os.fstat(stream.fileno()).st_size
+                and ref.get("sha256") == hashlib.file_digest(stream, "sha256").hexdigest())
+
+
+def _matches_headline(evidence: dict[str, Any], facts: dict[str, Any]) -> bool:
+    from services.evidence_parsers.cpu_profile import cpu_profile_headline
+
+    attributes = evidence.get("attributes")
+    if not isinstance(attributes, dict) or evidence.get("status") != "success":
+        return False
+    return all(
+        not isinstance(attributes.get(key), bool) and attributes.get(key) == value
+        for key, value in cpu_profile_headline(facts).items()
+    )
+
+
+def _matches_method(text: str, regex: str) -> bool:
+    return any(re.search(regex, value) for value in (text, text.replace("/", ".")))
 
 
 def _parse_collapsed_artifact(path: Any) -> Optional[dict[str, Any]]:
@@ -760,18 +870,38 @@ def _parse_collapsed_artifact(path: Any) -> Optional[dict[str, Any]]:
 
 
 def _hot_method_in_facts(facts: dict[str, Any], regex: str) -> bool:
-    """Match the expected hot method against parsed self-time rankings.
+    """Require the expected method to lead a sufficiently populated CPU recording."""
+    from services.evidence_parsers.cpu_profile import MIN_HOTSPOT_SAMPLES, MIN_HOTSPOT_SELF_PERCENT
 
-    Collapsed frames use JVM internal form (com/example/Foo.bar) while the
-    configured regex is usually dot form, so both spellings are tried. This is
-    a presentation normalisation of an already-parsed frame, not invented data.
-    """
-    for item in facts.get("top_self_methods") or []:
-        if not isinstance(item, dict):
+    count = facts.get("total_samples")
+    ranked = facts.get("top_self_methods")
+    if type(count) is not int or count < MIN_HOTSPOT_SAMPLES or not isinstance(ranked, list) or not ranked:
+        return False
+    top = ranked[0]
+    if not isinstance(top, dict) or not isinstance(top.get("method"), str):
+        return False
+    percent = top.get("percent")
+    return (type(percent) in (int, float) and MIN_HOTSPOT_SELF_PERCENT <= percent <= 100
+            and _matches_method(top["method"], regex))
+
+
+def _supports_profile_hotspot(report, profile_id, evidence_ids):
+    """A method in the fact list alone is not a supported diagnosis."""
+    roots = report.get("root_causes")
+    supported = report.get("supported_hypotheses")
+    if not isinstance(roots, list) or not isinstance(supported, list):
+        return False
+    for root in roots:
+        if not isinstance(root, dict):
             continue
-        method = str(item.get("method") or "")
-        candidates = {method, method.replace("/", ".")}
-        if any(re.search(regex, candidate) for candidate in candidates):
+        claim = root.get("hypothesis_id")
+        refs = root.get("supporting_evidence_ids")
+        confidence = root.get("confidence")
+        if (claim in ("business_thread_hotspot", "hypothesis-cpu") and claim in supported
+                and type(confidence) is int and 0 < confidence <= 100
+                and root.get("contradicting_evidence_ids") == []
+                and isinstance(refs, list) and profile_id in refs and root.get("evidence_ids") == refs
+                and all(isinstance(ref, str) and ref in evidence_ids for ref in refs)):
             return True
     return False
 
@@ -785,8 +915,12 @@ def _memory_candidate_result(response: Any) -> dict[str, Any]:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    argparse.ArgumentParser(description="Phase 6.5 real CPU release E2E").parse_args(argv)
-    result = CpuReleaseHarness(HarnessConfig.from_env()).run()
+    parser = argparse.ArgumentParser(description="Phase 6.5 real CPU release E2E", allow_abbrev=False)
+    parser.add_argument("--check-target", action="store_true",
+                        help="Read only the Kubernetes target and JVM identity, without running the platform workflow")
+    args = parser.parse_args(argv)
+    config = HarnessConfig.from_env()
+    result = ReleaseTargetProbe(config).check() if args.check_target else CpuReleaseHarness(config).run()
     print(json.dumps(asdict(result), ensure_ascii=False, sort_keys=True))
     return result.exit_code
 

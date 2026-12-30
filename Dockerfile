@@ -21,7 +21,7 @@ RUN python -m pip install --no-cache-dir -r requirements-lock.txt \
          python -m pip install --no-cache-dir -r requirements-agentscope.txt; \
        fi
 
-COPY server.py rbac.yaml ./
+COPY server.py rbac.yaml llms.txt ./
 COPY api ./api
 COPY models ./models
 COPY services ./services
@@ -30,8 +30,8 @@ COPY static ./static
 COPY tools ./tools
 COPY data/config ./data/config
 
-RUN addgroup --system arthas \
-    && adduser --system --ingroup arthas --home /app arthas \
+RUN addgroup --system --gid 10001 arthas \
+    && adduser --system --uid 10001 --ingroup arthas --home /app arthas \
     && mkdir -p /app/data/db /app/data/profiler \
     && chown -R arthas:arthas /app/data
 
@@ -44,7 +44,7 @@ ENV ARTHAS_HOST=0.0.0.0 \
     PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1
 
-USER arthas
+USER 10001:10001
 EXPOSE 5005
 
 HEALTHCHECK --interval=15s --timeout=5s --start-period=30s --retries=5 \

@@ -2,10 +2,10 @@
 
 ## Schema Authority
 
-`models/schema.py` is the only executable and authoritative database schema.
-`models/db.py` only opens database connections and calls `install_schema()`; it
+[`models/schema.py`](../../models/schema.py) is the only executable and authoritative database schema.
+[`models/db.py`](../../models/db.py) only opens database connections and calls `install_schema()`; it
 does not contain independent DDL or alternate schema paths.
-Schema changes must update `models/schema.py` and its contract tests together.
+Schema changes must update [`models/schema.py`](../../models/schema.py) and its contract tests together.
 
 ## Core Tables
 
@@ -80,7 +80,7 @@ or malformed tokens fail closed.
 
 ## Final-Schema Boundaries
 
-The schema installer creates only the tables defined in `models/schema.py`.
+The schema installer creates only the tables defined in [`models/schema.py`](../../models/schema.py).
 No alternate role-task table, owner column, or parallel DDL is part of the
 database contract.
 

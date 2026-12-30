@@ -2,9 +2,9 @@
 
 ## Authority
 
-The sole database schema authority is `models/schema.py`. It defines the full
+The sole database schema authority is [`models/schema.py`](../../models/schema.py). It defines the full
 fresh-database table, index, and seed contract through `install_schema()`.
-`models/db.py` must not define a second schema or alternate schema path.
+[`models/db.py`](../../models/db.py) must not define a second schema or alternate schema path.
 
 ## Authoritative Domains
 
@@ -73,7 +73,7 @@ invalid or expired tokens fail closed.
 
 ## Maintenance Rule
 
-To change the schema, update `models/schema.py` and its tests. Do not introduce
+To change the schema, update [`models/schema.py`](../../models/schema.py) and its tests. Do not introduce
 parallel DDL, alternate role tables, or alternate owner fields in application
 code or documentation.
 

@@ -2,7 +2,7 @@
 
 ## 1. 文档定位与冻结边界
 
-本文冻结方向 B「治理型证据采集与诊断动作入口」Phase 1 的范围、依赖顺序、接口语义与验收标准。上位依据为 `docs/plans/2026-11-22-proactive-diagnosis-architecture-and-tasks.md` 与 `docs/plans/2026-11-23-proactive-diagnosis-status-and-delta.md`。本文批准前不编写实现代码和测试代码。
+本文冻结方向 B「治理型证据采集与诊断动作入口」Phase 1 的范围、依赖顺序、接口语义与验收标准。上位依据为 [`docs/plans/2026-11-22-proactive-diagnosis-architecture-and-tasks.md`](2026-11-22-proactive-diagnosis-architecture-and-tasks.md) 与 [`docs/plans/2026-11-23-proactive-diagnosis-status-and-delta.md`](2026-11-23-proactive-diagnosis-status-and-delta.md)。本文批准前不编写实现代码和测试代码。
 
 ### 1.1 目标
 
@@ -35,11 +35,11 @@
 
 | 领域 | 当前证据 | Phase 1 结论 |
 | --- | --- | --- |
-| 目标解析 | `services/batch_target_resolver.py` 已支持 Pod/Container 展开与 Node 过滤；`resource_type=node` 被明确拒绝 | 复用解析器，补齐统一身份；不得开放伪远程 Node 执行 |
+| 目标解析 | [`services/batch_target_resolver.py`](../../services/batch_target_resolver.py) 已支持 Pod/Container 展开与 Node 过滤；`resource_type=node` 被明确拒绝 | 复用解析器，补齐统一身份；不得开放伪远程 Node 执行 |
 | 工具目录 | `tool_packages`、工具产物表已保存版本、SHA256、支持系统和安装信息 | 在既有表与 JSON 字段上补完整目录契约，不新增表 |
 | 执行记录 | `task_logs.id` 是 Task Center 的权威 `run_id`；批量已有 `partial` 状态 | 所有通道复用该标识，保留部分失败状态 |
 | 证据入库 | `AgentTaskCenterBridge` 仅为 Agent action 调用 `EvidenceCollector.from_task_run` | 新增普通执行适配入口，禁止伪造 Agent 计划锚点 |
-| 主动会话 | `services/anomaly_detector.py` 选择首个 active admin；`EvidenceHub` 使用传入用户建会话 | 改为系统服务账户持有，按目标授权可见 |
+| 主动会话 | [`services/anomaly_detector.py`](../../services/anomaly_detector.py) 选择首个 active admin；`EvidenceHub` 使用传入用户建会话 | 改为系统服务账户持有，按目标授权可见 |
 | 异常合并 | 当前冷却键为 Pod + rule | 改为 Workload + rule，并保留 Pod 信号明细 |
 | 信号来源 | K8s Event 与状态采集尚未形成并列的规范化输入 | Event 与状态快照分别入证据，禁止文本替代状态 |
 | 风险执行 | 热更新存在确认字段被直接置真的旁路 | 所有中高风险动作统一经 SafetyGate 与人工确认 |
@@ -343,16 +343,16 @@ Task Center 每次进入终态时，由统一完成钩子调用 EvidenceHub 的�
 
 | 需求 | 契约位置 | 自动测试证据 | Spike 证据 |
 | --- | --- | --- | --- |
-| P0 一：统一目标模型 | §4 | 五类身份、UID、单批共用、重试与 Node 拒绝用例 | 成功路径步骤 1；Pod 消失反例 |
-| P0 二：版本化目录 | §5 | 版本固定、变体匹配、空间、摘要与保留用例 | 成功路径步骤 2 |
-| P0 三：执行自动进入 EvidenceHub | §3.1、§6 | 普通执行、去重、投递恢复、坏工件与伪造 ID 用例 | 成功路径步骤 3—5；坏工件反例 |
-| P0 四：批量安全预览 | §7 | 一次性令牌、阈值、全拒/部分拒绝与 `partial` 用例 | 部分失败反例 |
-| D6：系统账户与可见性 | §8 | 系统所有权、REST/MCP 同判、撤销授权用例 | 越权反例 |
-| D5：Workload 合并 | §9 | 同 Workload 合并、跨 Workload 隔离与冷却边界用例 | 同轮多 Pod 信号合并记录 |
-| D1/D2：双信号源 | §10 | Event/状态分离、重启增长与去重用例 | 状态证据进入 Bundle |
-| 最小闭环 | §12.1—§12.2 | 两次独立触发、同一触发重放、完整证据引用用例 | 1 Node + 1 Pod + 1 采集器 + 1 定时任务 + 1 Agent |
-| 五类反例 | §12.3 | 越权、重放、Pod 消失、坏工件、部分失败各至少一条用例 | §12.3 全项通过 |
-| 安全边界 | §1.3、§6.3、§13.1 | 四入口自由命令/任意文件读取拒绝用例 | 无旁路执行记录 |
+| P0 一：统一目标模型 | [§4](2026-11-28-phase1-spec-and-acceptance.md#4-p0-一统一目标模型) | 五类身份、UID、单批共用、重试与 Node 拒绝用例 | 成功路径步骤 1；Pod 消失反例 |
+| P0 二：版本化目录 | [§5](2026-11-28-phase1-spec-and-acceptance.md#5-p0-二版本化工具与采集器目录) | 版本固定、变体匹配、空间、摘要与保留用例 | 成功路径步骤 2 |
+| P0 三：执行自动进入 EvidenceHub | [§3.1](2026-11-28-phase1-spec-and-acceptance.md#31-唯一治理链)、[§6](2026-11-28-phase1-spec-and-acceptance.md#6-p0-三执行自动进入-evidencehub) | 普通执行、去重、投递恢复、坏工件与伪造 ID 用例 | 成功路径步骤 3—5；坏工件反例 |
+| P0 四：批量安全预览 | [§7](2026-11-28-phase1-spec-and-acceptance.md#7-p0-四批量执行安全预览) | 一次性令牌、阈值、全拒/部分拒绝与 `partial` 用例 | 部分失败反例 |
+| D6：系统账户与可见性 | [§8](2026-11-28-phase1-spec-and-acceptance.md#8-d6系统服务账户与可见性) | 系统所有权、REST/MCP 同判、撤销授权用例 | 越权反例 |
+| D5：Workload 合并 | [§9](2026-11-28-phase1-spec-and-acceptance.md#9-d5workload-级合并与冷却) | 同 Workload 合并、跨 Workload 隔离与冷却边界用例 | 同轮多 Pod 信号合并记录 |
+| D1/D2：双信号源 | [§10](2026-11-28-phase1-spec-and-acceptance.md#10-d1d2双信号源与独立证据) | Event/状态分离、重启增长与去重用例 | 状态证据进入 Bundle |
+| 最小闭环 | [§12.1](2026-11-28-phase1-spec-and-acceptance.md#121-环境与角色)—[§12.2](2026-11-28-phase1-spec-and-acceptance.md#122-成功路径) | 两次独立触发、同一触发重放、完整证据引用用例 | 1 Node + 1 Pod + 1 采集器 + 1 定时任务 + 1 Agent |
+| 五类反例 | [§12.3](2026-11-28-phase1-spec-and-acceptance.md#123-五类反例) | 越权、重放、Pod 消失、坏工件、部分失败各至少一条用例 | [§12.3](2026-11-28-phase1-spec-and-acceptance.md#123-五类反例) 全项通过 |
+| 安全边界 | [§1.3](2026-11-28-phase1-spec-and-acceptance.md#13-范围外)、[§6.3](2026-11-28-phase1-spec-and-acceptance.md#63-脱敏与引用)、[§13.1](2026-11-28-phase1-spec-and-acceptance.md#131-自动测试) | 四入口自由命令/任意文件读取拒绝用例 | 无旁路执行记录 |
 
 ## 13. 测试与发布门禁
 

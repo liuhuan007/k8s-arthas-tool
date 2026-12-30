@@ -220,12 +220,14 @@ TOOLS = [
     },
     {
         "name": "thread_dump",
-        "description": "导出线程 Dump。必须引用诊断计划中已持久化的 session_id 与 action_id；当前尚未接入受治理执行适配器。",
+        "risk_level": "medium",
+        "description": "导出线程 Dump 并分析锁等待环。必须引用已有计划，先请求确认，再以 confirmed=true 执行。",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "session_id": {"type": "string", "description": "持久化诊断会话 ID"},
-                "action_id": {"type": "string", "description": "持久化诊断动作 ID"}
+                "action_id": {"type": "string", "description": "持久化诊断动作 ID"},
+                "confirmed": {"type": "boolean", "default": False, "description": "线程采集确认位"}
             },
             "required": ["session_id", "action_id"],
             "additionalProperties": False
@@ -519,7 +521,7 @@ def _execute_governed_artifact_tool(tool_name: str, arguments: Dict[str, Any]) -
             "采样工具只能由已认证的 MCP 传输层调用。",
         )
     allowed = {"session_id", "action_id"}
-    if tool_name == "profiler_cpu":
+    if tool_name in _GOVERNED_ARTIFACT_TOOLS:
         allowed.add("confirmed")
     if set(arguments) - allowed:
         return _tool_error(
@@ -529,7 +531,7 @@ def _execute_governed_artifact_tool(tool_name: str, arguments: Dict[str, Any]) -
         )
     if "confirmed" in arguments and type(arguments["confirmed"]) is not bool:
         return _tool_error("failed", "tool_arguments_invalid", "confirmed 必须是布尔值。")
-    if tool_name != "profiler_cpu":
+    if tool_name not in _GOVERNED_ARTIFACT_TOOLS:
         return _tool_error(
             "failed",
             "execution_adapter_missing",

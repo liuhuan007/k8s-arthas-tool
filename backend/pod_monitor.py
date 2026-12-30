@@ -14,11 +14,12 @@ Pod Monitor Backend
 
 import subprocess, json, re, time, threading
 import os
+import math
 import logging
 from datetime import datetime, timezone
 from collections import deque
 from dataclasses import dataclass, field, asdict
-from typing import Optional, Dict, Deque, List
+from typing import Callable, Optional, Dict, Deque, List
 
 # ── 时序指标缓冲（最近 60 个采样点）────────────────────────────────────────────
 _metrics_history = {}  # type: Dict[str, Deque]  # key="{cluster}/{ns}/{pod}" -> deque of snapshots
@@ -76,78 +77,8 @@ class KubectlRunner:
 
     def cp_from_pod(self, ns: str, pod: str, container: str,
                     pod_path: str, local_path: str):
-        """
-        从 Pod 内下载文件到本地。三级降级策略：
-          1. kubectl cp <pod>:<src> <local> -n <ns>   (flags after positional args)
-          2. kubectl exec -- cat <file>               (绕开 cp 参数解析问题)
-          3. kubectl exec -- base64 <file>            (二进制文件兜底)
-        """
-        import subprocess as _sp, base64 as _b64, os as _os
-        import logging as _log
-        _logger = _log.getLogger(__name__)
-
-        if not pod:
-            return -1, "", "pod_name 不能为空"
-        if not pod_path:
-            return -1, "", "pod_path 不能为空"
-
-        # ── 方法1: kubectl cp（-n/-c 放在 src/dest 之后）────────────────────────
-        # 正确格式: kubectl cp <pod>:<src> <local> -n <ns> [-c <container>]
-        cmd1 = self._base() + ["cp", f"{pod}:{pod_path}", local_path, "-n", ns]
-        if container:
-            cmd1 += ["-c", container]
-        _logger.info("kubectl cp: %s", " ".join(cmd1))
-        try:
-            r1 = _sp.run(cmd1, capture_output=True, timeout=120)
-            if r1.returncode == 0 and _os.path.exists(local_path):
-                return 0, "", ""
-            err1 = r1.stderr.decode('utf-8', errors='replace').strip() or r1.stdout.decode('utf-8', errors='replace').strip()
-        except Exception as e1:
-            err1 = str(e1)
-
-        _logger.warning("kubectl cp failed (%s), trying exec+cat", err1)
-
-        # ── 方法2: kubectl exec -- cat（绕开 cp 参数解析）─────────────────────
-        exec_cat = self._base() + ["-n", ns, "exec", pod]
-        if container:
-            exec_cat += ["-c", container]
-        exec_cat += ["--", "cat", pod_path]
-        _logger.info("exec+cat: %s", " ".join(exec_cat))
-        try:
-            r2 = _sp.run(exec_cat, capture_output=True, timeout=120)
-            if r2.returncode == 0 and r2.stdout:
-                with open(local_path, "wb") as fout:
-                    fout.write(r2.stdout)
-                return 0, "", ""
-            err2 = r2.stderr.decode('utf-8', errors='replace').strip()
-        except Exception as e2:
-            err2 = str(e2)
-
-        _logger.warning("exec+cat failed (%s), trying base64", err2)
-
-        # ── 方法3: base64 编码传输（二进制文件兜底）──────────────────────────
-        exec_b64 = self._base() + ["-n", ns, "exec", pod]
-        if container:
-            exec_b64 += ["-c", container]
-        exec_b64 += ["--", "sh", "-c", f"base64 '{pod_path}'"]
-        try:
-            r3 = _sp.run(exec_b64, capture_output=True, timeout=120)
-            b64_text = r3.stdout.decode('ascii', errors='replace') if r3.stdout else ''
-            b64_err = r3.stderr.decode('utf-8', errors='replace').strip() if r3.stderr else ''
-            if r3.returncode == 0 and b64_text.strip():
-                with open(local_path, "wb") as fout:
-                    fout.write(_b64.b64decode(b64_text.replace("\n", "").strip()))
-                return 0, "", ""
-            err3 = b64_err
-        except Exception as e3:
-            err3 = str(e3)
-
-        return -1, "", (
-            f"所有下载方式均失败\n"
-            f"kubectl cp: {err1}\n"
-            f"exec+cat:   {err2}\n"
-            f"base64:     {err3}"
-        )
+        from backend.pod_transfer import download_from_pod
+        return download_from_pod(self._base(), ns, pod, container, pod_path, local_path)
 
     def get_pod_json(self, ns: str, pod: str):  # type: (str, str) -> Optional[dict]
         rc, out, err = self.run("get", "pod", pod, "-o", "json", ns=ns)
@@ -338,45 +269,81 @@ def parse_top_metrics(raw: str) -> dict:
     if not raw:
         return {}
     parts = raw.split()
-    if len(parts) < 3:
+    if len(parts) not in (2, 3):
         return {}
+    cpu, memory = parts[-2:]
+    result = {"cpu_raw": cpu, "memory_raw": memory}
+    cpu_m = _quantity(cpu, _CPU_UNITS)
+    mem_bytes = _quantity(memory, _MEM_UNITS)
+    if cpu_m is not None:
+        result["cpu_millicores"] = cpu_m
+    if mem_bytes is not None:
+        result["memory_bytes"] = int(mem_bytes)
+    return result
 
-    def parse_cpu(s):
-        if s.endswith("m"):
-            return float(s[:-1])  # millicores
-        try:
-            return float(s) * 1000
-        except Exception:
-            return 0
 
-    def parse_mem(s):
-        s = s.upper()
-        if s.endswith("KI"):
-            return int(s[:-2]) * 1024
-        if s.endswith("MI"):
-            return int(s[:-2]) * 1024 * 1024
-        if s.endswith("GI"):
-            return int(s[:-2]) * 1024 * 1024 * 1024
-        if s.endswith("K"):
-            return int(s[:-1]) * 1000
-        if s.endswith("M"):
-            return int(s[:-1]) * 1000 * 1000
-        if s.endswith("G"):
-            return int(s[:-1]) * 1000 * 1000 * 1000
-        try:
-            return int(s)
-        except Exception:
-            return 0
+_CPU_UNITS = {"m": 1, "u": 0.001, "n": 0.000001, "": 1000}
+_MEM_UNITS = {**{u + "i": 1024**i for i, u in enumerate("KMGTPE", 1)},
+              **{u: 1000**i for i, u in enumerate("kMGTPE", 1)}, "K": 1000, "": 1}
 
+
+def _quantity(raw, units):
+    text = str(raw).strip()
+    for suffix, scale in units.items():
+        if text.endswith(suffix):
+            try:
+                value = float(text.removesuffix(suffix)) * scale
+            except ValueError:
+                return None
+            return value if math.isfinite(value) and value >= 0 else None
+
+
+def _pod_usage(top, pod_json):
+    """Only compare Pod totals with limits covering the whole Pod."""
+    spec = pod_json.get("spec", {})
+    containers = spec.get("containers", []) + [
+        item for item in spec.get("initContainers", []) if item.get("restartPolicy") == "Always"
+    ]
+    result = dict(top)
+    for resource, field, units in (("cpu", "cpu_millicores", _CPU_UNITS),
+                                   ("memory", "memory_bytes", _MEM_UNITS)):
+        if field not in top:
+            continue
+        limit = spec.get("resources", {}).get("limits", {}).get(resource)
+        limits = [_quantity(limit, units)] if limit is not None else [
+            _quantity(c.get("resources", {}).get("limits", {}).get(resource), units)
+            for c in containers
+        ]
+        if limits and all(limits):
+            total = sum(limits)
+            result["cpu_limit_millicores" if resource == "cpu" else "memory_limit_bytes"] = total
+            result[resource + "_percent"] = 100 * top[field] / total
+    return result
+
+
+def _poll_point(runner, ns, pod, container="", *, pod_json=None):
+    raw = runner.get_pod_metrics(ns, pod)
+    top = parse_top_metrics(raw["cpu_raw"] + " " + raw["memory_raw"]) if raw else {}
+    obj = pod_json if pod_json is not None else runner.get_pod_json(ns, pod) or {}
+    meta = obj.get("metadata", {})
+    status = obj.get("status", {})
+    # This series feeds both alert rules and pilot resource checks. Only Pod totals are valid.
     return {
-        "cpu_millicores": parse_cpu(parts[1]),
-        "cpu_raw": parts[1],
-        "memory_bytes": parse_mem(parts[2]),
-        "memory_raw": parts[2],
+        "ts": datetime.now().astimezone().isoformat(),
+        "cpu_m": top.get("cpu_millicores"), "mem_bytes": top.get("memory_bytes"),
+        "cpu_raw": top.get("cpu_raw", ""), "mem_raw": top.get("memory_raw", ""),
+        "top_metrics": _pod_usage(top, obj),
+        "owner_references": meta.get("ownerReferences", []),
+        "pod_info": {
+            "uid": meta.get("uid", ""), "name": pod, "namespace": ns,
+            "phase": status.get("phase", ""),
+            "containers": [
+                {k: c[k] for k in ("name", "ready", "restartCount", "containerID") if k in c}
+                for c in status.get("containerStatuses", [])
+            ],
+        },
     }
 
-
-# ── 容器内部指标（通过 kubectl exec）──────────────────────────────────────────
 
 def collect_container_metrics(runner: KubectlRunner, ns: str, pod: str, container: str) -> dict:
     """在容器内执行命令采集精细指标（并发 3 次 exec，减少总耗时）"""
@@ -716,8 +683,12 @@ def bytes_to_human(b: int) -> str:
 
 # ── 综合采集入口 ────────────────────────────────────────────────────────────────
 
+def current_events(events, uid):
+    return [event for event in events if (event.get("involvedObject") or {}).get("uid") == uid]
+
+
 def collect_pod_snapshot(runner: KubectlRunner, ns: str, pod: str,
-                         container: str = "") -> dict:
+                         container: str = "", *, pod_json=None) -> dict:
     """
     完整采集 Pod 监控快照，返回标准化数据结构
     用于首次加载 + 定期轮询
@@ -727,7 +698,8 @@ def collect_pod_snapshot(runner: KubectlRunner, ns: str, pod: str,
     ts = datetime.now().isoformat()
 
     # 1. Pod JSON（必须先获取，确定 target_container）
-    pod_json = runner.get_pod_json(ns, pod)
+    if pod_json is None:
+        pod_json = runner.get_pod_json(ns, pod)
     if pod_json is None:
         return {"error": "Pod 不存在或无法访问", "timestamp": ts}
 
@@ -757,7 +729,15 @@ def collect_pod_snapshot(runner: KubectlRunner, ns: str, pod: str,
         if top_raw:
             top_metrics = parse_top_metrics(top_raw["cpu_raw"] + " " + top_raw["memory_raw"])
 
-        events = future_events.result()
+            top_metrics = _pod_usage(top_metrics, pod_json)
+        events_error = ""
+        try:
+            events = future_events.result()
+        except OSError:
+            events_error = "事件读取失败，请检查集群连接与事件读取权限后刷新"
+        uid = pod_json.get("metadata", {}).get("uid")
+        if uid:
+            events = current_events(events, uid)
 
         if future_metrics:
             container_metrics = future_metrics.result()
@@ -771,6 +751,7 @@ def collect_pod_snapshot(runner: KubectlRunner, ns: str, pod: str,
         "processes": container_metrics.get("processes", []),  # 顶层兼容：前端 renderProcs 优先读 snap.processes
         "processes_error": container_metrics.get("processes_error", "" if container_metrics.get("processes") else ("Pod 未 Running，跳过容器内采集" if pod_info.get("phase") != "Running" else "")),
         "events": events[:20],
+        "events_error": events_error,
         "target_container": target_container,
     }
 
@@ -783,66 +764,138 @@ _poll_lock = threading.Lock()
 _poll_log = logging.getLogger(__name__)
 
 
-def start_metrics_polling(runner: KubectlRunner, cluster: str,
-                           ns: str, pod: str, container: str = ""):
+@dataclass
+class _Subscription:
+    identity: Optional[tuple]
+    guard: Optional[Callable[[], dict]]
+    expires: float
+
+    def matches(self, uid, container_id):
+        return ((not uid or bool(self.identity and uid == self.identity[0]))
+                and (not container_id or bool(self.identity and container_id == self.identity[2])))
+
+
+_poll_subscribers = {}
+_POLL_LEASE_SECONDS = 90
+
+
+def renew_metrics_polling(cluster, ns, pod, subscriber, *, uid="", container_id=""):
+    """Heartbeat from a visible history tab. Never start a worker on a late read."""
     key = f"{cluster}/{ns}/{pod}"
     with _poll_lock:
-        old_thread = _poll_threads.get(key)
-        if old_thread and old_thread.is_alive():
-            _poll_log.debug("metrics polling already running: %s", key)
+        subscribers = _poll_subscribers.get(key, {})
+        member = subscribers.get(subscriber)
+        if (not member or _poll_stop[key].is_set() or member.expires <= time.monotonic()
+                or not member.matches(uid, container_id)):
             return False
+        member.expires = _subscriber_deadline(subscriber)
+        return True
 
-        stop_event = threading.Event()
-        _poll_stop[key] = stop_event
 
-    with _metrics_lock:
-        if key not in _metrics_history:
-            _metrics_history[key] = deque(maxlen=MAX_HISTORY)
+def _subscriber_deadline(subscriber):
+    return time.monotonic() + _POLL_LEASE_SECONDS if subscriber and subscriber[1] else float("inf")
+
+
+def _instance_set(obj):
+    return (obj["metadata"]["uid"], frozenset(
+        (c.get("name"), c.get("containerID"), c.get("restartCount"))
+        for c in obj.get("status", {}).get("containerStatuses", [])
+    ))
+
+
+def start_metrics_polling(runner: KubectlRunner, cluster: str, ns: str, pod: str,
+                          container: str = "", *, guard=None, identity=None, subscriber=None):
+    key = f"{cluster}/{ns}/{pod}"
+    stop_event = threading.Event()
+    membership = _Subscription(identity, guard, _subscriber_deadline(subscriber))
+
+    def checked_pod():
+        # A shared sample needs one live, authorized subscriber. Never hold the lock during kubectl.
+        while True:
+            with _poll_lock:
+                if stop_event.is_set() or _poll_stop.get(key) is not stop_event:
+                    return None
+                members = _poll_subscribers[key]
+                now = time.monotonic()
+                for owner in [owner for owner, m in members.items() if m.expires <= now]:
+                    del members[owner]
+                if not members:
+                    stop_event.set()
+                    return None
+                owner, member = next(iter(members.items()))
+            try:
+                obj = member.guard() if member.guard else None
+            except Exception:
+                with _poll_lock:
+                    if members.get(owner) is member:
+                        del members[owner]
+                continue
+            with _poll_lock:
+                if members.get(owner) is member:
+                    return obj
 
     def _poll():
-        while not stop_event.is_set():
-            try:
-                # 轻量采集：只采集 top + container 内部指标（不重复拉 pod JSON）
-                ts = datetime.now().isoformat()
-                top_raw = runner.get_pod_metrics(ns, pod)
-                top = parse_top_metrics(top_raw["cpu_raw"] + " " + top_raw["memory_raw"]) if top_raw else {}
+        try:
+            while not stop_event.is_set():
+                obj = checked_pod()
+                if stop_event.is_set():
+                    break
+                try:
+                    point = _poll_point(runner, ns, pod, pod_json=obj)
+                except Exception:
+                    _poll_log.warning("metrics collection failed: %s", key)
+                else:
+                    after = checked_pod()
+                    with _poll_lock:
+                        if stop_event.is_set() or _poll_stop.get(key) is not stop_event:
+                            break
+                        # Skip samples crossing a restart, but keep the normal polling interval.
+                        if not obj or not after or _instance_set(obj) == _instance_set(after):
+                            with _metrics_lock:
+                                _metrics_history.setdefault(key, deque(maxlen=MAX_HISTORY)).append(point)
+                stop_event.wait(POLL_INTERVAL)
+        except Exception:
+            _poll_log.warning("metrics polling stopped, target check failed: %s", key)
+        finally:
+            with _poll_lock:
+                if _poll_stop.get(key) is stop_event:
+                    _poll_threads.pop(key, None)
+                    _poll_stop.pop(key, None)
+                    _poll_subscribers.pop(key, None)
 
-                # 快速内存/CPU 指标
-                cg_mem = {}
-                rc, out, _ = runner.exec_pod(ns, pod, container,
-                    "cat /sys/fs/cgroup/memory/memory.usage_in_bytes 2>/dev/null || "
-                    "cat /sys/fs/cgroup/memory.current 2>/dev/null || echo ''", timeout=5)
-                if rc == 0 and out.strip().isdigit():
-                    cg_mem["usage"] = int(out.strip())
-
-                point = {
-                    "ts": ts,
-                    "cpu_m": top.get("cpu_millicores", 0),
-                    "mem_bytes": top.get("memory_bytes", 0) or cg_mem.get("usage", 0),
-                    "cpu_raw": top.get("cpu_raw", ""),
-                    "mem_raw": top.get("memory_raw", ""),
-                }
-                with _metrics_lock:
-                    _metrics_history[key].append(point)
-            except Exception:
-                pass
-            stop_event.wait(POLL_INTERVAL)
-
-        with _poll_lock:
-            if _poll_threads.get(key) is threading.current_thread():
-                _poll_threads.pop(key, None)
-            if _poll_stop.get(key) is stop_event:
-                _poll_stop.pop(key, None)
-
-    t = threading.Thread(target=_poll, daemon=True, name=f"poll-{key}")
-    _poll_threads[key] = t
-    t.start()
+    with _poll_lock:
+        old = _poll_stop.get(key)
+        if old and not old.is_set():
+            members = _poll_subscribers[key]
+            existing = next(iter(members.values())).identity if members else None
+            if existing == identity or (existing and identity and existing[0] == identity[0]):
+                members[subscriber] = membership
+                return False
+            old.set()
+        thread = threading.Thread(target=_poll, daemon=True, name=f"poll-{key}")
+        _poll_stop[key] = stop_event
+        _poll_threads[key] = thread
+        _poll_subscribers[key] = {subscriber: membership}
+        try:
+            thread.start()
+        except Exception:
+            _poll_stop.pop(key)
+            _poll_threads.pop(key)
+            _poll_subscribers.pop(key)
+            raise
     return True
 
 
-def stop_metrics_polling(cluster: str, ns: str, pod: str):
+def stop_metrics_polling(cluster: str, ns: str, pod: str, *, uid="", container_id="", subscriber=None):
     key = f"{cluster}/{ns}/{pod}"
     with _poll_lock:
+        members = _poll_subscribers.get(key, {})
+        if subscriber is not None or uid or container_id:
+            if subscriber not in members or not members[subscriber].matches(uid, container_id):
+                return
+            del members[subscriber]
+            if members:
+                return
         stop_event = _poll_stop.get(key)
         thread = _poll_threads.get(key)
         if stop_event:
@@ -862,7 +915,11 @@ def stop_all_metrics_polling():
             thread.join(timeout=2)
 
 
-def get_metrics_history(cluster: str, ns: str, pod: str):  # type: (str, str, str) -> list
+def get_metrics_history(cluster: str, ns: str, pod: str, *, uid=None, container_id=""):
     key = f"{cluster}/{ns}/{pod}"
     with _metrics_lock:
-        return list(_metrics_history.get(key, []))
+        return [{k: point.get(k) for k in ("ts", "cpu_m", "mem_bytes", "cpu_raw", "mem_raw")}
+                for point in _metrics_history.get(key, [])
+                if (uid is None or point.get("pod_info", {}).get("uid") == uid)
+                and (not container_id or any(c.get("containerID") == container_id
+                                             for c in point.get("pod_info", {}).get("containers", [])))]

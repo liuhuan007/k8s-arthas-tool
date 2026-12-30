@@ -165,6 +165,38 @@ class MockHttpClient:
         }
 
 
+def test_inner_command_error_fails_sync_and_async_poll(monkeypatch):
+    from backend.core import arthas_executor as executor
+    connection = MockConnection()
+    failed = {'state': 'SUCCEEDED', 'body': {'results': [
+        {'type': 'thread'}, {'type': 'status', 'statusCode': '-1', 'message': 'thread unavailable'}]}}
+    monkeypatch.setattr(connection.http_client, 'exec_once', lambda *a, **kw: failed)
+    result = ArthasCommandExecutor.execute(connection, 'thread', skip_audit=True, skip_history=True)
+    assert result['state'] == 'FAILED' and result['message'] == 'thread unavailable'
+    assert result['body'] == failed['body']
+    record = executor.ExecutionRecord('ex1', 'c1', 'thread', 1)
+    record.mark_running('sess1', 'consumer1')
+    monkeypatch.setattr(executor, '_get_execution', lambda _: record)
+    monkeypatch.setattr(connection.http_client, 'pull_results', lambda *a: failed, raising=False)
+    status = ArthasCommandExecutor.poll_execution('ex1', connection)
+    assert status['status'] == 'failed' and status['result']['body'] == failed['body']
+
+
+def test_arthas_multiline_preserves_status_and_pretty_json(monkeypatch):
+    from unittest.mock import MagicMock
+    from backend.core.arthas_client import ArthasHttpClient
+
+    client = ArthasHttpClient(12345)
+    response = MagicMock()
+    response.__enter__.return_value.read.side_effect = [
+        b'{"type":"status","statusCode":1}\n{"state":"SUCCEEDED","body":{"results":[]}}',
+        b'{\n"state":"succeeded",\n"body":{"results":[{"type":"status","statusCode":"0"}]}\n}',
+    ]
+    monkeypatch.setattr('urllib.request.urlopen', lambda *a, **kw: response)
+    assert client.exec_once('thread')['state'] == 'FAILED'
+    assert client.exec_once('thread')['state'] == 'SUCCEEDED'
+
+
 def test_execute_success():
     """测试成功执行"""
     connection = MockConnection()

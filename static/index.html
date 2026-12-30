@@ -28,7 +28,6 @@ var AUTH_USER = 'arthas_auth_user';
 <script>
 // 页面加载后初始化（head 中脚本加载前无法访问 DOM）
 document.addEventListener('DOMContentLoaded', function() {
-  if (typeof checkServerHealth === 'function') checkServerHealth();
   if (typeof initUserDisplay === 'function') initUserDisplay();
   if (typeof diagInit === 'function') diagInit();
   if (typeof diagCapInit === 'function') diagCapInit();
@@ -43,7 +42,7 @@ document.addEventListener('DOMContentLoaded', function() {
 <link rel="stylesheet" href="css/components/scheduler.css">
 
 <!-- 核心模块（按依赖顺序） -->
-<script src="js/core/api.js"></script>
+<script src="js/core/api.js?v=20261230a"></script>
 <script src="js/core/auth.js"></script>
 <script src="js/core/utils.js"></script>
 
@@ -51,9 +50,9 @@ document.addEventListener('DOMContentLoaded', function() {
 <script src="js/components/connections.js?v=20260411i"></script>
 <script src="js/app-terminal.js"></script>
 <script src="js/components/monitor.js"></script>
-<script src="js/components/profiler.js"></script>
-<script src="js/components/sampling-history.js?v=20260619a"></script>
-<script src="js/components/filebrowser.js"></script>
+<script src="js/components/profiler.js?v=20261229a"></script>
+<script src="js/components/sampling-history.js?v=20261229a"></script>
+<script src="js/components/filebrowser.js?v=20261228b"></script>
 <script src="js/components/clusters.js"></script>
 <script src="js/components/diagnose.js?v=20260411"></script>
 <script src="js/components/hotfix.js?v=20260503"></script>
@@ -61,8 +60,9 @@ document.addEventListener('DOMContentLoaded', function() {
 <script>console.log('🔍 script-check: API=' + typeof API + ', safePost=' + typeof safePost + ', diagQuickTool=' + typeof window.diagQuickTool + ', diagSelectScene=' + typeof window.diagSelectScene + ', diagStart=' + typeof window.diagStart);</script>
 
 <!-- 应用入口 -->
-<script src="js/app-ui.js?v=20261126c"></script>
-<script src="js/app.js"></script>
+<script src="js/core/runtime-health.js?v=20261228b"></script>
+<script src="js/app-ui.js?v=20261230f"></script>
+<script src="js/app.js?v=20261228b"></script>
 
 <!-- ✅ 新增: 统一状态管理 -->
 <script src="js/core/connection-store.js?v=20260619ac"></script>
@@ -72,7 +72,7 @@ document.addEventListener('DOMContentLoaded', function() {
 <script src="js/connection-pool.js?v=20260620a"></script>
 
 <!-- ✅ 新增: WebSocket 实时推送 -->
-<script src="js/core/websocket-client.js?v=20261122a"></script>
+<script src="js/core/websocket-client.js?v=20261229a"></script>
 
 <!-- ✅ 新增: 外部链接菜单 -->
 <script src="js/components/external-links.js?v=20260514a"></script>
@@ -129,7 +129,7 @@ document.addEventListener('DOMContentLoaded', function() {
 <script src="js/components/diagnosis-overview.js?v=20261130a"></script>
 <script src="js/components/diagnosis-center.js?v=20261130a"></script>
 <script src="js/components/diagnosis-report.js"></script>
-<script src="js/components/agent-chat.js?v=20261126c"></script>
+<script src="js/components/agent-chat.js?v=20261229a"></script>
 
 <!-- Page-aware script loader (available for future use) -->
 <script src="js/page-loader.js"></script>
@@ -218,6 +218,9 @@ document.addEventListener('DOMContentLoaded', function() {
         <button class="side-nav-item" data-nav-tab="diagnosis-overview" onclick="navigateToDiagnosis('overview')">
           <span>◎</span><span>运营总览</span>
         </button>
+        <a class="side-nav-item" href="/incidents" style="text-decoration:none">
+          <span aria-hidden="true">◈</span><span>故障调查</span>
+        </a>
         <button class="side-nav-item" data-nav-tab="diagnosis-ai" onclick="navigateToDiagnosis('agent')">
           <span>🤖</span><span>AI 诊断</span>
         </button>
@@ -339,8 +342,12 @@ document.addEventListener('DOMContentLoaded', function() {
             <label class="add-conn-label">Pod</label>
             <select id="poolSelPod" class="add-conn-select add-conn-pod-list" size="12"><option value="">选择 Pod...</option></select>
           </div>
+          <div class="add-conn-field" id="poolContainerField" hidden>
+            <label class="add-conn-label" for="poolSelContainer">容器</label>
+            <select id="poolSelContainer" class="add-conn-select"></select>
+          </div>
           <div class="add-conn-actions">
-            <button class="pool-add-confirm add-conn-primary" id="poolAddConfirm" onclick="ConnectionPool.addNewConnection()">🔌 连接</button>
+            <button class="pool-add-confirm add-conn-primary" id="poolAddConfirm" disabled onclick="ConnectionPool.addNewConnection()">🔌 连接</button>
             <button class="add-conn-secondary" onclick="ConnectionPool.cancelAdd()">取消</button>
           </div>
         </section>
@@ -1219,7 +1226,7 @@ document.addEventListener('DOMContentLoaded', function() {
             </div>
             <div class="fg"><label class="fl">时长 (秒)</label>
               <div class="sl-row">
-                <input type="range" min="30" max="1800" value="60" step="30" id="pfDur" oninput="pfDurSync(this.value)">
+                <input type="range" min="30" max="7200" value="60" step="1" id="pfDur" oninput="pfDurSync(this.value)">
                 <input type="number" min="30" max="7200" value="60" id="pfDurNum"
                   style="width:70px;padding:4px 6px;background:var(--bg2);border:1px solid var(--ln);border-radius:4px;color:var(--a);font-family:var(--mono);font-size:13px;font-weight:600;text-align:center;outline:none"
                   oninput="pfDurSync(this.value,'num')">
@@ -1244,10 +1251,10 @@ document.addEventListener('DOMContentLoaded', function() {
             <input type="hidden" id="jfrName" value="arthas-jfr">
             <div class="fg"><label class="fl">时长 (秒)</label>
               <div class="sl-row">
-                <input type="range" min="10" max="1800" value="60" step="10" id="jfrDur" oninput="document.getElementById('jfrDurNum').value=this.value">
+                <input type="range" min="10" max="7200" value="60" step="1" id="jfrDur" oninput="document.getElementById('jfrDurNum').value=this.value">
                 <input type="number" min="10" max="7200" value="60" id="jfrDurNum"
                   style="width:70px;padding:4px 6px;background:var(--bg2);border:1px solid var(--ln);border-radius:4px;color:var(--a);font-family:var(--mono);font-size:13px;font-weight:600;text-align:center;outline:none"
-                  oninput="document.getElementById('jfrDur').value=Math.min(this.value,1800)">
+                  oninput="document.getElementById('jfrDur').value=Math.min(this.value,7200)">
                 <span style="font-size:11px;color:var(--tx2)">秒</span>
               </div>
             </div>
@@ -1323,7 +1330,9 @@ document.addEventListener('DOMContentLoaded', function() {
               <span><span style="color:var(--tx3)">事件:</span> <span id="pfInfoEvent" style="color:var(--tx)">-</span></span>
               <span><span style="color:var(--tx3)">时长:</span> <span id="pfInfoDur" style="color:var(--tx)">-</span></span>
               <span><span style="color:var(--tx3)">进度:</span> <span id="pfInfoProgress" style="color:var(--a);font-weight:600">-</span></span>
-              <span><span style="color:var(--tx3)">状态:</span> <span id="pfInfoStatus" style="color:var(--a3)">-</span></span>
+              <span><span style="color:var(--tx3)">状态:</span> <span id="pfInfoStatus" role="status">-</span></span>
+              <button type="button" id="pfStopBtn" class="ib" style="display:none;color:var(--a5)" onclick="pfStop()">中断采样</button>
+              <button type="button" id="pfRecoveryBtn" class="ib" style="display:none" onclick="openSamplingHistory()">查看采样历史</button>
               <span id="pfInfoDownloadWrap" style="display:none"><button id="pfInfoDownloadBtn" class="btn btn-dl" style="padding:3px 10px;font-size:11px;cursor:pointer">↓ 下载结果</button></span>
             </div>
           </div>
@@ -1339,15 +1348,15 @@ document.addEventListener('DOMContentLoaded', function() {
     <div class="panel" id="panel-monitor">
       <div class="pm-wrap">
         <div class="pm-stabs">
-          <div class="pm-st on" id="pms-ov" onclick="switchPm('ov')">📊 概览</div>
-          <div class="pm-st"    id="pms-mt" onclick="switchPm('mt')">📈 指标</div>
-          <div class="pm-st"    id="pms-pr" onclick="switchPm('pr')">⚙️ 进程</div>
-          <div class="pm-st"    id="pms-nw" onclick="switchPm('nw')">🌐 网络</div>
-          <div class="pm-st"    id="pms-dk" onclick="switchPm('dk')">💾 磁盘</div>
-          <div class="pm-st"    id="pms-ev" onclick="switchPm('ev')">🔔 事件 <span id="evBdg"></span></div>
-          <div class="pm-st"    id="pms-lg" onclick="switchPm('lg')">📄 日志</div>
-          <div class="pm-st"    id="pms-cf" onclick="switchPm('cf')">🔧 配置</div>
-          <div class="pm-st"    id="pms-fb" onclick="switchPm('fb')">📂 文件</div>
+          <div class="pm-st on" id="pms-ov" onclick="chooseMonitorPanel('ov')">📊 概览</div>
+          <div class="pm-st"    id="pms-mt" onclick="chooseMonitorPanel('mt')">📈 指标</div>
+          <div class="pm-st"    id="pms-pr" onclick="chooseMonitorPanel('pr')">⚙️ 进程</div>
+          <div class="pm-st"    id="pms-nw" onclick="chooseMonitorPanel('nw')">🌐 网络</div>
+          <div class="pm-st"    id="pms-dk" onclick="chooseMonitorPanel('dk')">💾 磁盘</div>
+          <div class="pm-st"    id="pms-ev" onclick="chooseMonitorPanel('ev')">🔔 事件 <span id="evBdg"></span></div>
+          <div class="pm-st"    id="pms-lg" onclick="chooseMonitorPanel('lg')">📄 日志</div>
+          <div class="pm-st"    id="pms-cf" onclick="chooseMonitorPanel('cf')">🔧 配置</div>
+          <div class="pm-st"    id="pms-fb" onclick="chooseMonitorPanel('fb')">📂 文件</div>
           <div style="margin-left:auto;display:flex;align-items:center;gap:6px;padding-right:10px;flex-shrink:0">
             <span id="pmTs" style="font-size:10px;color:var(--tx3)"></span>
             <select id="pmAutoRefresh" style="font-size:10px;padding:2px 4px;background:var(--bg);border:1px solid var(--border);color:var(--fg);border-radius:3px" onchange="toggleAutoRefresh(this.value)">
@@ -1375,7 +1384,7 @@ document.addEventListener('DOMContentLoaded', function() {
                 <select id="logSince"><option value="">不限时间</option><option value="5m">近5分钟</option><option value="30m">近30分钟</option><option value="1h">近1小时</option><option value="6h">近6小时</option></select>
                 <input id="logFilt" type="text" placeholder="🔍 关键词过滤...">
                 <button class="btn btn-p" style="padding:4px 12px;font-size:11px" onclick="loadLogs()">加载日志</button>
-                <button class="btn btn-dl" style="padding:4px 12px;font-size:11px" onclick="downloadLogsFile()" id="btnDlLog">↓ 下载</button>
+                <button class="btn btn-dl" style="padding:4px 12px;font-size:11px" onclick="downloadLogsFile()" id="btnDlLog" disabled>↓ 下载</button>
                 <button class="btn btn-g" style="padding:4px 9px;font-size:11px" onclick="toggleWrap()">换行</button>
                 <span id="logStat" style="font-size:10px;color:var(--tx3)"></span>
               </div>
@@ -1384,77 +1393,14 @@ document.addEventListener('DOMContentLoaded', function() {
           </div>
           <div class="pm-panel" id="pmp-cf"><div style="color:var(--tx3);padding:40px;text-align:center">加载后查看</div></div>
           <div class="pm-panel" id="pmp-fb" style="padding:0;display:none">
-            <div class="fb-wrap">
-              <div style="margin-bottom:8px;padding:8px 12px">
-                <div style="font-size:10px;color:var(--tx3);text-transform:uppercase;letter-spacing:1.2px;margin-bottom:8px;font-family:var(--sans);font-weight:700">📂 Pod 文件下载 — 通过 kubectl cp 下载 Pod 内任意文件</div>
-              </div>
-              <div class="fb-tb">
-                <span style="font-size:11px;color:var(--tx2);flex-shrink:0">路径</span>
-                <input class="fb-path" id="fbPathMon" value="/tmp" placeholder="/tmp 或其他路径" onkeydown="if(event.key==='Enter')fbListMon()">
-                <button class="btn btn-p" onclick="fbListMon()">🔍 列出文件</button>
-                <button class="btn btn-g" onclick="fbUpMon()">⬆ 上级</button>
-                <span id="fbStatusMon" style="font-size:11px;color:var(--tx2)"></span>
-              </div>
-              <div style="display:flex;gap:10px;flex:1;overflow:hidden;min-height:0;padding:0 12px">
-                <div style="flex:1;display:flex;flex-direction:column;overflow:hidden">
-                  <div style="font-size:10px;color:var(--tx3);margin-bottom:5px;padding:0 2px">
-                    <span id="fbCurPathMon" style="color:var(--a)"></span>
-                    <span id="fbCountMon" style="color:var(--tx3)"></span>
-                  </div>
-                  <div class="fb-list" id="fbListMon">
-                    <div style="color:var(--tx3);padding:30px;text-align:center;font-size:12px">输入路径后点击「列出文件」</div>
-                  </div>
-                  <div class="fb-actions">
-                    <button class="btn btn-dl" id="fbDlBtnMon" onclick="fbDownloadMon()" disabled>↓ 下载选中文件</button>
-                    <button class="btn btn-g" id="fbPreviewBtnMon" onclick="fbPreviewMon()" disabled>👁 预览 (文本)</button>
-                    <span id="fbSelInfoMon" style="font-size:11px;color:var(--tx2);align-self:center"></span>
-                  </div>
-                </div>
-                <div id="fbPreviewPaneMon" style="width:40%;display:none;flex-direction:column;border-left:1px solid var(--ln);padding-left:10px">
-                  <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:5px">
-                    <span style="font-size:10px;color:var(--tx3)">预览</span>
-                    <button class="ib" onclick="document.getElementById('fbPreviewPaneMon').style.display='none'" title="关闭">✕</button>
-                  </div>
-                  <pre id="fbPreviewContentMon" style="flex:1;overflow:auto;font-size:11px;color:var(--tx2);background:var(--bg);padding:8px;border-radius:4px;border:1px solid var(--ln);white-space:pre-wrap;word-break:break-all"></pre>
-                </div>
-              </div>
-            </div>
+            <div class="fb-wrap" id="artifactsMon"></div>
           </div>
         </div>
       </div>
     </div>
 
-    <!-- File Browser (standalone, hidden) -->
     <div class="panel" id="panel-filebrowser" style="display:none">
-      <div class="fb-wrap">
-        <div style="margin-bottom:8px">
-          <div style="font-size:10px;color:var(--tx3);text-transform:uppercase;letter-spacing:1.2px;margin-bottom:8px;font-family:var(--sans);font-weight:700">📂 Pod 文件下载 — 通过 kubectl cp 下载 Pod 内任意文件</div>
-        </div>
-        <div class="fb-tb">
-          <span style="font-size:11px;color:var(--tx2);flex-shrink:0">路径</span>
-          <input class="fb-path" id="fbPath" value="/tmp" placeholder="/tmp 或其他路径" onkeydown="if(event.key==='Enter')fbList()">
-          <button class="btn btn-p" onclick="fbList()">🔍 列出文件</button>
-          <button class="btn btn-g" onclick="fbUp()">⬆ 上级</button>
-          <span id="fbStatus" style="font-size:11px;color:var(--tx2)"></span>
-        </div>
-        <div style="display:flex;gap:10px;flex:1;overflow:hidden;min-height:0">
-          <div style="flex:1;display:flex;flex-direction:column;overflow:hidden">
-            <div style="font-size:10px;color:var(--tx3);margin-bottom:5px;padding:0 2px">
-              <span id="fbCurPath" style="color:var(--a)"></span>
-              <span id="fbCount" style="color:var(--tx3)"></span>
-            </div>
-            <div class="fb-list" id="fbList">
-              <div style="color:var(--tx3);padding:30px;text-align:center;font-size:12px">输入路径后点击「列出文件」</div>
-            </div>
-            <div class="fb-actions">
-              <button class="btn btn-dl" id="fbDlBtn" onclick="fbDownload()" disabled>↓ 下载选中文件</button>
-              <button class="btn btn-g" id="fbPreviewBtn" onclick="fbPreview()" disabled>👁 预览 (文本)</button>
-              <span id="fbSelInfo" style="font-size:11px;color:var(--tx2);align-self:center"></span>
-            </div>
-          </div>
-          <div class="fb-preview" id="fbPreviewBox"></div>
-        </div>
-      </div>
+      <div class="fb-wrap" id="artifacts"></div>
     </div>
 
     <!-- Unified History Panel -->
@@ -2384,8 +2330,8 @@ document.addEventListener('DOMContentLoaded', function() {
 </div>
 
 <!-- 连接池 + 工作区初始化 -->
-<script src="js/components/connection-pool.js?v=20260619f"></script>
-<script src="js/components/connection-workspace.js?v=20260619a"></script>
+<script src="js/components/connection-pool.js?v=20261228a"></script>
+<script src="js/components/connection-workspace.js?v=20261230a"></script>
 <script>
 document.addEventListener('DOMContentLoaded', function() {
   // 初始化连接池和工作区

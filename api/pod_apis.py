@@ -93,6 +93,8 @@ def register_pod_apis(app, db, _make_runner, _connections_lock, _connections):
                 except Exception:
                     conn_alive = False
             # 检查连接是否存活且是 Pod 级别
+            if conn_alive and container and getattr(getattr(conn, 'target', None), 'container', '') != container:
+                return jsonify(ok=False, error="该 Pod 已连接其他容器，请先断开原连接再切换容器"), 409
             if conn_alive:
                 from dataclasses import asdict
 

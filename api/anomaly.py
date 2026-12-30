@@ -15,7 +15,10 @@ Author: Qi (team-lead)
 Created: 2026-05-26
 """
 
+import hmac
+import json
 import logging
+import os
 from flask import Blueprint, request, jsonify
 from flask_login import login_required, current_user
 
@@ -25,6 +28,44 @@ log = logging.getLogger(__name__)
 
 # 创建 Blueprint
 anomaly_bp = Blueprint('anomaly', __name__)
+
+
+@anomaly_bp.post('/api/anomaly/alertmanager')
+def receive_alertmanager():
+    """Dedicated machine authentication. A browser session grants no access."""
+    from models.db import db
+    from services.alertmanager import parse_notification, receive
+
+    token = os.getenv("ALERTMANAGER_WEBHOOK_TOKEN", "").strip()
+    cluster = os.getenv("ALERTMANAGER_CLUSTER", "").strip()
+    namespace = os.getenv("ALERTMANAGER_NAMESPACE", "").strip()
+    rules = {s.strip() for s in os.getenv("ALERTMANAGER_RULES", "").split(",") if s.strip()}
+    if len(token) < 32 or not cluster or not namespace or not rules:
+        return jsonify(ok=False, error="receiver_disabled"), 404
+    if not hmac.compare_digest(request.headers.get("Authorization", "").encode(),
+                               ("Bearer " + token).encode()):
+        return jsonify(ok=False, error="unauthorized"), 401
+    if not request.is_json:
+        return jsonify(ok=False, error="json_required"), 415
+    limit = 128 * 1024
+    if request.content_length is not None and request.content_length > limit:
+        return jsonify(ok=False, error="payload_too_large"), 413
+    raw = request.stream.read(limit + 1)
+    if len(raw) > limit:
+        return jsonify(ok=False, error="payload_too_large"), 413
+    try:
+        items = parse_notification(json.loads(raw), cluster, namespace, rules)
+    except (RecursionError, ValueError):
+        return jsonify(ok=False, error="invalid_notification"), 400
+    results = []
+    for item in items:
+        try:
+            results.append(receive(item, db))
+        except Exception:
+            log.warning("Alertmanager delivery failed for %.12s", item["episode"])
+            results.append("retry")
+    retry = "retry" in results
+    return jsonify(ok=not retry, results=results), 503 if retry else 200
 
 
 @anomaly_bp.route('/api/anomaly/events', methods=['GET'])
@@ -48,6 +89,7 @@ def get_events():
             severity=severity,
             page=page,
             page_size=page_size,
+            include_external=bool(current_user.is_admin),
         )
         
         return jsonify({
@@ -65,7 +107,7 @@ def get_events_stats():
     """获取异常事件统计"""
     try:
         detector = get_anomaly_detector()
-        stats = detector.get_events_stats()
+        stats = detector.get_events_stats(include_external=bool(current_user.is_admin))
         
         return jsonify({
             "ok": True,

@@ -15,6 +15,10 @@ REST endpoints:
   /api/files/*      - 本地文件下载
 """
 import os
+if __name__ == "__main__":
+    import sys
+    print(f"[BOOT] Loading {os.path.abspath(__file__)} with {sys.executable}", flush=True)
+
 import json
 import re
 import time
@@ -38,6 +42,14 @@ from flask_login import LoginManager, login_required, current_user
 from backend import Config
 from models import db, User
 from services.authorization_service import AuthorizationService
+from backend.pod_monitor import current_events, renew_metrics_polling
+from services.monitor_target import MonitorError, MonitorTarget
+from services.connection_recovery_service import SAMPLING_BUSY, delete_idle_connection
+from api.profiler import checked_task
+from services.profiler_access import (
+    ARTIFACT_QUERY, ProfilerAccess, artifact_path, artifact_rows, delivery_allowed, visible_files, open_verified,
+)
+from services.profiler_artifacts import ArtifactMismatch, PREVIEW_BYTES, SnapshotUnavailable
 from services.agent_harness.entry_safety import (
     gone_response,
     managed_path_forbidden_response,
@@ -84,63 +96,37 @@ _CORS_ORIGINS = os.environ.get(
 
 _MONITOR_SNAPSHOT_TTL = 8
 _monitor_snapshot_cache = {}
-_monitor_snapshot_locks = {}
+_monitor_snapshot_locks = tuple(threading.Lock() for _ in range(64))
 _monitor_snapshot_guard = threading.Lock()
 
 
-def _collect_monitor_snapshot_cached(runner, cluster: str, ns: str, pod: str, container: str):
-    if not cluster or not ns or not pod:
-        return collect_pod_snapshot(runner, ns, pod, container)
-
-    key = f"{cluster}/{ns}/{pod}/{container or ''}"
-    now = time.monotonic()
-    with _monitor_snapshot_guard:
-        cached = _monitor_snapshot_cache.get(key)
-        if cached and now - cached[0] <= _MONITOR_SNAPSHOT_TTL:
-            return cached[1]
-        key_lock = _monitor_snapshot_locks.setdefault(key, threading.Lock())
-
-    with key_lock:
-        now = time.monotonic()
+def _collect_monitor_snapshot_cached(runner, target):
+    # Resolve inside the lock, including cache hits and requests that waited on another refresh.
+    address = (target.cluster, target.namespace, target.pod, target.container)
+    with _monitor_snapshot_locks[hash(address) % len(_monitor_snapshot_locks)]:
+        identity, obj = target.read(runner)
+        key = address + identity
         with _monitor_snapshot_guard:
             cached = _monitor_snapshot_cache.get(key)
-            if cached and now - cached[0] <= _MONITOR_SNAPSHOT_TTL:
+            if cached and time.monotonic() - cached[0] <= _MONITOR_SNAPSHOT_TTL:
                 return cached[1]
 
-        result = collect_pod_snapshot(runner, ns, pod, container)
-        if not isinstance(result, dict) or not result.get("error"):
-            with _monitor_snapshot_guard:
-                _monitor_snapshot_cache[key] = (time.monotonic(), result)
-                if len(_monitor_snapshot_cache) > 128:
-                    oldest = sorted(_monitor_snapshot_cache.items(), key=lambda item: item[1][0])[:32]
-                    for old_key, _ in oldest:
-                        _monitor_snapshot_cache.pop(old_key, None)
-                        _monitor_snapshot_locks.pop(old_key, None)
+        uid, container, _, _ = identity
+        result = collect_pod_snapshot(runner, target.namespace, target.pod, container, pod_json=obj)
+        target.verify(runner, identity)
+        if not isinstance(result, dict) or result.get("error"):
+            raise MonitorError("无法读取 Pod 监控快照", 502)
+        result["pod_uid"] = uid
+        result.pop("pod_json", None)
+        for item in result["pod_info"]["containers"]:
+            item["env"] = [{"name": entry["name"], "value": "[已隐藏]"} for entry in item.get("env", [])]
+        with _monitor_snapshot_guard:
+            _monitor_snapshot_cache[key] = (time.monotonic(), result)
+            if len(_monitor_snapshot_cache) > 128:
+                oldest = sorted(_monitor_snapshot_cache, key=lambda k: _monitor_snapshot_cache[k][0])[:32]
+                for old_key in oldest:
+                    del _monitor_snapshot_cache[old_key]
         return result
-
-
-def _resolve_monitor_payload(data: dict) -> dict:
-    cluster = data.get('cluster_name') or data.get('cluster') or ''
-    ns = data.get('namespace') or 'default'
-    pod = data.get('pod_name') or data.get('pod') or ''
-    container = data.get('container') or ''
-    conn_id = data.get('connection_id') or data.get('conn_id') or ''
-    if conn_id and (not cluster or not pod):
-        row = db.fetch_one(
-            'SELECT cluster_name, namespace, pod_name, container_name FROM connections WHERE id = ?',
-            (conn_id,),
-        )
-        if row:
-            cluster = cluster or row.get('cluster_name', '')
-            ns = data.get('namespace') or row.get('namespace', ns)
-            pod = pod or row.get('pod_name', '')
-            container = container or row.get('container_name', '')
-    return {
-        'cluster_name': cluster,
-        'namespace': ns,
-        'pod_name': pod,
-        'container': container,
-    }
 
 
 @app.after_request
@@ -632,7 +618,21 @@ def tasks_page():
 # 保留的后端 API (待迁移的部分)
 # ═══════════════════════════════════════════════════════════════════════════════
 
+from services.runtime_health import RuntimeHealth
+
+
+def _scheduler_problem():
+    from api.task_center import scheduler_problem
+    return scheduler_problem()
+
+
 _startup_state = StartupState()
+_runtime_health = RuntimeHealth(lambda: db(), OUTPUT_DIR, _scheduler_problem)
+
+
+@app.get('/api/live')
+def liveness():
+    return jsonify(ok=True, status='alive')
 
 
 @app.route('/api/health', methods=['GET'])
@@ -640,12 +640,17 @@ def health():
     """Return readiness only after preflight and all runtime services succeed."""
     snapshot = _startup_state.snapshot()
     if snapshot.status == StartupStatus.READY:
+        current = _runtime_health.snapshot()
+        if current['issues']:
+            return jsonify(ok=False, status='degraded', reason_code=current['issues'][0],
+                           **current), 503
         runtime = snapshot.checks.get('runtime', {}).get('name', 'builtin')
         database_state = snapshot.checks.get('database', {}).get('state', 'CURRENT')
         return jsonify({
             "ok": True,
             "status": "ready",
-            "version": "phase65",
+            "version": "release",
+            **(current if request.args.get("details") == "1" else {}),
             "runtime": runtime,
             "database": str(database_state).lower(),
         }), 200
@@ -1057,10 +1062,9 @@ def arthas_disconnect():
     if _get_connection_entry(conn_id):
         if not _check_conn_owner(conn_id):
             return jsonify({"state": "FAILED", "message": "无权操作此连接"}), 403
+        if delete_idle_connection(db, conn_id, owner_id=None if current_user.is_admin else current_user.id) is None:
+            return jsonify(state="FAILED", message=SAMPLING_BUSY, error=SAMPLING_BUSY), 409
         _unregister_connection(conn_id)
-        
-        # 从数据库删除连接记录
-        db.delete('connections', 'id = ?', (conn_id,))
         
         # 解析 conn_id
         parts = conn_id.split('/')
@@ -1081,7 +1085,10 @@ def _ensure_connection(conn_id: str, d: dict):
     if entry:
         if not _check_conn_owner(conn_id):
             return None, "无权操作此连接"
-        return entry.get('conn'), None
+        conn = ProfilerAccess(current_user).connection(entry)
+        if not conn:
+            return None, "无权操作此连接"
+        return conn, None
 
     # 从请求参数中提取连接信息并自动重建
     cluster_name = d.get('cluster_name', '')
@@ -1126,6 +1133,9 @@ def _ensure_connection(conn_id: str, d: dict):
         target_cluster = next((c for c in clusters if c.get('name') == cluster_name), None)
         if not target_cluster or target_cluster.get('id') not in allowed_cluster_ids:
             return None, "无权访问此集群"
+
+        if not AuthorizationService.can_access_namespace(current_user, cluster_name, namespace):
+            return None, "无权访问此命名空间"
 
     # 尝试自动重建连接
     runner, err = _make_runner(cluster_name)
@@ -1255,6 +1265,7 @@ def cleanup_stale_connections():
 
     cleaned = []
     denied = []
+    busy = []
     for conn_id in conn_ids:
         if not conn_id:
             continue
@@ -1267,16 +1278,22 @@ def cleanup_stale_connections():
             denied.append(conn_id)
             continue
 
+        if delete_idle_connection(db, conn_id, owner_id=None if current_user.is_admin else current_user.id) is None:
+            busy.append(conn_id)
+            continue
         _unregister_connection(conn_id)
 
         cleanup_pod = getattr(app, 'cleanup_pod_connection_by_id', None)
         if cleanup_pod:
             cleanup_pod(conn_id)
 
-        db.delete('connections', 'id = ?', (conn_id,))
         cleaned.append(conn_id)
 
-    return jsonify({'ok': True, 'cleaned': cleaned, 'denied': denied, 'count': len(cleaned)})
+    result = dict(cleaned=cleaned, denied=denied, busy=busy, count=len(cleaned))
+    if busy or denied:
+        reason = SAMPLING_BUSY if busy else "部分连接无权操作"
+        return jsonify(ok=False, error=f"已清理 {len(cleaned)} 个连接。{reason}，请刷新列表", **result), 409 if busy else 403
+    return jsonify(ok=True, **result)
 
 
 @app.route('/api/arthas/connections/check', methods=['POST'])
@@ -1588,22 +1605,17 @@ def start_profiler():
         else:
             event = d.get('event', 'cpu')
 
-        conn, err = _ensure_connection(conn_id, d)
-        if err:
-            return jsonify({"state": "FAILED", "message": err}), 404
+        entry = _get_connection_entry(conn_id) if conn_id else None
+        if not entry:
+            return jsonify(state="FAILED", message="连接已失效，请重新选择采样目标"), 409
+        conn = ProfilerAccess(current_user).connection(entry)
+        if not conn:
+            return jsonify(state="FAILED", message="无权操作此连接"), 403
+        for field in ("cluster_name", "namespace", "pod_name", "container"):
+            if d.get(field) and d[field] != getattr(conn.target, field, None):
+                return jsonify(state="FAILED", message="采样目标已变化，请重新确认"), 409
 
         conn_id = getattr(conn, 'connection_id', None) or conn_id or f"{d.get('cluster_name','')}/{d.get('namespace','default')}/{d.get('pod_name','')}"
-
-        # 检查同一连接是否已有运行中的任务
-        running_task = db.fetch_one(
-            'SELECT id, type, event, created_at FROM profiler_tasks WHERE connection_id = ? AND status IN (?, ?) LIMIT 1',
-            (conn_id, 'running', 'starting')
-        )
-        if running_task:
-            return jsonify({
-                "state": "FAILED",
-                "message": f"该连接已有运行中的任务 (ID: {running_task['id']}, 类型: {running_task['type']}/{running_task['event']}, 启动于: {running_task['created_at']})，请等待完成后再试"
-            }), 409
 
         user_id = current_user.id if current_user.is_authenticated else None
         svc = get_profiler_service()
@@ -1614,6 +1626,7 @@ def start_profiler():
             duration=duration,
             fmt=fmt,
             user_id=user_id,
+            connection=conn,
         )
 
         from services.audit_service import AuditService
@@ -1621,7 +1634,16 @@ def start_profiler():
 
         result = svc.start_task(task_id, conn_obj=conn)
         if not result.get('success'):
-            return jsonify({"state": "FAILED", "message": result.get('message', '启动失败')}), 500
+            reason = result.get("message", "启动失败")
+            code = 409 if reason in {"sampling_busy", "sampling_recovery_required", "sampling_target_changed"} else 503
+            messages = {
+                "sampling_busy": "该 Pod 正在采样，请等待当前任务结束",
+                "sampling_recovery_required": "上次采样未确认结束，请核对目标 JVM 和任务记录后再试",
+                "sampling_target_changed": "采样目标已变化，请重新选择连接",
+                "output_disk_low": "采集盘可用空间不足，请清理后再试",
+                "output_unwritable": "采集目录不可写，请检查目录和权限",
+            }
+            return jsonify(state="FAILED", message=messages.get(reason, reason), reason_code=reason), code
 
         return jsonify({"ok": True, "task_id": task_id, "connection_id": conn_id})
 
@@ -1636,6 +1658,9 @@ def get_profile_status(task_id: str):
     """获取任务状态 + 关联日志（供前端轮询使用）"""
     from services.profiler_service import get_profiler_service
 
+    _, denied = checked_task(task_id)
+    if denied:
+        return denied
     svc = get_profiler_service()
     result = svc.get_task_status(task_id)
     if not result.get('success'):
@@ -1668,6 +1693,7 @@ def get_profile_status(task_id: str):
 
     return jsonify({
         "status": task['status'],
+        "recovery_required": task.get("recovery_required", False),
         "type": task.get('type', ''),
         "event": task.get('event', ''),
         "duration": task.get('duration', 60),
@@ -1691,6 +1717,9 @@ def profile_status():
     d = request.json or {}
     task_id = d.get('task_id', '')
 
+    _, denied = checked_task(task_id)
+    if denied:
+        return denied
     svc = get_profiler_service()
     result = svc.get_task_status(task_id)
     if not result.get('success'):
@@ -1703,6 +1732,7 @@ def profile_status():
 
     return jsonify({
         "status": task['status'],
+        "recovery_required": task.get("recovery_required", False),
         "logs": logs,
         "progress": task.get('progress', 0),
     })
@@ -1717,6 +1747,9 @@ def stop_profiler():
     d = request.json or {}
     task_id = d.get('task_id', '')
 
+    _, denied = checked_task(task_id)
+    if denied:
+        return denied
     svc = get_profiler_service()
     result = svc.stop_task(task_id)
     if not result.get('success'):
@@ -1725,7 +1758,7 @@ def stop_profiler():
             return jsonify({"error": "任务不存在"}), 404
         return jsonify({"ok": False, "msg": result.get('message', '无法停止')})
 
-    return jsonify({"ok": True, "status": "stopped"})
+    return jsonify({"ok": True, "status": "cancelling"})
 
 
 # ── 采样日志 CRUD ──
@@ -1741,13 +1774,18 @@ def save_profiler_log():
     if not task_id:
         return jsonify({"error": "task_id 必填"}), 400
     
+    task, denied = checked_task(task_id)
+    if denied:
+        return denied
+    if task.get('run_id') or task['status'] != 'running':
+        return jsonify(error="任务状态不允许写入"), 409
     update_data = {'updated_at': datetime.now().strftime('%Y-%m-%d %H:%M:%S')}
     if message:
         update_data['message'] = message
     if progress is not None:
         update_data['progress'] = int(progress)
     
-    db.update('profiler_tasks', update_data, 'id = ?', (task_id,))
+    db.update('profiler_tasks', update_data, "id = ? AND status = 'running' AND run_id IS NULL", (task_id,))
     return jsonify({"ok": True})
 
 
@@ -1755,11 +1793,13 @@ def save_profiler_log():
 @login_required
 def get_profiler_logs(connection_id):
     """获取连接的采样任务日志"""
-    # 获取该连接的所有任务
-    tasks = db.fetch_all(
-        'SELECT id, status, message, progress, created_at, updated_at FROM profiler_tasks WHERE connection_id = ? ORDER BY created_at DESC LIMIT 20',
+    access = ProfilerAccess(current_user)
+    rows = db.fetch_all(
+        'SELECT id, user_id, cluster_name, namespace, status, message, progress, created_at, updated_at '
+        'FROM profiler_tasks WHERE connection_id = ? ORDER BY created_at DESC LIMIT 20',
         (connection_id,)
     )
+    tasks = [row for row in rows if access.allows(row)]
     return jsonify({
         "tasks": tasks or [],
         "count": len(tasks) if tasks else 0,
@@ -1771,8 +1811,16 @@ def get_profiler_logs(connection_id):
 def clear_profiler_logs(connection_id):
     """清除连接的采样日志记录（保留任务记录）"""
     try:
-        # 删除该连接下已失败/已取消的采样任务记录
-        db.delete('profiler_tasks', "connection_id = ? AND status IN ('failed', 'cancelled', 'stopped')", (connection_id,))
+        access = ProfilerAccess(current_user)
+        rows = db.fetch_all(
+            "SELECT id, user_id, cluster_name, namespace FROM profiler_tasks WHERE connection_id = ? "
+            "AND run_id IS NULL AND status IN ('failed', 'cancelled', 'stopped')", (connection_id,)
+        )
+        for row in rows:
+            if access.allows(row):
+                db.update('profiler_tasks', {'message': ''},
+                          "id = ? AND run_id IS NULL AND status IN ('failed', 'cancelled', 'stopped')",
+                          (row['id'],))
         return jsonify({"ok": True})
     except Exception as e:
         return jsonify({"error": str(e)}), 500
@@ -1782,30 +1830,43 @@ def clear_profiler_logs(connection_id):
 @login_required
 def list_profiler_tasks():
     """获取性能分析任务列表"""
-    from services.profiler_service import get_profiler_service
-
     conn_id = request.args.get('conn_id', '')
-    user_id = None if current_user.is_admin else current_user.id
-
-    svc = get_profiler_service()
-    raw_tasks = svc.list_tasks(connection_id=conn_id or None, user_id=user_id)
-
+    from services.profiler_recovery import interrupted_attempt
+    from services.profiler_service import get_profiler_service
+    service = get_profiler_service()
+    access = ProfilerAccess(current_user)
+    query = ARTIFACT_QUERY + " WHERE 1=1"
+    params = []
+    if conn_id:
+        query += " AND pt.connection_id = ?"
+        params.append(conn_id)
+    if not current_user.is_admin:
+        query += " AND pt.user_id = ?"
+        params.append(current_user.id)
     tasks = []
-    for t in raw_tasks:
-        output_path = t.get('output_path', '')
-        has_file = bool(output_path) and Path(output_path).exists() if output_path else False
-        file_name = Path(output_path).name if has_file else ''
+    for t in db.fetch_all(query + " ORDER BY (pt.status IN ('starting','running')) DESC, pt.created_at DESC LIMIT 50", tuple(params)):
+        if not access.allows(t):
+            continue
+        try:
+            path = artifact_path(OUTPUT_DIR, t)
+        except ValueError:
+            path = None
+        has_file = path is not None
+        recovery_required = service.needs_recovery(t)
+        file_name = path.name if path else ""
 
         tasks.append({
             'id': t.get('id', ''),
-            'status': t.get('status', 'pending'),
+            'status': service.public_status(t),
             'progress': t.get('progress', 0),
             'message': t.get('message', ''),
             'created_at': t.get('created_at', ''),
             'updated_at': t.get('updated_at', ''),
             'has_file': has_file,
+            'recovery_required': recovery_required,
+            'can_inspect_recovery': current_user.is_admin and recovery_required and bool(interrupted_attempt(db, t)),
             'file_name': file_name,
-            'username': '-',
+            'username': t.get('username') or '-',
             'config': {
                 'cluster': t.get('cluster_name', ''),
                 'namespace': t.get('namespace', ''),
@@ -1827,16 +1888,15 @@ def get_profiler_task(task_id: str):
     """获取任务详情"""
     from services.profiler_service import get_profiler_service
 
+    _, denied = checked_task(task_id)
+    if denied:
+        return denied
     svc = get_profiler_service()
     result = svc.get_task_status(task_id)
     if not result.get('success'):
         return jsonify({"error": result.get('message', '任务不存在')}), 404
 
     task = result['task']
-
-    # 检查权限
-    if not current_user.is_admin and task.get('user_id') != current_user.id:
-        return jsonify({"error": "无权限"}), 403
 
     task['config'] = {
         'cluster': task.get('cluster_name', ''),
@@ -1865,6 +1925,9 @@ def cancel_profiler_task(task_id: str):
     """取消采样任务"""
     from services.profiler_service import get_profiler_service
 
+    _, denied = checked_task(task_id)
+    if denied:
+        return denied
     svc = get_profiler_service()
     result = svc.stop_task(task_id)
     if not result.get('success'):
@@ -1873,80 +1936,27 @@ def cancel_profiler_task(task_id: str):
             return jsonify({"error": "任务不存在"}), 404
         return jsonify({"ok": False, "msg": result.get('message', '无法取消')})
 
-    return jsonify({"ok": True, "status": "cancelled"})
+    return jsonify({"ok": True, "status": "cancelling"})
 
 
 @app.route('/api/profile/<task_id>/download', methods=['GET'])
 @login_required
 def download_profiler_result(task_id: str):
     """下载采样结果文件"""
-    task = db.fetch_one('SELECT * FROM profiler_tasks WHERE id = ?', (task_id,))
+    task = db.fetch_one(ARTIFACT_QUERY + " WHERE pt.id = ?", (task_id,))
     if not task:
         return jsonify({"error": "任务不存在"}), 404
-    
-    # 非管理员检查任务归属
-    if not current_user.is_admin and task.get('user_id') != current_user.id:
+    if not ProfilerAccess(current_user).allows(task):
         return jsonify({"error": "无权限"}), 403
-    
-    if task['status'] != 'completed':
+    if task["status"] != "completed":
         return jsonify({"error": "任务未完成"}), 400
-    
-    # output_path may be absolute, but the resolved file must stay under OUTPUT_DIR.
-    output_path = task.get('output_path', '')
-    if output_path:
-        try:
-            managed_output = resolve_managed_path(OUTPUT_DIR, output_path, allow_absolute=True)
-        except ValueError:
-            return managed_path_forbidden_response()
-        if managed_output.is_file():
-            return send_file(str(managed_output), as_attachment=True, download_name=managed_output.name)
+    try:
+        path = artifact_path(OUTPUT_DIR, task)
+    except ValueError:
+        return managed_path_forbidden_response()
+    if path:
+        return _deliver_profile(path, [task], task_id)
 
-    # output_path 为空或文件不存在，只在受管输出根内查找。
-    for candidate in OUTPUT_DIR.rglob(f"*{task_id}*"):
-        try:
-            managed_output = resolve_managed_path(OUTPUT_DIR, candidate, allow_absolute=True)
-        except ValueError:
-            continue
-        if managed_output.is_file():
-            return send_file(str(managed_output), as_attachment=True, download_name=managed_output.name)
-    
-    # 2. 按 pod_name + mode + 创建时间匹配
-    pod_name = task.get('pod_name', '')
-    mode = task.get('mode', 'profiler')
-    created_at = task.get('created_at', '')
-    
-    if pod_name and created_at:
-        # 根据 mode 确定扩展名
-        ext_map = {'jfr': 'jfr', 'heapdump': 'hprof', 'threaddump': 'html'}
-        ext = ext_map.get(mode, 'html')
-        
-        # 从创建时间提取时间段（前后 5 分钟）
-        try:
-            task_time = datetime.strptime(created_at[:19], '%Y-%m-%d %H:%M:%S')
-            from datetime import timedelta
-            time_min = task_time - timedelta(minutes=5)
-            time_max = task_time + timedelta(minutes=10)
-        except Exception:
-            time_min = time_max = None
-        
-        candidates = []
-        for f in OUTPUT_DIR.rglob(f"*.{ext}"):
-            if f.is_file() and pod_name in f.name:
-                if time_min and time_max:
-                    mtime = datetime.fromtimestamp(f.stat().st_mtime)
-                    if time_min <= mtime <= time_max:
-                        candidates.append(f)
-                else:
-                    candidates.append(f)
-        
-        # 选最新的候选文件
-        if candidates:
-            candidates.sort(key=lambda x: x.stat().st_mtime, reverse=True)
-            best = candidates[0]
-            # 更新数据库中的 output_path
-            db.update('profiler_tasks', {'output_path': str(best)}, 'id = ?', (task_id,))
-            return send_file(str(best), as_attachment=True, download_name=best.name)
-    
     return jsonify({"error": "采样结果文件不存在，可能文件已被清理或下载失败"}), 404
 
 
@@ -1954,206 +1964,155 @@ def download_profiler_result(task_id: str):
 # Pod 监控
 # ═══════════════════════════════════════════════════════════════════════════════
 
+def _monitor_route(view):
+    from functools import wraps
+
+    @wraps(view)
+    def handle():
+        data = request.args.to_dict() if request.method == "GET" else request.get_json(silent=True)
+        try:
+            target = MonitorTarget.resolve(db, current_user, data)
+            response = view(target, data)
+            try:
+                if MonitorTarget.resolve(db, current_user, data) != target:
+                    raise MonitorError("监控目标已变化，请刷新")
+            except Exception:
+                response.close()
+                raise
+            response.headers["Cache-Control"] = "private, no-store"
+            return response
+        except MonitorError as exc:
+            return jsonify(error=str(exc)), exc.status
+        except Exception:
+            log.exception("Monitor request failed: %s", view.__name__)
+            return jsonify(error="监控数据采集失败，请检查目标和连接状态"), 502
+    return handle
+
+
+def _monitor_runner(target):
+    runner, error = _make_runner(target.cluster)
+    if error or runner is None:
+        raise MonitorError("无法连接监控集群", 502)
+    return runner
+
+
 @app.route('/api/monitor/snapshot', methods=['POST'])
 @login_required
-def pod_snapshot():
-    """获取 Pod 快照"""
-    d = request.json or {}
-    target = _resolve_monitor_payload(d)
-    runner, err = _make_runner(target['cluster_name'])
-    if err:
-        return jsonify({"error": err}), 400
-    
-    ns = target['namespace']
-    pod = target['pod_name']
-    container = target['container']
-    auth_err, auth_code = AuthorizationService.require_namespace_access(current_user, target['cluster_name'], ns)
-    if auth_err:
-        return jsonify(auth_err), auth_code
-    
-    try:
-        result = _collect_monitor_snapshot_cached(runner, target['cluster_name'], ns, pod, container)
-        return jsonify(result)
-    except Exception as e:
-        return jsonify({"error": str(e)}), 500
+@_monitor_route
+def pod_snapshot(target, data):
+    return jsonify(_collect_monitor_snapshot_cached(_monitor_runner(target), target))
 
 
-# ── Pod 指标采集（monitor.js 组件使用）───
 @app.route('/api/monitor/pod', methods=['POST'])
 @login_required
-def monitor_pod():
-    """获取 Pod 实时指标（CPU/内存/网络/进程列表）"""
-    d = request.json or {}
-    target = _resolve_monitor_payload(d)
-    cluster = target['cluster_name']
-    ns = target['namespace']
-    pod = target['pod_name']
-    
-    if not cluster or not pod:
-        return jsonify({"error": "参数不全"}), 400
-    
-    # 使用已有的快照接口逻辑
-    runner, err = _make_runner(cluster)
-    if err:
-        return jsonify({"error": err}), 400
-    auth_err, auth_code = AuthorizationService.require_namespace_access(current_user, cluster, ns)
-    if auth_err:
-        return jsonify(auth_err), auth_code
-    
-    container = target['container']
-    try:
-        result = _collect_monitor_snapshot_cached(runner, cluster, ns, pod, container)
-        return jsonify({"metrics": result})
-    except Exception as e:
-        return jsonify({"error": str(e)}), 500
+@_monitor_route
+def monitor_pod(target, data):
+    return jsonify(metrics=_collect_monitor_snapshot_cached(_monitor_runner(target), target))
+
+
+def _monitor_logs(target, data, default_tail):
+    tail = data.get("tail", default_tail)
+    since = data.get("since", "")
+    if (not re.fullmatch(r"[0-9]{1,5}", str(tail)) or not 1 <= int(tail) <= 10000
+            or not isinstance(since, str) or not re.fullmatch(r"(?:[0-9]{1,6}[smh]){0,3}", since)):
+        raise MonitorError("日志行数或时间范围无效", 400)
+    runner = _monitor_runner(target)
+    identity, _ = target.read(runner)
+    text = runner.get_logs(target.namespace, target.pod, tail=int(tail), container=identity[1],
+                           since=since, strict=True)
+    target.verify(runner, identity)
+    return text, identity
 
 
 @app.route('/api/monitor/logs', methods=['POST'])
 @login_required
-def get_pod_logs():
-    """获取容器日志（kubectl logs）"""
-    d = request.json or {}
-    cluster_name = d.get('cluster_name', '')
-    namespace = d.get('namespace', 'default')
-    pod_name = d.get('pod_name', '')
-    container = d.get('container', '')
-    tail = int(d.get('tail', 100))
-    since = d.get('since', '')
-    
-    runner, err = _make_runner(cluster_name)
-    if err:
-        return jsonify({"error": err}), 400
-    auth_err, auth_code = AuthorizationService.require_namespace_access(current_user, cluster_name, namespace)
-    if auth_err:
-        return jsonify(auth_err), auth_code
-    
-    try:
-        logs_text = runner.get_logs(namespace, pod_name, tail=tail, container=container, since=since)
-        
-        # 返回原始字符串，前端负责渲染
-        return jsonify({
-            "logs": logs_text or '',
-            "count": len(logs_text.strip().split('\n')) if logs_text else 0,
-        })
-    except Exception as e:
-        return jsonify({"error": str(e)}), 500
-
-
-@app.route('/api/monitor/metrics', methods=['GET'])
-@login_required
-def get_metrics():
-    """获取实时指标"""
-    cluster = request.args.get('cluster', '')
-    ns = request.args.get('namespace', '')
-    pod = request.args.get('pod', '')
-    
-    if not all([cluster, ns, pod]):
-        return jsonify({"error": "参数不全"}), 400
-    
-    history = get_metrics_history(cluster, ns, pod)
-    return jsonify({"metrics": history})
-
-
-@app.route('/api/monitor/start-polling', methods=['POST'])
-@login_required
-def start_polling():
-    """启动指标轮询"""
-    d = request.json or {}
-    target = _resolve_monitor_payload(d)
-    cluster_name = target['cluster_name']
-    runner, err = _make_runner(cluster_name)
-    if err:
-        return jsonify({"error": err}), 400
-    
-    ns = target['namespace']
-    pod = target['pod_name']
-    container = target['container']
-    auth_err, auth_code = AuthorizationService.require_namespace_access(current_user, cluster_name, ns)
-    if auth_err:
-        return jsonify(auth_err), auth_code
-    
-    started = start_metrics_polling(runner, cluster_name, ns, pod, container)
-    return jsonify({"ok": True, "started": bool(started)})
-
-
-@app.route('/api/monitor/stop-polling', methods=['POST'])
-@login_required
-def stop_polling():
-    """停止指标轮询"""
-    d = request.json or {}
-    stop_metrics_polling(
-        d.get('cluster') or d.get('cluster_name', ''),
-        d.get('namespace', ''),
-        d.get('pod') or d.get('pod_name', ''),
-    )
-    return jsonify({"ok": True})
-
-
-@app.route('/api/monitor/history', methods=['POST'])
-@login_required
-def monitor_history():
-    """获取指标历史"""
-    d = request.json or {}
-    cluster = d.get('cluster_name', '')
-    ns = d.get('namespace', 'default')
-    pod = d.get('pod_name', '')
-    
-    if not all([cluster, ns, pod]):
-        return jsonify({"error": "参数不全"}), 400
-    
-    history = get_metrics_history(cluster, ns, pod)
-    return jsonify(history or {})
+@_monitor_route
+def get_pod_logs(target, data):
+    text, identity = _monitor_logs(target, data, 100)
+    return jsonify(logs=text, count=len(text.splitlines()), pod_uid=identity[0], container=identity[1])
 
 
 @app.route('/api/monitor/logs/download', methods=['POST'])
 @login_required
-def download_container_logs():
-    """下载容器日志文件"""
-    d = request.json or {}
-    cluster_name = d.get('cluster_name', '')
-    namespace = d.get('namespace', 'default')
-    pod_name = d.get('pod_name', '')
-    container = d.get('container', '')
-    tail = int(d.get('tail', 5000))
-    since = d.get('since', '')
-    
-    runner, err = _make_runner(cluster_name)
-    if err:
-        return jsonify({"error": err}), 400
-    
-    try:
-        logs_text = runner.get_logs(namespace, pod_name, tail=tail, container=container, since=since)
-        
-        # 创建临时文件
-        ts = datetime.now().strftime("%Y%m%d_%H%M%S")
-        fname = f"logs_{pod_name}_{container or 'default'}_{ts}.log"
-        tmp_dir = _scratch_dir("logs_dl_")
-        tmp = tmp_dir / fname
-        tmp.write_text(logs_text or '', encoding='utf-8')
-        
-        return _send_scratch_file(tmp, tmp_dir, fname, "text/plain; charset=utf-8")
-    except Exception as e:
-        return jsonify({"error": str(e)}), 500
+@_monitor_route
+def download_container_logs(target, data):
+    from io import BytesIO
+
+    text, identity = _monitor_logs(target, data, 5000)
+    stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    filename = f"logs_{target.pod}_{identity[1]}_{stamp}.log"
+    return send_file(BytesIO(text.encode("utf-8")), mimetype="text/plain", as_attachment=True, download_name=filename)
+
+
+def _monitor_history(target):
+    identity, _ = target.read(_monitor_runner(target), pod_only=not target.container_id)
+    return get_metrics_history(target.cluster, target.namespace, target.pod,
+                               uid=identity[0], container_id=target.container_id)
+
+
+@app.route('/api/monitor/metrics', methods=['GET'])
+@login_required
+@_monitor_route
+def get_metrics(target, data):
+    return jsonify(metrics=_monitor_history(target))
+
+
+@app.route('/api/monitor/history', methods=['POST'])
+@login_required
+@_monitor_route
+def monitor_history(target, data):
+    points = _monitor_history(target)
+    if data.get("poll_id") and not renew_metrics_polling(
+            target.cluster, target.namespace, target.pod, _monitor_subscriber(data),
+            uid=target.uid, container_id=target.container_id):
+        raise MonitorError("历史采集已暂停，稍后重新连接", 410)
+    return jsonify(points)
+
+
+def _monitor_subscriber(data):
+    poll_id = data.get("poll_id", "")
+    if not isinstance(poll_id, str) or not re.fullmatch(r"[a-zA-Z0-9_-]{0,64}", poll_id):
+        raise MonitorError("轮询标识无效", 400)
+    return current_user.id, poll_id
+
+
+@app.route('/api/monitor/start-polling', methods=['POST'])
+@login_required
+@_monitor_route
+def start_polling(target, data):
+    runner = _monitor_runner(target)
+    identity, _ = target.read(runner)
+    user = current_user._get_current_object() if hasattr(current_user, "_get_current_object") else current_user
+
+    def guard():
+        if MonitorTarget.resolve(db, user, data) != target:
+            raise MonitorError("轮询目标已变化")
+        return target.verify(runner, identity)
+
+    started = start_metrics_polling(runner, target.cluster, target.namespace, target.pod, identity[1],
+                                    guard=guard, identity=identity, subscriber=_monitor_subscriber(data))
+    return jsonify(ok=True, started=bool(started))
+
+
+@app.route('/api/monitor/stop-polling', methods=['POST'])
+@login_required
+@_monitor_route
+def stop_polling(target, data):
+    stop_metrics_polling(target.cluster, target.namespace, target.pod,
+                         uid=target.uid, container_id=target.container_id,
+                         subscriber=_monitor_subscriber(data))
+    return jsonify(ok=True)
 
 
 @app.route('/api/monitor/events', methods=['POST'])
 @login_required
-def monitor_events():
-    """获取 Pod 事件"""
-    d = request.json or {}
-    cluster_name = d.get('cluster_name', '')
-    namespace = d.get('namespace', 'default')
-    pod_name = d.get('pod_name', '')
-    
-    runner, err = _make_runner(cluster_name)
-    if err:
-        return jsonify({"error": err}), 400
-    
-    try:
-        events = runner.get_events(namespace, pod_name)
-        return jsonify({"events": events})
-    except Exception as e:
-        return jsonify({"error": str(e)}), 500
+@_monitor_route
+def monitor_events(target, data):
+    runner = _monitor_runner(target)
+    identity, _ = target.read(runner, pod_only=True)
+    events = current_events(runner.get_events(target.namespace, target.pod, strict=True), identity[0])
+    target.verify(runner, identity)
+    return jsonify(events=events, pod_uid=identity[0])
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -2501,54 +2460,24 @@ def pod_exec_cwd():
 @login_required
 def list_local_files():
     """列出本地输出文件（按用户隔离）"""
-    # 获取当前用户有权限的任务输出文件，关联用户信息
-    if current_user.is_admin:
-        # 管理员看所有，并显示用户名
-        task_files = db.fetch_all(
-            '''SELECT pt.output_path, u.username 
-               FROM profiler_tasks pt 
-               LEFT JOIN users u ON pt.user_id = u.id 
-               WHERE pt.output_path IS NOT NULL AND pt.output_path != ""'''
-        )
-    else:
-        # 普通用户只看自己的
-        task_files = db.fetch_all(
-            '''SELECT pt.output_path, u.username 
-               FROM profiler_tasks pt 
-               LEFT JOIN users u ON pt.user_id = u.id 
-               WHERE pt.user_id = ? AND pt.output_path IS NOT NULL AND pt.output_path != ""''',
-            (current_user.id,)
-        )
-    
-    # 构建文件名 -> 用户名 映射
-    file_users = {}
-    allowed_files = set()
-    for t in (task_files or []):
-        op = t.get('output_path', '')
-        if op:
-            # 支持新旧两种路径：新路径是相对路径(含子目录)，旧路径是绝对路径
-            p = Path(op)
-            if p.is_absolute():
-                try:
-                    rel = str(p.relative_to(OUTPUT_DIR))
-                except ValueError:
-                    rel = p.name
-            else:
-                rel = str(p)
-            allowed_files.add(rel)
-            file_users[rel] = t.get('username', '-')
-    
     files = []
-    for f in sorted(OUTPUT_DIR.rglob("*"), key=lambda x: x.stat().st_mtime, reverse=True):
-        if f.is_file():
-            rel = str(f.relative_to(OUTPUT_DIR))
-            if rel in allowed_files:
-                files.append({
-                    "name": rel,
-                    "size": f.stat().st_size,
-                    "modified": datetime.fromtimestamp(f.stat().st_mtime).isoformat(),
-                    "username": file_users.get(rel, '-'),
-                })
+    root = OUTPUT_DIR.resolve()
+    seen = set()
+    for path, task in visible_files(db, root, current_user):
+        if path in seen:
+            continue
+        try:
+            stat = path.stat()
+        except OSError:
+            continue
+        seen.add(path)
+        files.append({
+            "name": path.relative_to(root).as_posix(),
+            "size": stat.st_size,
+            "modified": datetime.fromtimestamp(stat.st_mtime).isoformat(),
+            "username": task.get("username") or "-",
+        })
+    files.sort(key=lambda item: item["modified"], reverse=True)
     return jsonify(files)
 
 
@@ -2563,21 +2492,70 @@ def download_local_file(filename: str):
     if not p.is_file():
         return jsonify({"error": "不存在"}), 404
 
-    # 非管理员检查文件归属
-    if not current_user.is_admin:
-        task = db.fetch_one(
-            'SELECT id FROM profiler_tasks WHERE user_id = ? AND output_path LIKE ? LIMIT 1',
-            (current_user.id, f'%{filename}')
-        )
-        if not task:
-            return jsonify({"error": "无权限"}), 403
+    rows = artifact_rows(db, OUTPUT_DIR, p)
+    access = ProfilerAccess(current_user)
+    if not rows and not current_user.is_admin:
+        return jsonify(error="无权限"), 403
+    for row in rows:
+        if not access.allows(row):
+            return jsonify(error="无权限"), 403
+    return _deliver_profile(p, rows)
 
-    # 记录审计日志
+
+def _deliver_profile(path, tasks, task_id=None):
     from services.audit_service import AuditService
-    AuditService.log_file_downloaded(current_user.id, p.name)
 
-    return send_file(str(p), as_attachment=True, download_name=p.name)
+    preview = task_id and request.args.get("preview") == "1"
+    if preview and path.suffix.lower() not in {".txt", ".log", ".collapsed", ".html", ".json"}:
+        return jsonify(error="该格式仅支持下载"), 415
+    try:
+        window = None
+        if not preview and request.method == "GET" and "Range" in request.headers and "If-Range" not in request.headers:
+            total = path.stat().st_size
+            bounds = request.range.range_for_length(total) if request.range else None
+            if not bounds:
+                return jsonify(error="请求的文件范围无效"), 416, {"Content-Range": f"bytes */{total}"}
+            window = (*bounds, total)
+        stream = open_verified(db, OUTPUT_DIR, path, tasks, preview=preview, window=window)
+    except ArtifactMismatch:
+        return jsonify(error="采样文件与原始记录不符，已阻止读取"), 409
+    except SnapshotUnavailable:
+        return jsonify(error="临时目录空间不足，无法安全下载采样结果"), 507
+    except ValueError:
+        return managed_path_forbidden_response()
+    except OSError:
+        return jsonify(error="采样文件不可用"), 404
 
+    try:
+        if not delivery_allowed(db, OUTPUT_DIR, path, tasks, task_id, current_user):
+            stream.close()
+            return jsonify(error="采样任务或访问权限已变化，请刷新"), 403
+        if preview:
+            with stream:
+                sample = stream.read(PREVIEW_BYTES + 1)
+            AuditService.log_diagnostic_operation(current_user.id, "profiler_preview", task_id, path.name)
+            response = jsonify(text=sample[:PREVIEW_BYTES].decode("utf-8", errors="replace"),
+                               truncated=len(sample) > PREVIEW_BYTES)
+        else:
+            if task_id:
+                AuditService.log_profiler_download(current_user.id, task_id, path.name)
+            else:
+                AuditService.log_file_downloaded(current_user.id, path.name)
+            response = send_file(stream, as_attachment=True, download_name=path.name, conditional=False)
+            if response.content_length is None:
+                response.content_length = os.fstat(stream.fileno()).st_size
+            if window:
+                start, stop, total = window
+                response.status_code = 206
+                response.content_range.set(start, stop, total)
+                response.accept_ranges = "bytes"
+            else:
+                response.make_conditional(request, accept_ranges=True, complete_length=response.content_length)
+        response.headers["Cache-Control"] = "private, no-store"
+        return response
+    except BaseException:
+        stream.close()
+        raise
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -2676,10 +2654,19 @@ if __name__ == "__main__":
     parser.add_argument("--reload", action="store_true", help="enable Werkzeug auto reloader")
     args = parser.parse_args()
     
-    initialize_runtime_services()
+    print(f"[BOOT] Checking configuration and starting services (pid={os.getpid()})", flush=True)
+    try:
+        initialize_runtime_services()
+    except StartupContractError as error:
+        hints = {
+            'secret_key_required': 'Set SECRET_KEY (at least 16 characters).',
+            'admin_password_required': 'Set ADMIN_PASSWORD (at least 8 characters).',
+        }
+        print(f"[BOOT FAILED] {error.reason_code} {hints.get(error.reason_code, '')}", file=sys.stderr, flush=True)
+        raise SystemExit(1) from error
     atexit.register(_cleanup_runtime_services)
     # Stable secrets are validated by StartupPreflight before workers start.
-    print(f"[START] K8s Arthas Tool v2026.03.23 -> http://{args.host}:{args.port}")
+    print(f"[START] Binding http://{args.host}:{args.port} — check /api/health for readiness", flush=True)
     app.run(
         host=args.host,
         port=args.port,

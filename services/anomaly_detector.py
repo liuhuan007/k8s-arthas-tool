@@ -12,6 +12,7 @@
 
 import hashlib
 import json
+import math
 import logging
 import threading
 import time
@@ -28,6 +29,10 @@ SEVERITY_INFO = "info"
 SEVERITY_WARNING = "warning"
 SEVERITY_CRITICAL = "critical"
 SEVERITY_EMERGENCY = "emergency"
+
+# External deliveries include replay state and session references. Only an
+# explicit administrative query may include them in the raw event feed.
+_LOCAL_EVENT = "(CASE WHEN json_valid(metrics_json) THEN json_extract(metrics_json, '$.source') END IS NOT 'alertmanager')"
 
 SEVERITY_ORDER = {
     SEVERITY_INFO: 0,
@@ -67,7 +72,8 @@ def _get_nested_value(obj: Any, path: str) -> Optional[float]:
     if current is None:
         return None
     try:
-        return float(current)
+        value = float(current)
+        return value if math.isfinite(value) else None
     except (TypeError, ValueError):
         return None
 
@@ -94,10 +100,11 @@ class AnomalyDetector:
         self._db = db
         self._metadata_reader = metadata_reader
         self._running = False
+        self._service_watch = None
         self._thread: Optional[threading.Thread] = None
         self._interval_seconds: int = 60
-        # 持续时间检测缓冲：{(pod_key, rule_name): [触发时间戳列表]}
-        self._duration_buffers: Dict[str, List[float]] = {}
+        # 每个 Pod 和规则保存连续超限的首末观测时间和 Pod UID。
+        self._duration_buffers: Dict[str, Tuple[float, float, str]] = {}
         self._duration_lock = threading.Lock()
         # 事件去重窗口（秒）：同一 pod + 同一规则在此窗口内不重复告警
         self._dedup_window: int = 300
@@ -236,6 +243,7 @@ class AnomalyDetector:
         severity: str = "",
         page: int = 1,
         page_size: int = 50,
+        include_external: bool = False,
     ) -> Dict:
         """查询异常事件（支持过滤和分页）。
 
@@ -251,7 +259,7 @@ class AnomalyDetector:
             包含 events 列表和 total 的字典
         """
         db = self._get_db()
-        conditions = []
+        conditions = [] if include_external else [_LOCAL_EVENT]
         params: list = []
 
         if cluster:
@@ -285,7 +293,7 @@ class AnomalyDetector:
             "page_size": page_size,
         }
 
-    def get_events_stats(self) -> Dict:
+    def get_events_stats(self, *, include_external: bool = False) -> Dict:
         """获取异常事件统计。
 
         Returns:
@@ -293,23 +301,24 @@ class AnomalyDetector:
         """
         db = self._get_db()
 
-        total = db.count("anomaly_events")
+        visible = "1=1" if include_external else _LOCAL_EVENT
+        total = db.count("anomaly_events", visible)
 
         # 按严重级别统计
         severity_stats = {}
         for sev in [SEVERITY_INFO, SEVERITY_WARNING, SEVERITY_CRITICAL, SEVERITY_EMERGENCY]:
-            cnt = db.count("anomaly_events", "severity = ?", (sev,))
+            cnt = db.count("anomaly_events", f"{visible} AND severity = ?", (sev,))
             severity_stats[sev] = cnt
 
         # 最近 24 小时事件数
         day_ago = (datetime.now() - timedelta(hours=24)).isoformat()
         recent = db.count(
-            "anomaly_events", "created_at >= ?", (day_ago,)
+            "anomaly_events", f"{visible} AND created_at >= ?", (day_ago,)
         )
 
         # 按集群统计
         cluster_rows = db.fetch_all(
-            "SELECT cluster, COUNT(*) as cnt FROM anomaly_events "
+            f"SELECT cluster, COUNT(*) as cnt FROM anomaly_events WHERE {visible} "
             "GROUP BY cluster ORDER BY cnt DESC"
         )
 
@@ -331,7 +340,7 @@ class AnomalyDetector:
         """
         db = self._get_db()
         existing = db.fetch_one(
-            "SELECT id FROM anomaly_events WHERE id = ?", (event_id,)
+            f"SELECT id FROM anomaly_events WHERE id = ? AND {_LOCAL_EVENT}", (event_id,)
         )
         if not existing:
             return False
@@ -431,11 +440,18 @@ class AnomalyDetector:
             daemon=True,
         )
         self._thread.start()
+        from services.service_review import enabled as service_review_enabled
+        if service_review_enabled():
+            from services.service_watch import start_watch
+            self._service_watch = start_watch(self._get_db())
         log.info("异常检测引擎已启动 (间隔 %ds)", interval_seconds)
 
     def stop(self):
         """停止后台检测线程。"""
         self._running = False
+        if self._service_watch:
+            self._service_watch.set()
+            self._service_watch = None
         if self._thread and self._thread.is_alive():
             self._thread.join(timeout=5)
         log.info("异常检测引擎已停止")
@@ -474,7 +490,7 @@ class AnomalyDetector:
     def _collect_latest_metrics(self) -> List[Dict]:
         """收集最新的 Pod 指标数据。
 
-        优先从内存缓冲读取，若无缓冲数据则尝试实时采集。
+        只读取轮询缓冲，缺少数据时不推断指标为零。
 
         Returns:
             指标样本列表，每个包含 pod_key, cluster, namespace, pod, metrics
@@ -497,17 +513,18 @@ class AnomalyDetector:
                     top = latest.get("top_metrics", {})
                     container = latest.get("container_metrics", {})
 
+                    jvm = container.get("jvm") or {}
                     metrics = {
-                        "cpu.usagePercent": top.get("cpu_percent", 0),
-                        "memory.usagePercent": top.get("memory_percent", 0),
-                        "jvm.gcPauseMs": container.get("jvm", {}).get("gc_pause_ms", 0),
-                        "jvm.threadCount": container.get("jvm", {}).get("thread_count", 0),
-                        "jvm.heapUsagePercent": container.get("jvm", {}).get("heap_usage_percent", 0),
-                        "jvm.heapUsed": container.get("jvm", {}).get("heap_used", 0),
-                        "jvm.heapMax": container.get("jvm", {}).get("heap_max", 0),
-                        "disk.usePercent": float(
-                            container.get("disk_use_pct", "0").replace("%", "")
-                        ) if container.get("disk_use_pct") else 0,
+                        "cpu": {"usagePercent": top.get("cpu_percent")},
+                        "memory": {"usagePercent": top.get("memory_percent")},
+                        "jvm": {
+                            "gcPauseMs": jvm.get("gc_pause_ms"),
+                            "threadCount": jvm.get("thread_count"),
+                            "heapUsagePercent": jvm.get("heap_usage_percent"),
+                            "heapUsed": jvm.get("heap_used"),
+                            "heapMax": jvm.get("heap_max"),
+                        },
+                        "disk": {"usePercent": str(container.get("disk_use_pct", "")).rstrip("%")},
                     }
 
                     samples.append({
@@ -538,6 +555,13 @@ class AnomalyDetector:
         namespace = sample.get("namespace", "")
         pod = sample.get("pod", "")
 
+        raw = sample.get("raw", {})
+        try:
+            observed = datetime.fromisoformat(raw.get("ts", "")).timestamp()
+        except (ValueError, TypeError, OSError, OverflowError):
+            return
+        uid = (raw.get("pod_info") or {}).get("uid", "")
+        fresh = 0 <= time.time() - observed <= self._interval_seconds
         for rule in rules:
             rule_name = rule.get("name", "")
             metric_path = rule.get("metric", "")
@@ -547,7 +571,10 @@ class AnomalyDetector:
             severity = rule.get("severity", SEVERITY_WARNING)
 
             value = _get_nested_value(metrics, metric_path)
-            if value is None:
+            buf_key = f"{pod_key}:{rule_name}"
+            if value is None or not fresh:
+                with self._duration_lock:
+                    self._duration_buffers.pop(buf_key, None)
                 continue
 
             op_func = OPERATORS.get(operator_str)
@@ -559,23 +586,17 @@ class AnomalyDetector:
 
             # 持续时间检测
             if duration > 0:
-                buf_key = f"{pod_key}:{rule_name}"
-                now = time.time()
                 with self._duration_lock:
-                    if triggered:
-                        if buf_key not in self._duration_buffers:
-                            self._duration_buffers[buf_key] = []
-                        self._duration_buffers[buf_key].append(now)
-                        # 清理过期条目
-                        self._duration_buffers[buf_key] = [
-                            t for t in self._duration_buffers[buf_key]
-                            if now - t <= duration
-                        ]
-                        triggered = len(self._duration_buffers[buf_key]) >= (
-                            duration / self._interval_seconds
-                        )
-                    else:
+                    if not triggered:
                         self._duration_buffers.pop(buf_key, None)
+                    else:
+                        window = self._duration_buffers.get(buf_key)
+                        if window and window[2] == uid and observed <= window[1]:
+                            continue
+                        if not window or window[2] != uid or observed - window[1] > self._interval_seconds * 1.5:
+                            window = (observed, observed, uid)
+                        self._duration_buffers[buf_key] = (window[0], observed, uid)
+                        triggered = observed - window[0] >= duration
 
             if triggered:
                 # 去重检查
@@ -616,12 +637,13 @@ class AnomalyDetector:
             datetime.now() - timedelta(seconds=self._dedup_window)
         ).isoformat()
 
+        cluster, namespace, pod = pod_key.split("/", 2)
         existing = db.fetch_one(
             "SELECT id FROM anomaly_events "
-            "WHERE pod = ? AND rule_name = ? AND created_at >= ? "
+            "WHERE cluster = ? AND COALESCE(NULLIF(namespace, ''), 'default') = ? "
+            "AND pod = ? AND rule_name = ? AND created_at >= ? "
             "ORDER BY created_at DESC LIMIT 1",
-            (pod_key.split("/", 2)[-1] if "/" in pod_key else pod_key,
-             rule_name, since),
+            (cluster, namespace or "default", pod, rule_name, since),
         )
         return existing is not None
 

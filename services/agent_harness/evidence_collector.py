@@ -500,6 +500,8 @@ def _arthas_log_facts(
 
 
 def _artifact_type(artifact: Mapping[str, Any]) -> str:
+    if artifact.get("artifact_type") == "thread_dump_facts":
+        return "thread_dump_facts"
     descriptor = " ".join(
         str(artifact.get(key) or "").strip().lower()
         for key in ("type", "artifact_type", "name", "file_name", "path", "file_path", "format")
@@ -516,8 +518,8 @@ def _artifact_metadata(artifact: Mapping[str, Any]) -> dict[str, Any]:
     raw = dict(artifact)
     artifact_type = raw.get("artifact_type") or raw.get("type") or ""
     allowed_fields = set(_ARTIFACT_ALLOWED_FIELDS)
-    if artifact_type == "cpu_profile_facts":
-        allowed_fields.update(_FACT_HEADLINE_FIELDS)
+    if artifact_type in ("cpu_profile_facts", "thread_dump_facts"):
+        allowed_fields.update(_FACT_HEADLINE_FIELDS.intersection(_EVIDENCE_ATTRIBUTE_FIELDS[artifact_type]))
     normalized_allowed_fields = {
         normalize_security_key(item) for item in allowed_fields
     }
@@ -564,11 +566,11 @@ def _artifact_metadata(artifact: Mapping[str, Any]) -> dict[str, Any]:
         if output_key == "size" and not math.isfinite(value):
             raise ValueError("artifact.size must be finite")
         metadata[output_key] = value
-    if artifact_type == "cpu_profile_facts":
-        for key in _FACT_HEADLINE_FIELDS:
+    if artifact_type in ("cpu_profile_facts", "thread_dump_facts"):
+        for key in _FACT_HEADLINE_FIELDS.intersection(_EVIDENCE_ATTRIBUTE_FIELDS[artifact_type]):
             allowed_types = (
                 (str,)
-                if key == "headline_top_self_method"
+                if key in {"headline_top_self_method", "headline_top_blocked_lock"}
                 else (int,)
                 if key in {"headline_total_samples", "headline_stack_count"}
                 else (int, float)
@@ -683,14 +685,8 @@ def _artifact_local_path(artifact: Mapping[str, Any], run_id: str) -> Path:
 
 def _artifact_headlines(evidence_type: str, facts: Mapping[str, Any]) -> dict[str, Any]:
     if evidence_type == "cpu_profile_facts":
-        top = (facts.get("top_self_methods") or [{}])[0]
-        return {
-            "headline_total_samples": facts["total_samples"],
-            "headline_stack_count": facts["stack_count"],
-            "headline_top_self_method": top.get("method") or "",
-            "headline_top_self_percent": top.get("percent") or 0.0,
-            "headline_unresolved_percent": facts["unresolved_percent"],
-        }
+        from services.evidence_parsers.cpu_profile import cpu_profile_headline
+        return cpu_profile_headline(facts)
     if evidence_type == "gc_log_facts":
         causes = facts.get("cause_counts") or []
         return {

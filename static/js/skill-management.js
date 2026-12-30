@@ -24,6 +24,7 @@ function openModal(id) {
     if (el) el.classList.add('open');
 }
 function closeModal(id) {
+    if (id === 'createModal') createOpener?.focus();
     var el = document.getElementById(id);
     if (el) el.classList.remove('open');
 }
@@ -45,7 +46,17 @@ async function loadStats() {
 }
 
 // ── List ───────────────────────────────────────────────────────────────────
+let skillSearchTimer, skillRequest = 0;
+function scheduleSkillSearch() {
+    clearTimeout(skillSearchTimer);
+    ++skillRequest;
+    if (!document.getElementById('searchInput').value.trim()) return loadSkills();
+    skillSearchTimer = setTimeout(loadSkills, 250);
+}
+
 async function loadSkills() {
+    clearTimeout(skillSearchTimer);
+    const request = ++skillRequest;
     var tbody = document.getElementById('skillTableBody');
     tbody.innerHTML = '<tr><td colspan="8" class="empty-msg">加载中...</td></tr>';
 
@@ -62,6 +73,7 @@ async function loadSkills() {
 
         var resp = await fetch(API + '?' + params.toString(), { credentials: 'include' });
         var data = await resp.json();
+        if (request !== skillRequest) return;
         if (!data.ok) {
             tbody.innerHTML = '<tr><td colspan="8" class="empty-msg">加载失败: ' + (data.error || '未知错误') + '</td></tr>';
             return;
@@ -69,7 +81,7 @@ async function loadSkills() {
 
         var skills = data.skills || [];
         if (!skills.length) {
-            tbody.innerHTML = '<tr><td colspan="8" class="empty-msg">暂无 Skill 数据</td></tr>';
+            tbody.innerHTML = '<tr><td colspan="8" class="empty-msg">' + (kw ? '没有匹配的 Skill，请修改搜索条件' : '暂无 Skill 数据') + '</td></tr>';
             return;
         }
 
@@ -88,6 +100,7 @@ async function loadSkills() {
                 '</tr>';
         }).join('');
     } catch (e) {
+        if (request !== skillRequest) return;
         tbody.innerHTML = '<tr><td colspan="8" class="empty-msg">请求失败: ' + esc(e.message) + '</td></tr>';
     }
 }
@@ -248,16 +261,29 @@ async function importSkill() {
 }
 
 // ── Create ─────────────────────────────────────────────────────────────────
+let createOpener;
 function showCreateModal() {
-    document.getElementById('createName').value = '';
-    document.getElementById('createCategory').value = 'quick';
-    document.getElementById('createLevel').value = '1';
-    document.getElementById('createDescription').value = '';
-    document.getElementById('createCommand').value = '';
-    document.getElementById('createVersion').value = '1.0.0';
+    createOpener = document.activeElement;
     hide('createError');
     openModal('createModal');
+    document.getElementById('createName').focus();
 }
+
+document.addEventListener('keydown', event => {
+    const modal = document.getElementById('createModal');
+    if (!modal?.classList.contains('open')) return;
+    if (event.key === 'Escape') {
+        event.preventDefault();
+        closeModal('createModal');
+    } else if (event.key === 'Tab') {
+        const fields = modal.querySelectorAll('input,select,textarea,button:not(:disabled)');
+        const first = fields[0], last = fields[fields.length - 1];
+        if (document.activeElement === (event.shiftKey ? first : last)) {
+            event.preventDefault();
+            (event.shiftKey ? last : first).focus();
+        }
+    }
+});
 
 async function createSkill() {
     hide('createError');
@@ -285,6 +311,8 @@ async function createSkill() {
         var data = await resp.json();
         if (data.ok) {
             toast('Skill 创建成功', 'success');
+            document.querySelectorAll('#createModal input,#createModal textarea').forEach(el => el.value = el.defaultValue);
+            document.querySelectorAll('#createModal select').forEach(el => el.selectedIndex = 0);
             closeModal('createModal');
             loadStats(); loadSkills();
         } else {

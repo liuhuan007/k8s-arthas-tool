@@ -5,6 +5,8 @@ from collections import defaultdict
 from types import MappingProxyType
 from typing import Any, Mapping
 
+from services.evidence_parsers.cpu_profile import MIN_HOTSPOT_SAMPLES, MIN_HOTSPOT_SELF_PERCENT
+
 from .contracts import (
     CorrelationResult,
     CorrelationStatement,
@@ -242,6 +244,8 @@ def _candidate(evidence: Evidence, hypothesis: Mapping[str, Any]) -> bool:
 
 
 def _contradicts(evidence: Evidence) -> bool:
+    if evidence.status in _INACTIVE_STATUSES:
+        return False
     attributes = evidence.attributes
     if attributes.get("contradicts") is True or attributes.get("supports") is False:
         return True
@@ -269,15 +273,19 @@ def _supports(evidence: Evidence) -> bool:
 # path (/lib/ld-musl-x86_64.so.1) or a JVM runtime frame (GC/JIT compiler threads) can
 # dominate an idle profile without any business method being hot.
 _HOT_THREAD_CPU_PERCENT = 10.0
-_HOT_METHOD_SAMPLE_PERCENT = 20.0
 _NATIVE_FRAME_PREFIXES = ("/lib/", "/usr/lib/", "/opt/")
 _NATIVE_FRAME_SUFFIXES = (".so", ".so.1", ".dylib", ".dll")
 _JVM_RUNTIME_FRAME_PREFIXES = ("GC Thread", "G1 ", "C2 Compiler", "C1 Compiler", "VM Thread", "JIT ", "CompilerTh", "Sweeper", "Reference Handler")
 _OBSERVATION_THRESHOLDS = {
+    "thread_deadlock": {"thread_dump_facts": ("headline_deadlock_count", 1)},
+    # CPU-only plans can name the hypothesis directly without a thread sampling step.
+    "hypothesis-cpu": {
+        "cpu_profile": ("headline_top_self_percent", MIN_HOTSPOT_SELF_PERCENT, "headline_top_self_method"),
+    },
     "business_thread_hotspot": {
         "top_cpu_threads": ("headline_top_thread_cpu_percent", _HOT_THREAD_CPU_PERCENT),
         "thread_stacks": ("headline_top_thread_cpu_percent", _HOT_THREAD_CPU_PERCENT),
-        "cpu_profile": ("headline_top_self_percent", _HOT_METHOD_SAMPLE_PERCENT, "headline_top_self_method"),
+        "cpu_profile": ("headline_top_self_percent", MIN_HOTSPOT_SELF_PERCENT, "headline_top_self_method"),
     },
 }
 # Required types that provide context but cannot observe any specific claim. Once collected
@@ -292,10 +300,15 @@ def _is_non_business_frame(method: str) -> bool:
     return any(name.startswith(prefix) for prefix in _JVM_RUNTIME_FRAME_PREFIXES)
 
 
+def enough_cpu_samples(item: Evidence) -> bool:
+    count = item.attributes.get("headline_total_samples")
+    return type(count) is int and count >= MIN_HOTSPOT_SAMPLES
+
+
 def _observes_claim(evidence: Evidence, hypothesis: Mapping[str, Any]) -> bool:
     rules = _OBSERVATION_THRESHOLDS.get(hypothesis["hypothesis_id"])
     if rules is None:
-        return True
+        return evidence.attributes.get("supports") is True and evidence.hypothesis_id == hypothesis["hypothesis_id"]
     rule = rules.get(evidence.evidence_type)
     if rule is None:
         return False
@@ -303,11 +316,15 @@ def _observes_claim(evidence: Evidence, hypothesis: Mapping[str, Any]) -> bool:
     value = evidence.attributes.get(attribute)
     if type(value) not in {int, float}:
         return False
-    if value < threshold:
+    if attribute == "headline_deadlock_count":
+        return type(value) is int and value >= threshold
+    if not threshold <= value <= 100:
+        return False
+    if evidence.evidence_type == "cpu_profile" and not enough_cpu_samples(evidence):
         return False
     if len(rule) > 2:
         method = evidence.attributes.get(rule[2])
-        if type(method) is not str or _is_non_business_frame(method):
+        if type(method) is not str or not method.strip() or _is_non_business_frame(method):
             return False
     return True
 
@@ -361,7 +378,7 @@ class CorrelationAnalyzer:
                 for item in candidates
                 if _supports(item) and _observes_claim(item, hypothesis)
             )
-            contradict_ids = tuple(item.evidence_id for item in candidates if _contradicts(item) or item.status in _INACTIVE_STATUSES)
+            contradict_ids = tuple(item.evidence_id for item in candidates if _contradicts(item))
             required = hypothesis["required_evidence"]
             support_id_set = set(support_ids)
             observation_rules = _OBSERVATION_THRESHOLDS.get(hypothesis["hypothesis_id"])
@@ -381,10 +398,10 @@ class CorrelationAnalyzer:
                 # evidence that already exists. Context types cannot observe the claim at
                 # all, so once collected they are just facts and are reported as neither.
                 successful = [item for item in observing if _supports(item)]
-                if successful and required_type in _CONTEXT_EVIDENCE_TYPES:
+                if successful and (observation_rules is None or required_type in _CONTEXT_EVIDENCE_TYPES):
                     continue
                 if observation_rules is not None and required_type in observation_rules and successful:
-                    not_observed.append((required_type, [item.evidence_id for item in successful]))
+                    not_observed.append((required_type, successful))
                 else:
                     missing.append(required_type)
             incompatible = [
@@ -402,15 +419,16 @@ class CorrelationAnalyzer:
                         "evidence_ids": list(support_ids + contradict_ids),
                     }
                 )
-            for required_type, collected_ids in not_observed:
-                unresolved.append(
-                    {
-                        "code": "claim_not_observed",
-                        "hypothesis_id": hypothesis["hypothesis_id"],
-                        "required_evidence": [required_type],
-                        "evidence_ids": collected_ids,
-                    }
-                )
+            for required_type, collected in not_observed:
+                issue = {
+                    "code": "claim_not_observed",
+                    "hypothesis_id": hypothesis["hypothesis_id"],
+                    "required_evidence": [required_type],
+                    "evidence_ids": [item.evidence_id for item in collected],
+                }
+                if required_type == "cpu_profile" and not any(enough_cpu_samples(item) for item in collected):
+                    issue["field"] = "headline_total_samples"
+                unresolved.append(issue)
             if incompatible:
                 unresolved.append(
                     {
@@ -419,14 +437,17 @@ class CorrelationAnalyzer:
                         "evidence_ids": sorted(incompatible),
                     }
                 )
-            if support_ids and len(support_ids) > len(contradict_ids):
+            if support_ids and not contradict_ids:
                 supported.append(hypothesis["hypothesis_id"])
             if contradict_ids and not support_ids:
                 contradicted.append(hypothesis["hypothesis_id"])
             coverage = (len(matched_types) / len(required)) if required else (1.0 if support_ids else 0.0)
             balance = len(support_ids) / (len(support_ids) + len(contradict_ids)) if support_ids or contradict_ids else 0.0
             confidence = min(95, max(0, int(round(100 * coverage * balance))))
-            if support_ids:
+            if support_ids and contradict_ids:
+                confidence = 0
+                text = f"Hypothesis {hypothesis['hypothesis_id']} has conflicting evidence"
+            elif support_ids:
                 text = f"Hypothesis {hypothesis['hypothesis_id']} is supported by authoritative evidence"
             elif contradict_ids:
                 text = f"Hypothesis {hypothesis['hypothesis_id']} is contradicted by authoritative evidence"

@@ -84,7 +84,7 @@ class EvidenceBundleWriter:
 
     def write_manifest(self, result: dict[str, Any]) -> Path:
         manifest = {
-            "schema": "phase65-evidence-v1",
+            "schema": "evidence-v1",
             "created_at": datetime.now(timezone.utc).isoformat(),
             **self.redactor.redact(result),
             "files": sorted(self.files, key=lambda item: item["path"]),

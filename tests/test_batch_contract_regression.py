@@ -111,7 +111,7 @@ def test_c9_health_ready_semantics_unchanged():
     source = _read('server.py')
     assert "@app.route('/api/health', methods=['GET'])" in source
     assert '"status": "ready"' in source
-    assert '"version": "phase65"' in source
+    assert '"version": "release"' in source
     assert '"runtime"' in source and '"database"' in source
     assert '}), 200' in source and '}), 503' in source
 

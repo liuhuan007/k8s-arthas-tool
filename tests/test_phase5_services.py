@@ -180,7 +180,7 @@ def test_db(temp_db_path):
 
         def delete(self, table, where, params=()):
             sql = f"DELETE FROM {table} WHERE {where}"
-            return self.execute(sql, tuple(params))
+            return self.execute(sql, tuple(params)).rowcount
 
         def count(self, table, where="1=1", params=()):
             sql = f"SELECT COUNT(*) as cnt FROM {table} WHERE {where}"
@@ -639,24 +639,22 @@ class TestConnectionSwitchServiceUnit:
         assert svc.has_running_tasks("test-conn-001") is False
 
     def test_cancel_running_tasks(self, test_db):
-        """验证取消运行中任务"""
+        """缺少采样权限上下文时保留任务"""
         self._insert_running_task(test_db, "test-conn-001", "task-001")
         self._insert_running_task(test_db, "test-conn-001", "task-002")
 
         svc = self._make_service(test_db)
         result = svc.cancel_running_tasks("test-conn-001", user_id=1)
 
-        assert result["ok"] is True
-        assert result["count"] == 2
-        assert len(result["cancelled"]) == 2
+        assert result["ok"] is False
+        assert result["code"] == 403
 
-        # 验证任务状态已更新
         for tid in ["task-001", "task-002"]:
             row = test_db.fetch_one(
                 "SELECT status FROM profiler_tasks WHERE id = ?",
                 (tid,),
             )
-            assert row["status"] == "cancelled"
+            assert row["status"] == "running"
 
     def test_switch_connection_success(self, test_db):
         """验证连接切换成功"""
@@ -698,7 +696,7 @@ class TestConnectionSwitchServiceUnit:
         assert result["ok"] is False
         assert "不存在" in result["error"]
 
-    def test_switch_connection_cancels_tasks(self, test_db):
+    def test_switch_connection_requests_stop(self, test_db, monkeypatch):
         """验证切换时取消运行中任务"""
         self._insert_running_task(test_db, "test-conn-001", "task-001")
         test_db.insert("connections", {
@@ -711,16 +709,24 @@ class TestConnectionSwitchServiceUnit:
         })
 
         svc = self._make_service(test_db)
+        from unittest.mock import Mock
+        worker = Mock()
+        worker.stop_task.return_value = {"success": True}
+        monkeypatch.setattr("services.profiler_service.get_profiler_service", lambda: worker)
         result = svc.switch_connection(
             "test-conn-001",
             "target-conn-001",
             cancel_tasks=True,
+            access=Mock(allows=lambda _: True),
             user_id=1,
         )
 
         assert result["ok"] is True
         assert result["had_running_tasks"] is True
-        assert "task-001" in result["cancelled_tasks"]
+        worker.stop_task.assert_called_once_with("task-001")
+        assert result["stop_requested"] == ["task-001"]
+        assert result["cancelled_tasks"] == []
+        assert svc.has_running_tasks("test-conn-001")
 
     def test_switch_connection_creates_audit_log(self, test_db):
         """验证切换操作创建审计日志"""

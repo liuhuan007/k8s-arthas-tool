@@ -370,7 +370,9 @@ const SamplingHistory = (() => {
 
   // ── Render: Task Row ───────────────────────────────────────────────────
   function renderTaskRow(t) {
-    const st = STATUS[t.status] || STATUS.pending;
+    const st = t.recovery_required
+      ? { ...STATUS.failed, label: '待核实' }
+      : STATUS[t.status] || STATUS.pending;
     const mode = t.config?.mode || 'profiler';
     const event = t.config?.event || '';
     const typeIcon = TYPE_ICON[mode] || ICON.flame;
@@ -380,7 +382,7 @@ const SamplingHistory = (() => {
     const ns = t.config?.namespace || t.namespace || '—';
     const cluster = t.config?.cluster || t.cluster_name || '—';
     const isExpanded = _expandedId === t.id;
-    const isRunning = t.status === 'running' || t.status === 'starting';
+    const isRunning = !t.recovery_required && (t.status === 'running' || t.status === 'starting');
     const isFailed = t.status === 'failed';
     const isSelected = _selectedIds.has(t.id);
 
@@ -477,6 +479,8 @@ const SamplingHistory = (() => {
             </div>` : ''}
           </div>
           <div class="sh-detail-actions">
+            ${t.can_inspect_recovery ? `<button class="sh-btn-action" data-inspect="${esc(t.id)}">核实原 JVM</button>
+              <span class="sh-detail-value" role="status">未确认采样结束。核实只查询状态，不会停止采样。</span>` : ''}
             ${t.has_file ? `<button class="sh-btn-action sh-btn-dl-action" data-dl="${esc(t.id)}" data-fn="${esc(t.file_name || 'output')}">
               ${ICON.download} 下载结果
             </button>` : ''}
@@ -851,6 +855,10 @@ const SamplingHistory = (() => {
       });
     });
 
+    _root.querySelectorAll('[data-inspect]').forEach(btn => {
+      btn.onclick = () => inspectSampling(btn);
+    });
+
     // Stop buttons
     _root.querySelectorAll('[data-stop]').forEach(btn => {
       btn.addEventListener('click', e => {
@@ -861,6 +869,40 @@ const SamplingHistory = (() => {
         }
       });
     });
+  }
+
+  async function inspectSampling(button) {
+    const taskId = button.dataset.inspect;
+    const note = button.nextElementSibling;
+    const action = button.dataset.receipt ? 'close' : 'inspect';
+    const url = API + '/profiler/tasks/' + encodeURIComponent(taskId) + '/recovery';
+    button.disabled = true;
+    note.textContent = '正在核实原 JVM 的采样状态…';
+    try {
+      const response = await fetch(url, {
+        method: 'POST', credentials: 'include', redirect: 'error',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({action, receipt: Number(button.dataset.receipt)})
+      });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error || '核实失败，请刷新记录');
+      if (action === 'close' && result.state === 'failed') {
+        toast(result.reconciliation_pending ? '已结案，任务中心待同步' : '已标记失败并解除占用', 'info');
+        refresh();
+        return;
+      }
+      if (result.state !== 'idle' || !Number.isInteger(result.receipt)) throw new Error('无法确认采样停止');
+      button.dataset.receipt = String(result.receipt);
+      button.textContent = '确认标记失败并解除占用';
+      note.textContent = '容器 ' + (result.container || '默认') + ' · PID ' + result.pid +
+        ' 已停止采样。结案不会发布结果或重新执行任务。';
+    } catch (error) {
+      delete button.dataset.receipt;
+      button.textContent = '重新核实';
+      note.textContent = error.message;
+    } finally {
+      button.disabled = false;
+    }
   }
 
   // ── Keyboard Shortcuts ────────────────────────────────────────────────

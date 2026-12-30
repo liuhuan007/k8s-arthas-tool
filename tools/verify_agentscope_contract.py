@@ -218,6 +218,11 @@ def _validate_runtime_record(
 
 
 def _prepare_verified_runtime_imports(runtime_dir: Path) -> Any | None:
+    # Keep verified classes stable across repeated checks. Reloading only the
+    # agentscope package breaks isinstance checks in already imported adapters.
+    loaded = sys.modules.get("agentscope")
+    if loaded is not None and not _module_is_from_runtime(loaded, runtime_dir):
+        raise ValueError("AgentScope already loaded from outside the verified runtime")
     import_paths = [runtime_dir]
     if sys.platform == "win32":
         for relative_path in ("win32", "win32/lib", "pythonwin", "pywin32_system32"):
@@ -236,9 +241,6 @@ def _prepare_verified_runtime_imports(runtime_dir: Path) -> Any | None:
         with suppress(ValueError):
             sys.path.remove(path_string)
         sys.path.insert(0, path_string)
-    for module_name in tuple(sys.modules):
-        if module_name == "agentscope" or module_name.startswith("agentscope."):
-            sys.modules.pop(module_name, None)
     return dll_handle
 
 
@@ -275,6 +277,9 @@ def verify_contract(
     dll_handle = None
     try:
         dll_handle = _prepare_verified_runtime_imports(runtime)
+        if sys.platform == "win32":
+            pywintypes = importlib.import_module("pywintypes")
+            win32api = importlib.import_module("win32api")
         agentscope = importlib.import_module("agentscope")
         modules = {
             module_name: importlib.import_module(module_name)
@@ -337,19 +342,25 @@ def verify_contract(
     if not hasattr(toolkit(), "builtin_skill_viewer"):
         return _incompatible("Toolkit lacks builtin_skill_viewer")
 
-    pywintypes = importlib.import_module("pywintypes") if sys.platform == "win32" else None
-    win32api = importlib.import_module("win32api") if sys.platform == "win32" else None
     details: dict[str, Any] = {
         "wheel_sha256": EXPECTED_WHEEL_SHA256,
         "runtime_verified": True,
         "wheel_verified": True,
     }
-    if pywintypes is not None and win32api is not None:
+    if sys.platform == "win32":
         if not _module_is_from_runtime(pywintypes, runtime) or not _module_is_from_runtime(
             win32api, runtime
         ):
             return _incompatible("Imported pywin32 extension is outside the verified runtime")
-        details["pywin32"] = {"verified": True}
+        dll = Path(pywintypes.__file__).resolve()
+        extension = Path(win32api.__file__).resolve()
+        if dll.suffix.lower() != ".dll" or extension.suffix.lower() != ".pyd":
+            return _incompatible("Expected native pywin32 extensions")
+        details["pywin32"] = {
+            "verified": True,
+            "pywintypes_file": str(dll),
+            "win32api_file": str(extension),
+        }
     return _report("compatible", "AgentScope 2.x runtime contract verified", **details)
 
 

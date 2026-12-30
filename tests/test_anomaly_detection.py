@@ -560,6 +560,28 @@ class TestAnomalyDetectorDeduplication(unittest.TestCase):
 
         ok = self.detector._is_duplicate("c1/default/pod1", "CPU过高")
         self.assertTrue(ok)
+        self.assertFalse(self.detector._is_duplicate("c2/default/pod1", "CPU过高"))
+        self.assertFalse(self.detector._is_duplicate("c1/orders/pod1", "CPU过高"))
+
+    def test_polling_sample_reaches_event_store_and_precheck_once(self):
+        from backend import pod_monitor
+
+        runner = MagicMock()
+        runner.get_pod_metrics.return_value = {"cpu_raw": "20m", "memory_raw": "900Mi"}
+        runner.get_pod_json.return_value = {
+            "metadata": {"uid": "pod-uid"},
+            "spec": {"containers": [{"resources": {"limits": {"memory": "1Gi"}}}]},
+        }
+        point = pod_monitor._poll_point(runner, "default", "pod1")
+        with patch.object(pod_monitor, "_metrics_history", {"c1/default/pod1": [point]}), \
+                patch.object(self.detector, "_schedule_proactive_triage") as triage, \
+                patch.object(self.detector, "_push_ws_alert"):
+            self.detector._run_detection_cycle()
+            self.detector._run_detection_cycle()
+        self.assertEqual(self.detector.get_events()["total"], 1)
+        triage.assert_called_once()
+        self.assertEqual(triage.call_args.kwargs["rule_metric"], "memory.usagePercent")
+        self.assertEqual(triage.call_args.kwargs["metrics_json"]["pod_info"]["uid"], "pod-uid")
 
     def test_is_not_duplicate_different_rule(self):
         """不同规则不应去重"""

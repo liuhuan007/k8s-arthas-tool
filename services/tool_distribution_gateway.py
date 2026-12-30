@@ -4,7 +4,7 @@
 统一封装单 Pod 分发的「检查 → 分发 → 校验 → 记录」闭环，并提供：
 - ``inspect``：仅核对目标 Pod 上是否已存在与 artifact 匹配的分发记录；
 - ``ensure``：根据策略 ``manual`` / ``auto_on_missing`` / ``auto_repair`` 决定是否执行
-  kubectl cp，并保证同一 ``artifact_id + 目标 + install_path + sha256`` 通过进程内锁幂等；
+  kubectl cp，并按目标和安装路径串行发布制品；
 - ``expand_targets``：将 ``namespace`` / ``selector`` / ``pods`` 三类目标描述展开为显式
   Pod 列表，支撑 Namespace 整批与标签跨 Pod 批量分发；
 - ``distribute``：编排多工具 × 多目标的分发，返回统一结果结构。
@@ -22,6 +22,7 @@ import json
 import re
 import shlex
 import threading
+import uuid
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -298,7 +299,7 @@ class ToolDistributionGateway:
         safe = self._safe_pod_path(install_path)
         rc, out, err = runner.exec_pod(
             namespace, pod, container,
-            f'test -e {safe} && ls -lh {safe} && (sha256sum {safe} 2>/dev/null || true)',
+            f'test -f {safe} || exit 1; ls -lh {safe} && sha256sum {safe} || exit 3',
             timeout=20,
         )
         pod_sha256, pod_file_size, pod_check_status = self._parse_pod_check(out, rc)
@@ -348,8 +349,10 @@ class ToolDistributionGateway:
                 rc, _, _, live_sha, live_size, live_status = self._verify_pod_file(
                     runner, namespace, pod, container, install_path,
                 )
-                if rc != 0:
+                if rc in (1, 2):
                     return {'status': 'missing', 'distribution_id': row['id'] if row else None}
+                if rc != 0 or not live_sha:
+                    return {'status': 'verification_failed', 'distribution_id': row['id'] if row else None}
                 if local_sha256 and live_sha and live_sha != local_sha256:
                     return {
                         'status': 'version_mismatch',
@@ -368,7 +371,8 @@ class ToolDistributionGateway:
                         'pod_check_status': live_status,
                     }
             except Exception as exc:
-                log_warning('Pod 实时校验失败，回退 DB 记录检查: %s', exc)
+                log_warning('Pod 实时校验失败: %s', exc)
+                return {'status': 'verification_failed', 'distribution_id': row['id'] if row else None}
         if not row:
             return {'status': 'missing', 'distribution_id': None}
         if (
@@ -427,12 +431,19 @@ class ToolDistributionGateway:
                 artifact_id=artifact_id, package_name=package_name,
             )
 
+        if actor is not None:
+            err, _code = AuthorizationService.require_namespace_access(actor, cluster, namespace)
+            if err:
+                return self._result(
+                    package_id, cluster, namespace, pod, container, install_path,
+                    'failed', err.get('error') or 'namespace access denied',
+                    artifact_id=artifact_id, package_name=package_name,
+                )
         requested_system = (artifact_system or '').strip().lower()
         detected_system = ''
         pod_env: Dict[str, Any] = {}
-        # universal 与不可变 artifact_id 不依赖 libc 推断；其余平台制品必须用实测环境校验，
-        # 包括前端可能作为默认值提交的 artifact_system，不能把未知环境当成 glibc。
-        if artifact_id is None and requested_system != 'universal':
+        # An immutable artifact selection fixes the file, not the destination's platform.
+        if artifact_id is not None or requested_system != 'universal':
             try:
                 pod_env = self.probe_pod_env(self._runner(cluster), namespace, pod, container)
                 detected_system = pod_env.get('detected_system', '')
@@ -450,7 +461,7 @@ class ToolDistributionGateway:
             (a.get('system') or '').strip().lower() in _PLATFORM_SYSTEMS for a in artifacts
         )
         selected_system = (artifact.get('system') or '').strip().lower() if artifact else ''
-        if artifact_id is None and selected_system in _PLATFORM_SYSTEMS:
+        if selected_system in _PLATFORM_SYSTEMS:
             if pod_env.get('status') != 'ok':
                 return self._probe_failure_result(
                     package_id, package_name, cluster, namespace, pod, container, install_path,
@@ -489,6 +500,11 @@ class ToolDistributionGateway:
                 artifact_id=artifact_id, package_name=package_name,
             )
 
+        expected = str((artifact or tool_row).get('sha256') or '').strip().lower()
+        if (expected and expected != local_sha256) or local_path.stat().st_size == 0:
+            return self._fail_and_record(
+                package_id, package_name, cluster, namespace, pod, container, install_path,
+                local_sha256, '本地制品为空或 SHA256 与登记值不一致', '', artifact_id, actor)
         tmp_avail_kb = pod_env.get('tmp_avail_kb')
         file_kb = max(1, local_path.stat().st_size // 1024)
         if tmp_avail_kb is not None and tmp_avail_kb < file_kb * 2:
@@ -499,26 +515,17 @@ class ToolDistributionGateway:
                 artifact_id=artifact_id, package_name=package_name,
             )
 
-        if actor is not None:
-            err, _code = AuthorizationService.require_namespace_access(actor, cluster, namespace)
-            if err:
-                return self._result(
-                    package_id, cluster, namespace, pod, container, install_path,
-                    'failed', err.get('error') or 'namespace access denied',
-                    '', '', '', '', None, 0,
-                    artifact_id=artifact_id, package_name=package_name,
-                )
-
-        lock_key = (
-            f"{artifact_id if artifact_id is not None else package_id}"
-            f":{cluster}:{namespace}:{pod}:{container}:{install_path}:{local_sha256}"
-        )
+        lock_key = f"{cluster}:{namespace}:{pod}:{container}:{install_path}"
         with self._lock_for(lock_key):
             if strategy in ('auto_on_missing', 'auto_repair'):
                 existing = self.inspect(
                     package_id, artifact_id, cluster, namespace, pod, container,
                     install_path, local_sha256, verify_live=True,
                 )
+                if existing.get('status') == 'verification_failed':
+                    return self._fail_and_record(
+                        package_id, package_name, cluster, namespace, pod, container, install_path,
+                        local_sha256, '无法确认 Pod 内现有文件的 SHA256，已停止分发', '', artifact_id, actor)
                 if existing.get('status') == 'distributed':
                     return self._result(
                         package_id, cluster, namespace, pod, container, install_path,
@@ -611,32 +618,48 @@ class ToolDistributionGateway:
                 artifact_id, actor,
             )
 
-        rc_cp, out_cp, err_cp = runner.cp_to_pod(
-            namespace, pod, container, str(local_path), install_path
-        )
-        if rc_cp != 0:
-            return self._fail_and_record(
-                package_id, package_name, cluster, namespace, pod, container, install_path,
-                local_sha256, f'kubectl cp 失败: {err_cp or out_cp}', err_cp or '',
-                artifact_id, actor,
-            )
-
-        err_prep = self._prepare_distributed_file(
-            runner, namespace, pod, container, install_dir, install_path, local_path,
-        )
-        if err_prep:
-            return self._fail_and_record(
-                package_id, package_name, cluster, namespace, pod, container, install_path,
-                local_sha256, f'分发后解包/赋权失败: {err_prep}', err_prep,
-                artifact_id, actor,
-            )
-
-        rc_ch, out_ch, err_ch, pod_sha256, pod_file_size, pod_check_status = self._verify_pod_file(
-            runner, namespace, pod, container, install_path,
-        )
-        status = 'success' if rc_ch == 0 else 'failed'
-        error_message = '' if rc_ch == 0 else (err_ch or out_ch or 'Pod 内文件校验失败')
-        stderr = '\n'.join(x for x in (err_mk, err_cp, err_ch) if x)
+        staged = f'{install_path}.part-{uuid.uuid4().hex}'
+        safe_stage = self._safe_pod_path(staged)
+        safe_final = self._safe_pod_path(install_path)
+        status, error_message = 'failed', ''
+        pod_sha256, pod_file_size, pod_check_status = '', '', 'failed'
+        try:
+            # One initial transfer plus at most three checksum retries.
+            for _ in range(4):
+                rc, out, err = runner.cp_to_pod(namespace, pod, container, str(local_path), staged)
+                if rc:
+                    error_message = f'kubectl cp 失败: {err or out}'
+                    break
+                rc, out, err, pod_sha256, pod_file_size, pod_check_status = self._verify_pod_file(
+                    runner, namespace, pod, container, staged)
+                if rc or not pod_sha256:
+                    error_message = 'Pod 内文件 SHA256 不可用'
+                    pod_check_status = 'verification_failed'
+                    break
+                if pod_sha256 != local_sha256:
+                    error_message = 'Pod 内文件 SHA256 与本地制品不一致'
+                    pod_check_status = 'version_mismatch'
+                    continue
+                rc, out, err = runner.exec_pod(
+                    namespace, pod, container, f'test ! -d {safe_final} && mv -f {safe_stage} {safe_final}', timeout=30)
+                if rc:
+                    error_message = f'安装已验证制品失败: {err or out}'
+                    break
+                error_message = self._prepare_distributed_file(
+                    runner, namespace, pod, container, install_dir, install_path, local_path)
+                if not error_message:
+                    status = 'success'
+                break
+        except Exception as exc:
+            log_warning('工具分发失败: %s', exc)
+            error_message = '工具分发异常，请检查 Pod 连接'
+        finally:
+            if status != 'success':
+                try:
+                    runner.exec_pod(namespace, pod, container, f'rm -f {safe_stage}', timeout=15)
+                except Exception as exc:
+                    log_warning('临时制品清理失败: %s', exc)
+        stderr = error_message
         duration_ms = int((time.time() - start_time) * 1000)
 
         distribution_id = self._record(
@@ -722,8 +745,10 @@ class ToolDistributionGateway:
                 if not line:
                     continue
                 parts = line.split()
-                if len(parts) >= 1 and len(parts[0]) == 64:
-                    pod_sha256 = parts[0]
+                if re.fullmatch(r'[0-9a-fA-F]{64}', parts[0]):
+                    if pod_sha256:
+                        return '', pod_file_size, 'ambiguous'
+                    pod_sha256 = parts[0].lower()
                     pod_check_status = 'verified'
                     continue
                 if line and not line.startswith('ls '):

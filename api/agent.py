@@ -23,6 +23,7 @@ from flask_login import login_required, current_user
 from werkzeug.exceptions import BadRequest
 
 from models.db import _DbProxy
+from services.incident_review import takeover_id as _takeover_id
 from services.agent_harness import agent_runtime
 from services.agent_harness.contracts import (
     AgentEvent,
@@ -818,6 +819,148 @@ _EVIDENCE_PLAN_STATUS_MESSAGES = {
     "corrupt_plan_payload": "诊断计划数据损坏，请重新发起诊断",
     "corrupt_session_scope": "会话诊断范围损坏，请重新发起诊断",
 }
+
+
+@agent_bp.get('/incidents')
+@login_required
+def incident_workspace():
+    from flask import current_app
+    return current_app.send_static_file("incidents.html")
+
+
+@agent_bp.get('/api/agent/incidents')
+@login_required
+def list_incidents():
+    """Expose only authorized Alertmanager summaries, never raw notifications."""
+    from services.agent_harness.proactive_access import can_view_proactive_session
+
+    if not current_user.is_active:
+        return jsonify(error="inactive_user"), 403
+    query = """SELECT a.metrics_json, s.scope_json, json_extract(r.metrics_json,'$.ends_at') AS resolved_at
+           FROM anomaly_events a
+           JOIN agent_sessions s ON s.id=json_extract(a.metrics_json,'$.session_id')
+           LEFT JOIN anomaly_events r ON r.message='Alertmanager ' ||
+               json_extract(a.metrics_json,'$.episode') || ' resolved'
+           WHERE s.scene='anomaly_auto' AND json_valid(s.scope_json) AND json_valid(a.metrics_json)
+             AND json_extract(a.metrics_json,'$.source')='alertmanager'
+             AND json_extract(a.metrics_json,'$.delivery')='submitted'
+           ORDER BY a.id DESC"""
+    items = []
+    with db.connection() as conn:
+        for row in conn.execute(query):
+            data = json.loads(row["metrics_json"])
+            scope = json.loads(row["scope_json"])
+            if (not isinstance(scope, dict) or scope.get("cluster_name") != data["cluster"]
+                    or scope.get("namespace") != data["namespace"]
+                    or not can_view_proactive_session(current_user, {"scene": "anomaly_auto", "scope": scope}, db)):
+                continue
+            item = {key: data[key] for key in ("session_id", "cluster", "namespace", "pod", "rule",
+                                              "severity", "starts_at")}
+            item["resolved_at"] = row["resolved_at"]
+            item["personal_id"] = _takeover_id(current_user.id, data["session_id"], data["uid"])
+            items.append(item)
+            if len(items) == 100:
+                break
+    if items:
+        ids = [item["personal_id"] for item in items]
+        owned = db.fetch_all(
+            "SELECT id, strftime('%Y-%m-%dT%H:%M:%SZ', created_at) AS created_at "
+            "FROM agent_sessions WHERE user_id=? AND id IN ("
+            + ",".join("?" for _ in ids) + ")", (current_user.id, *ids))
+        taken = {row["id"]: row["created_at"] for row in owned}
+        for item in items:
+            item["taken_at"] = taken.get(item["personal_id"])
+            if not item["taken_at"]:
+                item["personal_id"] = None
+    return jsonify(incidents=items)
+
+
+@agent_bp.post('/api/agent/sessions/<session_id>/takeover')
+@login_required
+def take_over_proactive_session(session_id: str):
+    """Open a personal investigation without inheriting system execution authority."""
+    from services.agent_harness.proactive_access import is_proactive_system_user
+    from services.agent_harness.proactive_signal_service import make_metadata_reader
+    from models.user import User
+
+    if request.get_data() and request.get_json(silent=True) != {}:
+        return jsonify(success=False, error="takeover_accepts_no_overrides"), 400
+    store = get_agent_session_store(database=db)
+    source = _read_only_session(store, session_id)
+    if (not source or source.get("scene") != "anomaly_auto" or source.get("scope_corrupt")
+            or not is_proactive_system_user(User.get_by_id(source["user_id"]))):
+        return jsonify(success=False, error="session_not_found"), 404
+    scope = DiagnosisScope.from_dict(source["scope"])
+    targets = scope.metadata.get("targets") or []
+    if scope.scope_type == "pod":
+        name, uid = scope.pod_name, scope.pod_uid
+    elif scope.scope_type == "workload" and len(targets) == 1 and isinstance(targets[0], dict):
+        name, uid = targets[0].get("pod_name"), targets[0].get("pod_uid")
+    else:
+        return jsonify(success=False, error="single_pod_required"), 409
+    if not name or not uid:
+        return jsonify(success=False, error="target_identity_missing"), 409
+    obj = make_metadata_reader()(scope.cluster_name, "Pod", scope.namespace, name)
+    metadata = obj.get("metadata", {})
+    if (obj.get("kind") != "Pod" or metadata.get("namespace") != scope.namespace
+            or metadata.get("name") != name or metadata.get("uid") != uid
+            or metadata.get("deletionTimestamp")):
+        return jsonify(success=False, error="target_changed_or_unavailable"), 409
+
+    personal = DiagnosisScope(
+        scope_type="pod", cluster_name=scope.cluster_name, namespace=scope.namespace,
+        pod_name=name, pod_uid=uid, container_name=scope.container_name,
+        metadata={"source_session_id": session_id},
+    )
+    personal = _agent_scope_resolver().resolve(personal, current_user.id)
+    session, created = store.get_or_create_session(
+        current_user.id, "diagnosis", personal, source["problem"],
+        session_id=_takeover_id(current_user.id, session_id, uid),
+    )
+    return jsonify(success=True, session_id=session["session_id"], created=created,
+                   source_session_id=session_id, taken_at=session["created_at"].replace(" ", "T") + "Z")
+
+
+@agent_bp.route('/api/agent/sessions/<session_id>/incident-review', methods=['GET', 'POST'])
+@login_required
+def incident_review(session_id: str):
+    """Historical read-only comparison and human follow-up on a personal takeover."""
+    from services import micrometer_snapshot
+    from services.incident_review import MetricsUnavailable, alert_for_session, review_history, review_incident
+
+    store = get_agent_session_store(database=db)
+    session = store.get_session(session_id, user_id=current_user.id)
+    if not session or session.get("scope_corrupt") or not current_user.is_active:
+        return jsonify(error="session_not_found"), 404
+    scope = DiagnosisScope.from_dict(session["scope"])
+    source_id = scope.metadata.get("source_session_id")
+    if not isinstance(source_id, str) or not scope.pod_uid or scope.scope_type != "pod":
+        return jsonify(error="takeover_required"), 409
+    source = _read_only_session(store, source_id)
+    if (_takeover_id(current_user.id, source_id, scope.pod_uid) != session_id
+            or not source or source.get("scene") != "anomaly_auto"):
+        return jsonify(error="session_not_found"), 404
+    alert = alert_for_session(db, source_id, scope)
+    if not alert:
+        return jsonify(error="alert_unavailable"), 409
+    if request.method != "POST":
+        return jsonify(success=True, events=review_history(db, session_id, current_user.id),
+                       snapshot_enabled=bool(micrometer_snapshot.configured_service(scope.cluster_name)))
+    body = request.get_json(silent=True)
+    if not isinstance(body, dict):
+        return jsonify(error="invalid_review_request"), 400
+    try:
+        if body.get("action") == "snapshot":
+            if set(body) != {"action"}:
+                return jsonify(error="invalid_review_request"), 400
+            observation = micrometer_snapshot.for_scope(scope)
+            if not _read_only_session(store, source_id):
+                return jsonify(error="session_not_found"), 404
+            return jsonify(success=True, observation=observation), 200, {"Cache-Control": "no-store"}
+        result, status = review_incident(db, store, session_id, current_user.id, alert, body)
+    except MetricsUnavailable as exc:
+        return jsonify(error=str(exc)), 503
+    return jsonify(result), status
 
 
 @agent_bp.route('/api/agent/sessions/<session_id>/evidence', methods=['GET'])

@@ -222,7 +222,7 @@ REAL_HEALTHY_WAITERS = [
     {"id": 1, "name": "main", "state": "RUNNABLE", "daemon": False,
      "priority": 5, "group": "main", "lockOwnerId": -1, "lockedMonitors": [],
      "stackTrace": [{"fileName": "HotCpuApplication.java", "lineNumber": 11,
-                     "className": "com.example.phase65.HotCpuApplication",
+                     "className": "com.example.HotCpuApplication",
                      "methodName": "main"}]},
 ]
 

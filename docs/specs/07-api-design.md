@@ -291,7 +291,7 @@ Skill 校验、发布、修改和删除接口同样执行 owner/admin 授权；�
 
 ## 8. Agent Session API（P0 目标契约）
 
-> 产品 Agent 语义以 `docs/specs/15-intelligent-diagnosis-agent-platform.md` 为权威；本节是 07 的 canonical `/api/agent/*` REST 契约。Skill/MCP/Capability Gateway 治理以 12 号文档为准。
+> 产品 Agent 语义以 [`docs/specs/15-intelligent-diagnosis-agent-platform.md`](15-intelligent-diagnosis-agent-platform.md) 为权威；本节是 07 的 canonical `/api/agent/*` REST 契约。Skill/MCP/Capability Gateway 治理以 12 号文档为准。
 
 Agent 计划与运行入口只接受 `selected_role_key` 作为可选角色选择字段；
 持久化事件、计划步骤和委派任务内部使用 `role_key`。不接受

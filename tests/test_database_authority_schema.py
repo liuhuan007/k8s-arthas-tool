@@ -626,7 +626,7 @@ def test_database_state_classifier_rejects_legacy_partial_corrupt_and_marker_mis
     with _connect(mismatch_path) as connection:
         connection.execute(
             "UPDATE schema_metadata SET schema_version = ? WHERE singleton_id = 1",
-            ("phase65-old",),
+            ("old",),
         )
     version_mismatch = mismatch_database.inspect_state()
     assert version_mismatch.state == DatabaseState.INCOMPATIBLE

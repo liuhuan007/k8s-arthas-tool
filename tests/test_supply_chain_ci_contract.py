@@ -5,7 +5,7 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 CI = ROOT / ".github" / "workflows" / "ci.yml"
-MANIFEST = ROOT / "deploy" / "k8s" / "phase65-single-instance.yaml"
+MANIFEST = ROOT / "deploy" / "k8s" / "single-instance.yaml"
 
 
 def _jobs():
@@ -27,10 +27,12 @@ def test_builtin_image_job_generates_sbom_and_scans_it():
     assert "trivy" in text, "builtin image job must scan the image with trivy"
     # Must scan the image the smoke target actually builds (IMAGE + "-builtin"),
     # via an exported archive: stereoscope cannot read containerd on the runner.
-    assert "k8s-arthas-tool:phase65-builtin" in text
-    assert "docker save" in text
-    assert "docker-archive:" in text
-    assert "--input" in text
+    build = next(line for line in text.splitlines() if "make docker-smoke-builtin IMAGE=" in line)
+    image = build.split("IMAGE=", 1)[1].split()[0] + "-builtin"
+    archive = "/tmp/k8s-arthas-tool-builtin.tar"
+    assert f"docker save {image} -o {archive}" in text
+    assert f"docker-archive:{archive}" in text
+    assert f"--input {archive}" in text
 
 
 def test_trivy_fails_on_critical_findings():
@@ -91,7 +93,7 @@ def test_k8s_manifest_is_validated_without_a_cluster_in_ci():
     assert "-kubernetes-version 1.36.3" in check
     assert "d1c4696e4196b30341bd6831f1eaead0585ce936" in check
     assert "-ignore-missing-schemas" not in check
-    assert "deploy/k8s/phase65-single-instance.yaml" in check
+    assert "deploy/k8s/single-instance.yaml" in check
 
 
 def test_manifest_passes_client_side_sanity():
@@ -100,6 +102,6 @@ def test_manifest_passes_client_side_sanity():
     assert kinds == ["PersistentVolumeClaim", "Deployment", "Service"]
     deployment = next(d for d in docs if d["kind"] == "Deployment")
     container = deployment["spec"]["template"]["spec"]["containers"][0]
-    assert container["image"] == "k8s-arthas-tool:phase65"
-    for key in ("readinessProbe", "livenessProbe"):
-        assert container[key]["httpGet"]["path"] == "/api/health"
+    assert container["image"] == "k8s-arthas-tool:latest"
+    assert container["readinessProbe"]["httpGet"]["path"] == "/api/health"
+    assert container["livenessProbe"]["httpGet"]["path"] == "/api/live"

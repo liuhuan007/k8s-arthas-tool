@@ -96,7 +96,7 @@ def test_reset_database_rejects_symlink_escape(tmp_path):
 def test_confirmed_reset_can_backup_and_rebuild(tmp_path, monkeypatch):
     from tools.reset_database import reset_database
 
-    monkeypatch.setenv("ADMIN_PASSWORD", "phase65-reset-admin-password")
+    monkeypatch.setenv("ADMIN_PASSWORD", "reset-admin-password")
 
     project_root = _project_root(tmp_path)
     database_path = project_root / "data" / "db" / "reset.db"
@@ -130,7 +130,7 @@ def test_confirmed_reset_can_backup_and_rebuild(tmp_path, monkeypatch):
 def test_confirmed_reset_rejects_active_sidecars(tmp_path, monkeypatch):
     from tools.reset_database import reset_database
 
-    monkeypatch.setenv("ADMIN_PASSWORD", "phase65-reset-admin-password")
+    monkeypatch.setenv("ADMIN_PASSWORD", "reset-admin-password")
     project_root = _project_root(tmp_path)
     database_path = project_root / "data" / "db" / "active.db"
     _create_database(database_path)

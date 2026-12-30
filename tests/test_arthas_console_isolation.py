@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Arthas console collapse and per-connection isolation regressions."""
 
+import subprocess
 import unittest
 from pathlib import Path
 
@@ -67,13 +68,22 @@ class TestArthasConsoleIsolation(unittest.TestCase):
         self.assertIn('if (!isActiveCommandConnection(runConnId)) return;', run_stream)
 
     def test_reset_command_session_state_hides_interrupt_button(self):
-        reset_block = self.app_ui_js[
-            self.app_ui_js.index('function resetCommandSessionState() {'):
-            self.app_ui_js.index('// ── Server Health Check')
-        ]
-        self.assertIn('_sidConnId = null;', reset_block)
-        self.assertIn("document.getElementById('btnStop')", reset_block)
-        self.assertIn("stopBtn.style.display = 'none';", reset_block)
+        start = self.app_ui_js.index('function resetCommandSessionState() {')
+        stop = self.app_ui_js.index('\n}', start) + 2
+        script = """
+        const assert = require('node:assert/strict');
+        const stopBtn = {style: {display: 'inline-flex'}};
+        const document = {getElementById: id => id === 'btnStop' ? stopBtn : null};
+        let _polling = true, _pollTimer = 42, _sid = 's', _cid = 'c', _sidConnId = 'pod-a';
+        let cleared;
+        function clearTimeout(timer) { cleared = timer; }
+        """ + self.app_ui_js[start:stop] + """
+        resetCommandSessionState();
+        assert.equal(cleared, 42);
+        assert.deepEqual([_polling, _pollTimer, _sid, _cid, _sidConnId], [false, null, null, null, null]);
+        assert.equal(stopBtn.style.display, 'none');
+        """
+        subprocess.run(['node', '-e', script], check=True, timeout=10)
 
 
 if __name__ == '__main__':

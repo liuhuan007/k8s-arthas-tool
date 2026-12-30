@@ -258,3 +258,20 @@ def test_websocket_registry_is_usable_without_runtime_initialization(monkeypatch
     websocket_server.broadcast_to_users({"type": "private"}, [101])
 
     assert first.messages == [{"type": "private"}]
+
+
+def test_broadcast_cleanup_race_keeps_second_tab(monkeypatch):
+    first, second, _ = _install_clients(monkeypatch)
+    websocket_server._ws_clients[101].append(second)
+
+    def disconnect_during_send(_):
+        websocket_server._unregister(101, first)
+        raise websocket_server.ConnectionClosed(1005)
+
+    first.send = disconnect_during_send
+    websocket_server.broadcast_to_user(101, {"type": "update"})
+    websocket_server._unregister(101, first)
+    assert second.messages == [{"type": "update"}]
+    assert websocket_server._ws_clients[101] == [second]
+    websocket_server._unregister(101, second)
+    assert 101 not in websocket_server._ws_clients

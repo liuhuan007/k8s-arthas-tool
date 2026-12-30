@@ -16,6 +16,7 @@ from __future__ import annotations
 import logging
 from flask import Blueprint, request, jsonify
 from flask_login import login_required, current_user
+from services.connection_recovery_service import SAMPLING_BUSY, delete_idle_connection
 from backend.app_context import register_connection, unregister_connection
 
 log = logging.getLogger(__name__)
@@ -228,8 +229,10 @@ def pool_remove(conn_id):
     if not _check_conn_owner(conn_id):
         return jsonify({"error": "无权操作此连接"}), 403
     
+    deleted = delete_idle_connection(_db, conn_id, owner_id=None if current_user.is_admin else current_user.id)
+    if deleted is None:
+        return jsonify(error=SAMPLING_BUSY), 409
     conn = unregister_connection(conn_id)
-    deleted = _db.delete('connections', 'id = ?', (conn_id,))
     if conn is None and deleted == 0:
         return jsonify({"error": "连接不存在"}), 404
     

@@ -3,9 +3,9 @@
 ## Locked Baseline
 
 - Python requirement: `>=3.11`.
-- Optional runtime pin: `agentscope==2.0.4.post1` in `requirements-agentscope.txt` only; it is not a base-platform dependency.
+- Optional runtime pin: `agentscope==2.0.4.post1` in [`requirements-agentscope.txt`](../../requirements-agentscope.txt) only; it is not a base-platform dependency.
 - Verified wheel SHA-256: `ec4fe650e0e666687bf44343cead524ac8a1b1d871061bb3bf06d148f463ecf8`.
-- Machine verifier: `tools/verify_agentscope_contract.py`. A successful run emits one JSON object with `status: "compatible"` and `version: "2.0.4.post1"`.
+- Machine verifier: [`tools/verify_agentscope_contract.py`](../../tools/verify_agentscope_contract.py). A successful run emits one JSON object with `status: "compatible"` and `version: "2.0.4.post1"`.
 
 Run the contract checks with the active Python and explicit verified artifacts:
 

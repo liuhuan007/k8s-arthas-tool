@@ -223,7 +223,7 @@ kubectl apply -f k8s-service.yaml
 
 ### 3.2 服务配置
 
-`server.py` 支持的环境变量：
+[`server.py`](../../server.py) 支持的环境变量：
 
 | 变量 | 默认值 | 说明 |
 |------|--------|------|
@@ -486,7 +486,7 @@ python server.py
 
 ## 11. 附录：CI/CD 流水线、凭证清单与容量成本
 
-> 本节来自历史设计归档（`docs/archive/output/部署设计.md` §4/§7.2/§8），经评审后并入部署指南。厂商/镜像仓库/预算为规划值，实际落地须替换并由对应 Owner 复核。
+> 本节来自历史设计归档（`docs/archive/output/部署设计.md` [§4](deployment-guide.md#4-重启服务)/[§7.2](deployment-guide.md#72-认证授权)/[§8](deployment-guide.md#8-升级指南)），经评审后并入部署指南。厂商/镜像仓库/预算为规划值，实际落地须替换并由对应 Owner 复核。
 
 ### 11.1 代码仓库与分支
 
@@ -520,7 +520,7 @@ python server.py
 | 产物类型 | OCI 容器镜像、SBOM、签名、部署清单、AgentScope 定制 wheel、kubectl 二进制校验清单 | 全部可追溯 |
 | 镜像命名 | registry/arthas/k8s-arthas-tool:v版本-提交短SHA | 部署引用不可变 digest |
 | 制品保留期 | prod 12 个月且至少 20 个版本；uat 6 个月；dev/int 90 天 | 满足回滚与审计 |
-| 签名与校验 | AgentScope SHA=ec4fe650e0e666687bf44343cead524ac8a1b1d871061bb3bf06d148f463ecf8 | tools/verify_agentscope_contract.py 强校验 |
+| 签名与校验 | AgentScope SHA=ec4fe650e0e666687bf44343cead524ac8a1b1d871061bb3bf06d148f463ecf8 | [`tools/verify_agentscope_contract.py`](../../tools/verify_agentscope_contract.py) 强校验 |
 
 供应链整改门禁：AgentScope 不得通过公共索引直接安装；构建上下文使用离线 wheel，先 SHA 校验再安装并运行合同脚本。固定 python:3.11 不可变 digest；固定 kubectl 版本并校验官方 SHA256/signature。创建 UID/GID 10001 运行用户；生产镜像不包含 kubeconfig、Secret、测试数据库或明文 Token。
 

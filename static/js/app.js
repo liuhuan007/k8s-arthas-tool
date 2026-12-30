@@ -15,18 +15,6 @@
  * 此文件仅提供全局 App 命名空间接口
  */
 
-// 服务器健康检查（供外部调用）
-async function checkServerHealth() {
-  try {
-    const resp = await safeGet('/health');
-    if (resp.status === 'ok') {
-      console.log('服务器连接正常');
-    }
-  } catch (e) {
-    console.warn('服务器连接异常:', e.message);
-  }
-}
-
 // 全局 App 命名空间（供外部访问）
 window.App = {
   // 核心
@@ -75,11 +63,8 @@ window.App = {
   pfSetMode,
   pfSetDur,
   
-  // 组件 - 文件浏览器
-  fbGetCurPath,
-  fbNavTo,
-  fbUp,
-  
+  loadArtifacts,
+
   // 组件 - 终端（函数已在 app-terminal.js 中定义）
   // termInit, termExec 等
 };

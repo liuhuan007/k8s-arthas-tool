@@ -329,3 +329,59 @@ def test_agent_deep_links_and_managed_tab_are_declared():
     assert "'intelligent-diagnosis': 'agent'," in source
     assert "'diagnosis-agent': 'agent'," in source
     assert "'agent'" in source[source.index('const WORKSPACE_MANAGED_TABS'):source.index('function normalizeWorkspaceDeepLinkTab')]
+
+
+def test_restored_socket_refresh_is_bound_to_current_session():
+    script = r"""
+const assert = require('node:assert/strict');
+const vm = require('node:vm');
+const pending = [], handlers = {};
+const sandbox = {
+  window:{ addEventListener(name, fn) { handlers[name] = fn; } },
+  console, setTimeout, clearTimeout, document:{addEventListener(){}},
+  localStorage:{setItem(){}, getItem(){return null;}, removeItem(){}},
+  fetch(url, opts) {
+    assert.equal(opts.method || 'GET','GET');
+    return new Promise(resolve => pending.push({url, resolve}));
+  }
+};
+vm.createContext(sandbox);
+for (const file of process.argv.slice(1)) vm.runInContext(require('fs').readFileSync(file,'utf8'),sandbox);
+const work = sandbox.window.DiagnosisAgentWorkbench;
+const target = id => sandbox.window.ConnectionWorkspace.getDiagnosisContext({
+  id, cluster:'prod', namespace:'orders', pod:id, container:'app', level:'pod', state:'connected'
+});
+function select(id) {
+  const context=target(id);
+  work.open(context);
+  work.__test.applySession({session_id:id, scope:context.scope});
+}
+async function deliver(id) {
+  const batch = pending.splice(0);
+  assert.equal(batch.length,3);
+  for (const {url,resolve} of batch) {
+    assert.ok(url.startsWith('/api/agent/sessions/'+id+'/'));
+    resolve({ok:true, text:async()=> 'data: {"sequence_no":9,"type":"test"}\n\n',
+      json:async()=>({reports:[{report_id:id}],evidence_items:[{evidence_id:id}]})});
+  }
+  await new Promise(resolve=>setImmediate(resolve));
+}
+(async()=>{
+  handlers.arthas_ws_restored();
+  assert.equal(pending.length,0);
+  select('pod-a');
+  handlers.arthas_ws_restored();
+  select('pod-b');
+  await deliver('pod-a');
+  assert.equal(work.state.sessionId,'pod-b');
+  assert.equal(work.state.lastSequence,0);
+  assert.equal(work.state.activeReport,null);
+  assert.equal(work.state.evidenceItems.length,0);
+  handlers.arthas_ws_restored();
+  await deliver('pod-b');
+  assert.equal(work.state.lastSequence,9);
+  assert.equal(work.state.activeReport.report_id,'pod-b');
+  assert.equal(work.state.evidenceItems[0].evidence_id,'pod-b');
+})().catch(err=>{ console.error(err); process.exitCode=1; });
+"""
+    subprocess.run(['node', '-e', script, str(WORKSPACE_JS), str(AGENT_CHAT_JS)], check=True, timeout=15)

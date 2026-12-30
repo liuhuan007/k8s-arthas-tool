@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>故障调查 · K8s Arthas</title>
+  <link rel="stylesheet" href="/css/incidents.css?v=20261229a">
+  <script src="/js/components/incidents.js?v=20261229c" defer></script>
+</head>
+<body>
+<header>
+  <a href="/index.html">← 诊断台</a>
+  <h1>故障调查</h1>
+  <span id="stamp"></span>
+  <button id="refresh">刷新列表</button>
+</header>
+<main>
+  <aside>
+    <h2>告警事件 <small id="count"></small></h2>
+    <input type="search" id="search" aria-label="筛选告警" placeholder="搜索规则、集群或 Pod">
+    <nav id="queue" aria-label="最近 100 条告警"></nav>
+  </aside>
+  <section aria-label="调查详情">
+    <div role="status" id="notice"></div>
+    <div id="detail"></div>
+  </section>
+</main>
+</body>
+</html>

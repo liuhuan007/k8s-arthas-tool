@@ -3,6 +3,7 @@ Kubectl 封装 - 底层 kubectl 操作
 """
 import json
 import os
+import re
 import subprocess
 import logging
 import threading
@@ -98,6 +99,18 @@ class KubectlExecutor:
         except Exception:
             return None
 
+    def get_service_query(self, namespace: str, service: str, port: int, path: str) -> str:
+        """GET a Prometheus instant query via the selected Kubernetes Service proxy."""
+        label = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
+        if (not self.context or not re.fullmatch(label, namespace) or not re.fullmatch(label, service)
+                or not 1 <= port <= 65535 or not path.startswith("/api/v1/query?")):
+            raise ValueError("invalid metrics service target")
+        endpoint = f"/api/v1/namespaces/{namespace}/services/http:{service}:{port}/proxy"
+        rc, output, _ = self._run(["--request-timeout=8s", "get", "--raw", endpoint + path], timeout=10)
+        if rc:
+            raise OSError("metrics service proxy unavailable")
+        return output
+
     def cluster_info(self) -> Tuple[bool, str]:
         rc, out, err = self._run(
             ["cluster-info", "--request-timeout=5s"], timeout=10)
@@ -118,13 +131,13 @@ class KubectlExecutor:
     def start_port_forward(self, namespace: str, pod: str,
                            local_port: int, remote_port: int) -> subprocess.Popen:
         cmd = self._base_cmd() + [
-            "-n", namespace, "port-forward", pod,
+            "-n", namespace, "port-forward", "--address", "127.0.0.1", pod,
             f"{local_port}:{remote_port}",
         ]
         log.info("port-forward: %s", " ".join(cmd))
         return subprocess.Popen(
             cmd,
-            stdout=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
             start_new_session=True,
         )
@@ -158,78 +171,24 @@ class KubectlExecutor:
 
     def cp_from_pod(self, namespace: str, pod: str, container: str,
                     pod_path: str, local_path: str) -> Tuple[int, str, str]:
-        """三级降级策略下载 Pod 内文件"""
-        import base64 as _b64
-        import os as _os
-        import subprocess as _sp
+        from backend.pod_transfer import download_from_pod
+        return download_from_pod(self._base_cmd(), namespace, pod, container, pod_path, local_path)
 
-        if not pod or not pod_path:
-            return -1, "", "pod 和 pod_path 不能为空"
-
-        # 方法1: kubectl cp
-        cmd1 = self._base_cmd() + ["cp", f"{pod}:{pod_path}", local_path, "-n", namespace]
-        if container:
-            cmd1 += ["-c", container]
-        log.info("kubectl cp: %s", " ".join(cmd1))
-        try:
-            r1 = _sp.run(cmd1, capture_output=True, timeout=120)
-            if r1.returncode == 0 and _os.path.exists(local_path):
-                return 0, "", ""
-            err1 = r1.stderr.decode('utf-8', errors='replace').strip() or r1.stdout.decode('utf-8', errors='replace').strip()
-        except Exception as e1:
-            err1 = str(e1)
-
-        log.warning("kubectl cp failed (%s), fallback to exec+cat", err1)
-
-        # 方法2: kubectl exec -- cat
-        cmd2 = self._base_cmd() + ["-n", namespace, "exec", pod]
-        if container:
-            cmd2 += ["-c", container]
-        cmd2 += ["--", "cat", pod_path]
-        try:
-            r2 = _sp.run(cmd2, capture_output=True, timeout=120)
-            if r2.returncode == 0 and r2.stdout:
-                with open(local_path, "wb") as f:
-                    f.write(r2.stdout)
-                return 0, "", ""
-            err2 = r2.stderr.decode('utf-8', errors='replace').strip()
-        except Exception as e2:
-            err2 = str(e2)
-
-        log.warning("exec+cat failed (%s), fallback to base64", err2)
-
-        # 方法3: base64 兜底
-        cmd3 = self._base_cmd() + ["-n", namespace, "exec", pod]
-        if container:
-            cmd3 += ["-c", container]
-        escaped_path = pod_path.replace("'", "'\\''")
-        cmd3 += ["--", "sh", "-c", f"base64 '{escaped_path}'"]
-        try:
-            r3 = _sp.run(cmd3, capture_output=True, timeout=120)
-            b64_text = r3.stdout.decode('ascii', errors='replace') if r3.stdout else ''
-            b64_err = r3.stderr.decode('utf-8', errors='replace').strip() if r3.stderr else ''
-            if r3.returncode == 0 and b64_text.strip():
-                with open(local_path, "wb") as f:
-                    f.write(_b64.b64decode(b64_text.replace("\n", "").strip()))
-                return 0, "", ""
-            err3 = b64_err
-        except Exception as e3:
-            err3 = str(e3)
-
-        return -1, "", f"所有下载方式均失败\nkubectl cp: {err1}\ncat: {err2}\nbase64: {err3}"
-
-    def get_events(self, namespace: str, pod: str) -> List[Dict]:
+    def get_events(self, namespace: str, pod: str, *, strict: bool = False) -> List[Dict]:
         rc, out, _ = self._run([
             "-n", namespace, "get", "events",
             "--field-selector", f"involvedObject.name={pod}",
             "--sort-by=.lastTimestamp", "-o", "json",
         ], timeout=15)
         if rc != 0:
+            if strict:
+                raise OSError("Pod events unavailable")
             return []
         try:
             events = []
             for item in json.loads(out).get("items", []):
                 events.append({
+                    "involvedObject": item.get("involvedObject") or {},
                     "type":       item.get("type", ""),
                     "reason":     item.get("reason", ""),
                     "message":    item.get("message", ""),
@@ -239,16 +198,20 @@ class KubectlExecutor:
                 })
             return list(reversed(events))
         except Exception:
+            if strict:
+                raise OSError("Invalid Pod events response") from None
             return []
 
     def get_logs(self, namespace: str, pod: str, container: str = "",
-                 tail: int = 200, since: str = "") -> str:
+                 tail: int = 200, since: str = "", *, strict: bool = False) -> str:
         args = ["-n", namespace, "logs", pod, f"--tail={tail}"]
         if container:
             args += ["-c", container]
         if since:
             args += [f"--since={since}"]
         rc, out, err = self._run(args, timeout=30)
+        if strict and rc != 0:
+            raise OSError("container logs unavailable")
         return out if rc == 0 else f"# Error: {err}"
 
     # ── Pod metrics (for monitoring) ─────────────────────────────────────────────
@@ -268,4 +231,4 @@ class KubectlExecutor:
 
     def get_pod_events(self, namespace: str, pod: str) -> List[Dict]:
         """获取 Pod 事件（兼容 pod_monitor 调用）"""
-        return self.get_events(namespace, pod)
+        return self.get_events(namespace, pod, strict=True)

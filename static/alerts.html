@@ -591,6 +591,7 @@ if (new URLSearchParams(window.location.search).get('embed') === '1') {
                     <p>实时异常检测与告警管理。系统每 60 秒自动检测 Pod 指标，触发阈值时生成异常事件并推送通知。</p>
                 </div>
                 <div class="alerts-hero-actions">
+                    <a class="btn-alert" href="/incidents" target="_top">故障调查</a>
                     <button class="btn-alert" onclick="location.reload()">🔄 刷新</button>
                     <button class="btn-alert" onclick="window.open('/index.html','_self')">← 返回工作台</button>
                 </div>

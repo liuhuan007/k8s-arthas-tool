@@ -30,6 +30,16 @@ def get_cleanup_config(key: str, default: str) -> str:
         return default
 
 
+# A terminal task log can still own a remote sampler awaiting reconciliation.
+# Deleting the parent would cascade to profiler_tasks and release its Pod.
+_ARCHIVABLE = """finished_at < ?
+    AND status NOT IN ('pending', 'running', 'starting')
+    AND NOT EXISTS (
+        SELECT 1 FROM profiler_tasks p WHERE p.run_id = task_logs.id
+        AND p.status IN ('starting', 'running')
+    )"""
+
+
 class TaskLogsCleanupService:
     """task_logs 定时清理服务"""
     
@@ -38,25 +48,13 @@ class TaskLogsCleanupService:
         try:
             retention_days = int(get_cleanup_config('task_logs.retention_days', '30'))
 
-            count_result = db.fetch_one(
-                """
-                SELECT COUNT(*) as cnt FROM task_logs
-                WHERE finished_at < datetime('now', '-' || ? || ' days')
-                  AND status NOT IN ('pending', 'running', 'starting')
-                """,
-                (retention_days,)
-            )
-            expired_count = count_result['cnt'] if count_result else 0
-
-            if expired_count == 0:
-                log.info("没有过期的 task_logs 需要清理")
-                return
-
-            log.info("发现 %d 条过期的 task_logs，开始归档...", expired_count)
-
             with db.connection() as connection:
-                connection.execute(
-                    """
+                connection.execute("BEGIN IMMEDIATE")
+                cutoff = connection.execute(
+                    "SELECT datetime('now', '-' || ? || ' days')", (retention_days,)
+                ).fetchone()[0]
+                archived = connection.execute(
+                    f"""
                     INSERT OR REPLACE INTO task_logs_archive (
                         id, task_id, capability_id, user_id, session_id, plan_step_id,
                         action_id, status, execution_mode, execution_type, target_json,
@@ -71,19 +69,17 @@ class TaskLogsCleanupService:
                         finished_at, error_message, log_path, connection_snapshot_json,
                         capability_snapshot_json, created_at, CURRENT_TIMESTAMP
                     FROM task_logs
-                    WHERE finished_at < datetime('now', '-' || ? || ' days')
-                      AND status NOT IN ('pending', 'running', 'starting')
+                    WHERE {_ARCHIVABLE}
                     """,
-                    (retention_days,)
+                    (cutoff,)
                 )
-                connection.execute(
-                    """
-                    DELETE FROM task_logs
-                    WHERE finished_at < datetime('now', '-' || ? || ' days')
-                      AND status NOT IN ('pending', 'running', 'starting')
-                    """,
-                    (retention_days,)
-                )
+                expired_count = archived.rowcount
+                if not expired_count:
+                    log.info("没有过期的 task_logs 需要清理")
+                    return
+                removed = connection.execute(f"DELETE FROM task_logs WHERE {_ARCHIVABLE}", (cutoff,))
+                if removed.rowcount != expired_count:
+                    raise RuntimeError("task_log_archive_count_mismatch")
 
             arthas_retention_days = int(get_cleanup_config('arthas_command_logs.retention_days', '30'))
             db.execute(

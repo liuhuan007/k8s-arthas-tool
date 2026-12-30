@@ -4,7 +4,7 @@
 
 The project supports one database upgrade path: stop the service, optionally
 back up the SQLite file, reset it, and initialize a fresh database from
-`models/schema.py`.
+[`models/schema.py`](../../models/schema.py).
 
 The application does not maintain schema versions or perform in-place schema
 conversion during startup. `Database.initialize()` installs the complete
@@ -59,7 +59,7 @@ schema-owned tables and do not create or reshape them.
 
 After initialization, verify that:
 
-- required tables match `docs/references/database-schema.md`;
+- required tables match [`docs/references/database-schema.md`](database-schema.md);
 - removed legacy tables are absent;
 - built-in diagnosis capabilities and script templates exist;
 - running initialization again does not duplicate seed rows.
