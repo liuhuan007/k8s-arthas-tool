@@ -90,7 +90,7 @@ def _install_fresh_db(db_path: Path) -> None:
 
     conn = sqlite3.connect(str(db_path))
     try:
-        SchemaInstaller().install_fresh(conn, BootstrapConfig("phase65-test-admin-password"))
+        SchemaInstaller().install_fresh(conn, BootstrapConfig("test-admin-password"))
         conn.commit()
     finally:
         conn.close()
@@ -250,7 +250,7 @@ def test_zero_ddl_schema_module_is_frozen():
     """``models/schema.py`` 的 canonical fingerprint 与 SCHEMA_VERSION 未被改动。"""
     from models.schema import CURRENT_SCHEMA_CONTRACT, SCHEMA_VERSION
 
-    assert SCHEMA_VERSION == "phase65-3"
+    assert SCHEMA_VERSION == "3"
     assert len(CURRENT_SCHEMA_CONTRACT.fingerprint) == 64
     # 重新构建契约，fingerprint 必须与模块级常量一致（证明未改 DDL 定义）
     from models.schema import _build_contract
@@ -262,7 +262,7 @@ def test_health_ready_semantics_unchanged():
     server_source = (ROOT / "server.py").read_text(encoding="utf-8")
     assert "@app.route('/api/health', methods=['GET'])" in server_source
     assert '"status": "ready"' in server_source
-    assert '"version": "phase65"' in server_source
+    assert '"version": "release"' in server_source
     assert '"ok": True' in server_source
     assert "}), 200" in server_source
     assert "}), 503" in server_source

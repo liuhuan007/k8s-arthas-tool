@@ -7,6 +7,17 @@ from services.agent_harness.contracts import Evidence
 from services.agent_harness.correlation_analyzer import CorrelationAnalyzer, _value_text
 
 
+@pytest.mark.parametrize("count", [None, 0, -1, True, 1.5, "1"])
+def test_blocked_threads_without_valid_wait_cycle_do_not_support_deadlock(count):
+    evidence = _evidence("dump", "thread_dump_facts", hypothesis_id="thread_deadlock",
+                         artifact_id="artifact-dump",
+                         attributes={"headline_blocked_count": 42, "headline_deadlock_count": count,
+                                     "supports": True})
+    hypotheses = [{"hypothesis_id": "thread_deadlock", "required_evidence": ["thread_dump_facts"]}]
+    result = CorrelationAnalyzer().analyze("many blocked threads", hypotheses, [evidence])
+    assert "thread_deadlock" not in result.supported_hypotheses
+
+
 def _evidence(
     evidence_id,
     evidence_type="metric_snapshot",
@@ -51,7 +62,7 @@ def test_correlation_separates_facts_from_inferences_and_anchors_facts():
     result = CorrelationAnalyzer().analyze(
         "CPU is high",
         [{"hypothesis_id": "h1", "title": "CPU saturation", "required_evidence": ["metric_snapshot"]}],
-        [_evidence("ev-1")],
+        [_evidence("ev-1", attributes={"supports": True, "measurements": {"cpu_percent": 85}})],
     )
 
     assert result.facts
@@ -197,9 +208,7 @@ def test_hot_thread_sampling_still_supports_the_business_hotspot_hypothesis():
     assert result.unresolved_items == ()
 
 
-def test_idle_thread_sampling_keeps_supporting_other_hypotheses_and_unrelated_evidence_types():
-    """The threshold is a statement about the business-hotspot hypothesis only. Other
-    hypotheses, and evidence types without a thread-CPU reading, keep the old contract."""
+def test_idle_thread_sampling_cannot_establish_gc_pressure():
     evidence = [
         _evidence("ev-top", evidence_type="top_cpu_threads", hypothesis_id="gc_cpu_pressure", attributes={
             "headline_thread_count": 8, "headline_top_thread_cpu_percent": 0.21,
@@ -214,7 +223,7 @@ def test_idle_thread_sampling_keeps_supporting_other_hypotheses_and_unrelated_ev
     ]
     result = CorrelationAnalyzer().analyze("CPU is high", hypotheses, evidence)
 
-    assert result.supported_hypotheses == ("gc_cpu_pressure",)
+    assert result.supported_hypotheses == ()
 
 
 def test_context_evidence_alone_does_not_support_the_business_hotspot_hypothesis():
@@ -350,6 +359,42 @@ def test_unresolved_inference_with_no_candidate_evidence_is_omitted():
     )
     assert not any(item["hypothesis_id"] == "h1" for item in result.inferences)
     assert any(item["code"] == "incompatible_evidence" for item in result.unresolved_items)
+
+
+@pytest.mark.parametrize("method,percent,expected", [
+    ("orders.Service.execute", 30, True), ("orders.Service.execute", 4, False),
+    ("GC Thread#0", 90, False), ("", 99, False), ("orders.Service.execute", 120, False),
+])
+def test_cpu_only_plan_requires_observed_application_hotspot(method, percent, expected):
+    claim = "hypothesis-cpu"
+    item = _evidence("profile", evidence_type="cpu_profile", hypothesis_id=claim, attributes={
+        "headline_top_self_method": method, "headline_top_self_percent": percent,
+        "headline_total_samples": 400,
+    })
+    result = CorrelationAnalyzer().analyze("CPU", [
+        {"hypothesis_id": claim, "required_evidence": ["cpu_profile"]}], [item])
+    assert bool(result.supported_hypotheses) is expected
+
+
+@pytest.mark.parametrize("claim", ["hypothesis-cpu", HOTSPOT])
+@pytest.mark.parametrize("count", [None, 1, 19, 99, 100])
+def test_sparse_profile_preserves_facts_without_confirming_a_hotspot(claim, count):
+    from services.agent_harness.report_writer import _unresolved_explanations
+    attributes = {"headline_top_self_method": "orders.Service.execute", "headline_top_self_percent": 100.0}
+    if count is not None:
+        attributes["headline_total_samples"] = count
+    profile = _evidence("profile", evidence_type="cpu_profile", hypothesis_id=claim, attributes=attributes)
+    result = CorrelationAnalyzer().analyze("CPU", [
+        {"hypothesis_id": claim, "required_evidence": ["cpu_profile"]}], [profile])
+    assert any("orders.Service.execute" in fact.text for fact in result.facts)
+    if count == 100:
+        assert result.supported_hypotheses == (claim,)
+        return
+    assert not result.supported_hypotheses and not result.contradicted_hypotheses
+    assert result.inferences[0]["confidence"] == 0
+    issue, = result.unresolved_items
+    assert issue["code"] == "claim_not_observed" and issue["field"] == "headline_total_samples"
+    assert "sample count" in _unresolved_explanations([issue])[0]
 
 
 def test_java_business_method_top_frame_still_supports_the_business_hotspot_hypothesis():
@@ -493,10 +538,10 @@ def test_hotspot_method_facts_survive_the_persisted_text_filter():
 
 def test_correlation_reports_support_contradiction_missing_and_conflict_deterministically():
     evidence = [
-        _evidence("ev-b", attributes={"measurements": {"cpu_percent": 85}}),
-        _evidence("ev-a", attributes={"measurements": {"cpu_percent": 85}}),
+        _evidence("ev-b", attributes={"supports": True, "measurements": {"cpu_percent": 85}}),
+        _evidence("ev-a", attributes={"supports": True, "measurements": {"cpu_percent": 85}}),
         _evidence("ev-c", hypothesis_id="h2", attributes={"supports": False, "measurements": {"cpu_percent": 20}}),
-        _evidence("ev-a", attributes={"measurements": {"cpu_percent": 85}}),
+        _evidence("ev-a", attributes={"supports": True, "measurements": {"cpu_percent": 85}}),
     ]
     hypotheses = [
         {"hypothesis_id": "h2", "title": "Low CPU", "required_evidence": ["metric_snapshot"]},
@@ -596,7 +641,7 @@ def test_frozen_profiler_artifact_refs_are_recursively_thawed_to_plain_json_valu
     serialized_facts = " ".join(item.text for item in result.facts)
     assert "artifact-1" in serialized_facts
     assert "data/profiler" not in serialized_facts
-    assert result.supported_hypotheses == ("h1",)
+    assert result.supported_hypotheses == ()
 
 
 def test_json_thaw_rejects_custom_containers_without_executing_their_methods():
@@ -644,7 +689,7 @@ def test_correlation_rejects_reasoning_text_before_it_can_become_a_fact():
 
 
 def test_hypothesis_aliases_require_exact_matching_values_and_types():
-    evidence = _evidence("ev-alias")
+    evidence = _evidence("ev-alias", attributes={"supports": True, "measurements": {"cpu_percent": 85}})
     with pytest.raises(ValueError, match="hypothesis_id"):
         CorrelationAnalyzer().analyze(
             "CPU",
@@ -709,3 +754,17 @@ def test_all_parser_facts_headline_attributes_stay_facts():
 
     assert CorrelationAnalyzer._is_non_fact_attribute("path") is True
     assert CorrelationAnalyzer._is_non_fact_attribute("external_ref") is True
+
+
+@pytest.mark.parametrize("status", ["success", "failed", "unavailable", "corrupt"])
+def test_gc_collection_status_is_neither_support_nor_refutation(status):
+    claim = "gc_cpu_pressure"
+    evidence = _evidence("gc", "gc_summary", claim, status=status, attributes={
+        "headline_gc_count": 0, "headline_gc_total_ms": 0,
+    })
+    result = CorrelationAnalyzer().analyze(
+        "CPU high", [{"hypothesis_id": claim, "required_evidence": ["gc_summary"]}], [evidence],
+    )
+    assert not result.supported_hypotheses
+    assert not result.contradicted_hypotheses
+    assert result.inferences[0]["confidence"] == 0

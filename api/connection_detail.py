@@ -12,6 +12,7 @@ from typing import Optional
 
 from flask import Blueprint, jsonify, request
 from flask_login import login_required, current_user
+from services.connection_recovery_service import SAMPLING_BUSY, delete_idle_connection
 
 from models.db import db
 
@@ -413,7 +414,9 @@ def switch_connection(connection_id: str):
     if not _check_permission(connection_id):
         return _error_response("无权访问此连接", 403)
 
-    d = request.json or {}
+    d = request.get_json(silent=True)
+    if not isinstance(d, dict):
+        return _error_response("切换参数无效")
     target_id = d.get("target_connection_id", "")
 
     if not target_id:
@@ -422,59 +425,20 @@ def switch_connection(connection_id: str):
     if target_id == connection_id:
         return _error_response("不能切换到同一个连接")
 
-    # 检查目标连接是否存在
-    target_row = db.fetch_one(
-        "SELECT id, status, health_status FROM connections WHERE id = ?",
-        (target_id,),
-    )
-    if not target_row:
-        return _error_response("目标连接不存在", 404)
-
-    # 检查目标连接的用户权限
+    if not isinstance(target_id, str) or type(d.get("cancel_tasks", False)) is not bool:
+        return _error_response("目标连接或取消参数无效")
     if not _check_permission(target_id):
         return _error_response("无权访问目标连接", 403)
 
-    # 获取当前连接运行中的任务
-    running_tasks = db.fetch_all(
-        "SELECT id FROM profiler_tasks WHERE connection_id = ? AND status IN (?, ?)",
-        (connection_id, "running", "starting"),
+    from services.connection_switch_service import ConnectionSwitchService
+    from services.profiler_access import ProfilerAccess
+
+    data = ConnectionSwitchService(db).switch_connection(
+        connection_id, target_id, cancel_tasks=d.get("cancel_tasks", False),
+        user_id=current_user.id, access=ProfilerAccess(current_user),
     )
-
-    cancel_tasks = d.get("cancel_tasks", False)
-
-    cancelled_tasks = []
-    if running_tasks and cancel_tasks:
-        for task in running_tasks:
-            task_id = task.get("id", "")
-            if task_id:
-                db.update(
-                    "profiler_tasks",
-                    {
-                        "status": "cancelled",
-                        "updated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-                    },
-                    "id = ?",
-                    (task_id,),
-                )
-                cancelled_tasks.append(task_id)
-        log.info(
-            "[ConnectionSwitch] 连接 %s 切换到 %s，取消了 %d 个任务",
-            connection_id,
-            target_id,
-            len(cancelled_tasks),
-        )
-
-    data = {
-        "ok": True,
-        "source_connection_id": connection_id,
-        "target_connection_id": target_id,
-        "target_status": target_row.get("status", "unknown"),
-        "target_health": target_row.get("health_status", "unknown"),
-        "had_running_tasks": len(running_tasks) > 0 if running_tasks else False,
-        "cancelled_tasks": cancelled_tasks,
-        "message": "切换成功" if not cancelled_tasks else f"已取消 {len(cancelled_tasks)} 个任务并切换",
-    }
-
+    if not data["ok"]:
+        return _error_response(data["error"], data.get("code", 404))
     return _success_response(data)
 
 
@@ -497,24 +461,12 @@ def delete_connection(connection_id: str):
     if not row:
         return _error_response("连接不存在", 404)
 
-    # 检查是否有运行中的任务
-    running_tasks = db.fetch_all(
-        "SELECT id, type, event FROM profiler_tasks "
-        "WHERE connection_id = ? AND status IN (?, ?)",
-        (connection_id, "running", "starting"),
-    )
-    if running_tasks:
-        task_list = [
-            {"id": t.get("id"), "type": t.get("type"), "event": t.get("event")}
-            for t in running_tasks
-        ]
-        return _error_response(
-            "该连接有运行中的诊断任务，请先停止或等待任务完成后删除",
-            409,
-        )
-
-    # 执行删除
     try:
+        deleted = delete_idle_connection(db, connection_id, owner_id=None if current_user.is_admin else current_user.id)
+        if deleted is None:
+            return _error_response(SAMPLING_BUSY, 409)
+        if not deleted:
+            return _error_response("连接不存在", 404)
         # 尝试断开 Arthas 连接
         try:
             from backend import ArthasConnection
@@ -530,8 +482,6 @@ def delete_connection(connection_id: str):
             unregister_connection(connection_id)
         except Exception as e:
             log.debug("[ConnectionDetail] cleanup runtime connection failed (ignored): %s", e)
-
-        db.delete("connections", "id = ?", (connection_id,))
 
         log.info(
             "[ConnectionDetail] 连接已删除: %s (集群=%s, Pod=%s, 命名空间=%s)",

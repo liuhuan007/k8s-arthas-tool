@@ -185,12 +185,13 @@ def test_health_reflects_initializing_ready_and_failed_states(monkeypatch):
         'runtime': {'name': 'builtin'},
         'database': {'state': 'CURRENT'},
     })
+    monkeypatch.setattr(server._runtime_health, 'snapshot', lambda: {'issues': []})
     ready = client.get('/api/health')
     assert ready.status_code == 200
     assert ready.get_json() == {
         'ok': True,
         'status': 'ready',
-        'version': 'phase65',
+        'version': 'release',
         'runtime': 'builtin',
         'database': 'current',
     }
@@ -207,7 +208,7 @@ def test_health_reflects_initializing_ready_and_failed_states(monkeypatch):
 
 def test_main_uses_the_explicit_runtime_initializer_without_duplicate_database_init():
     source = Path('server.py').read_text(encoding='utf-8')
-    main_block = source.split('if __name__ == "__main__":', 1)[1]
+    main_block = source.rsplit('if __name__ == "__main__":', 1)[1]
 
     assert main_block.count('initialize_runtime_services()') == 1
     assert 'db.initialize()' not in main_block

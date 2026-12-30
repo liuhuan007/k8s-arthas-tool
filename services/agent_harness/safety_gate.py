@@ -654,7 +654,10 @@ class SafetyGate:
                 "forbidden",
             )
         effective_risk_level = option.risk_level
-        if is_cpu_role and capability_name in CPU_CONFIRM_CAPABILITIES:
+        is_dump = capability_name == "thread_dump" and option.source == "mcp_tool"
+        if is_dump and role_key != "thread-concurrency-role":
+            return self._decision("deny", "role_mismatch", "Thread dump requires the concurrency role", "forbidden")
+        if (is_cpu_role and capability_name in CPU_CONFIRM_CAPABILITIES) or (is_dump and effective_risk_level == "low"):
             effective_risk_level = "medium"
         supplied = action.get("confirmation")
         token = supplied.get("token") if type(supplied) is dict else None
@@ -663,8 +666,7 @@ class SafetyGate:
             or str(option.category).strip().lower() == "remediation"
         )
         task5_profiler_adapter_ready = bool(
-            is_cpu_role
-            and capability_name in CPU_CONFIRM_CAPABILITIES
+            ((is_cpu_role and capability_name in CPU_CONFIRM_CAPABILITIES) or is_dump)
             and _safe_text(option.unavailable_reason.get("code"))
             == "execution_adapter_missing"
         )

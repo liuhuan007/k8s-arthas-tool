@@ -21,9 +21,9 @@
 
 本文不负责：
 
-- Skill 导入、校验、发布、Workflow DSL 或 Capability Gateway；这些以 `12-skill-registry-workflow-engine-gateway.md` 为权威。
-- Diagnosis Agent Harness、Diagnosis Role Framework、Model Gateway、问题理解、诊断角色路由、产品级会话、Evidence Schema、版本化报告或知识候选；这些以 `15-intelligent-diagnosis-agent-platform.md` 为权威。
-- 数据表最终 Schema；字段和迁移以 `06-data-model.md` 为权威。
+- Skill 导入、校验、发布、Workflow DSL 或 Capability Gateway；这些以 [`12-skill-registry-workflow-engine-gateway.md`](12-skill-registry-workflow-engine-gateway.md) 为权威。
+- Diagnosis Agent Harness、Diagnosis Role Framework、Model Gateway、问题理解、诊断角色路由、产品级会话、Evidence Schema、版本化报告或知识候选；这些以 [`15-intelligent-diagnosis-agent-platform.md`](15-intelligent-diagnosis-agent-platform.md) 为权威。
+- 数据表最终 Schema；字段和迁移以 [`06-data-model.md`](06-data-model.md) 为权威。
 
 ---
 
@@ -93,7 +93,7 @@
 
 ## 3. 人工诊断能力模型
 
-诊断中心保留扁平能力视图，通过 `category` 区分人工工作台中的使用方式。最终数据表和字段以 `06-data-model.md` 为准。
+诊断中心保留扁平能力视图，通过 `category` 区分人工工作台中的使用方式。最终数据表和字段以 [`06-data-model.md`](06-data-model.md) 为准。
 
 | 能力类型 | `category` | 人工执行方式 | 典型用途 |
 |---|---|---|---|
@@ -116,7 +116,7 @@
 
 诊断中心不定义第二套 Skill Registry、Workflow Engine 或 Gateway：
 
-1. Skill 导入、校验、发布和版本由 `12-skill-registry-workflow-engine-gateway.md` 管理。
+1. Skill 导入、校验、发布和版本由 [`12-skill-registry-workflow-engine-gateway.md`](12-skill-registry-workflow-engine-gateway.md) 管理。
 2. 场景步骤由已发布 Workflow DSL 描述，诊断中心只渲染参数、确认点和运行进度。
 3. MCP 与平台工具由 Capability Gateway 按授权、目标可用性和风险策略过滤。
 4. 正式执行通过 SafetyGate 交接 Task Center，并生成可追踪的 `task_logs.id`；对外使用同一值作为 `run_id`。
@@ -156,7 +156,7 @@ class ArthasCommandExecutor:
 
 诊断中心发起任何诊断执行时，必须通过统一执行网关创建 `task_logs` 运行记录，写入 `execution_source='diagnosis_capability'`、`source_id`、`execution_type='diagnosis'`、`execution_mode`、`connection_snapshot_json`、`source_snapshot_json` 和 `params_json`。AI 分析统一写入 `result_json.ai_analysis`；异常中心形成闭环后由异常事件表引用 `task_logs.id`，不在运行主表预留 `anomaly_event_id`。
 
-以上段落保留既有未提交的数据模型收敛内容；字段最终定义仍以 `06-data-model.md` 为准。
+以上段落保留既有未提交的数据模型收敛内容；字段最终定义仍以 [`06-data-model.md`](06-data-model.md) 为准。
 
 ### 6.1 场景执行
 
@@ -236,7 +236,7 @@ P0 可使用安全默认阈值作为提示，不把阈值命中直接写成根�
 └─────────────────────────────────────────────────────────┘
 ```
 
-报告版本、案例和知识候选由 `15-intelligent-diagnosis-agent-platform.md` 定义。诊断中心只负责显示、导出、跳转和人工复核。
+报告版本、案例和知识候选由 [`15-intelligent-diagnosis-agent-platform.md`](15-intelligent-diagnosis-agent-platform.md) 定义。诊断中心只负责显示、导出、跳转和人工复核。
 
 ---
 

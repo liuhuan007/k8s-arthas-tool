@@ -180,3 +180,74 @@ process.stdout.write(JSON.stringify({
     payload = json.loads(result.stdout)
     assert sorted(payload["names"]) == ["agent_session_update", "proactive_diagnosis_brief"]
     assert all(item == {"type": "agent_session_update", "session_id": "sess-1"} for item in payload["detail"])
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="Node.js is required")
+def test_websocket_timeout_backoff_and_page_lifecycle():
+    script = r"""
+const assert = require('node:assert/strict');
+const sockets = [], handlers = {}, timeouts = new Map(), intervals = new Map(), errors = [];
+let counter = 0;
+class Socket {
+  static CONNECTING=0; static OPEN=1; static CLOSING=2; static CLOSED=3;
+  constructor(url) { this.url=url; this.readyState=0; sockets.push(this); }
+  send(data) { this.last=JSON.parse(data); }
+  close() { this.readyState=3; this.onclose(); }
+  greet() {
+    this.readyState=1;
+    this.onopen();
+    assert.equal(this.last.type,'auth');
+    this.onmessage({data:JSON.stringify({type:'system_notification',level:'success'})});
+  }
+}
+const window = {
+  location:{protocol:'https:',host:'qa.test'},
+  addEventListener(name,fn){ handlers[name]=fn; },
+  dispatchEvent(){}, toast(msg){ errors.push(msg); }
+};
+const context = {window, document:{readyState:'complete'}, WebSocket:Socket, console,
+  CustomEvent: class {},
+  setTimeout(fn,ms){timeOutCheck(ms);timeouts.set(++counter,{fn,ms});return counter;},
+  clearTimeout(id){timeouts.delete(id);},
+  setInterval(fn){intervals.set(++counter,fn);return counter;},
+  clearInterval(id){intervals.delete(id);}
+};
+function timeOutCheck(ms){assert.equal(timeouts.size,0);assert.ok(ms>0);}
+function tick(){ assert.equal(intervals.size,1); [...intervals.values()][0](); }
+function retry(ms){
+  assert.equal(timeouts.size,1);
+  const timer=[...timeouts.values()][0];
+  assert.equal(timer.ms,ms);
+  timeouts.clear(); timer.fn();
+}
+require('node:vm').runInNewContext(require('node:fs').readFileSync(process.argv[1],'utf8'), context);
+const api=window.WebSocketClient;
+api.connect();
+assert.equal(sockets.length,1);
+assert.equal(sockets[0].url,'wss://qa.test/ws');
+sockets[0].greet();
+tick();
+assert.equal(sockets[0].last.type,'ping');
+tick(); // no pong
+assert.equal(api.isConnected(),false);
+for (const ms of [1000,2000,4000,8000,16000]) {
+  retry(ms);
+  tick(); // connection without a welcome
+}
+assert.equal(errors.length,1);
+assert.equal(timeouts.size,0);
+handlers.online();
+sockets.at(-1).greet();
+assert.equal(api.isConnected(),true);
+handlers.pagehide();
+assert.equal(intervals.size,0);
+handlers.pageshow({persisted:true});
+sockets.at(-1).greet();
+sockets.at(-1).close();
+assert.equal(timeouts.size,1);
+api.disconnect();
+assert.equal(timeouts.size,0);
+assert.equal(intervals.size,0);
+"""
+    subprocess.run(["node", "-e", script, str(STATIC / "core" / "websocket-client.js")],
+                   check=True, timeout=15)

@@ -26,13 +26,17 @@
     return;
   }
   
-  const WS_URL = window.WS_URL || `ws://${window.location.host}/ws`;
+  const WS_URL = window.WS_URL || `${window.location.protocol === 'https:' ? 'wss' : 'ws'}://${window.location.host}/ws`;
   let ws = null;
   let reconnectAttempts = 0;
   const MAX_RECONNECT = 5;
   const BASE_RECONNECT_DELAY = 1000; // 1秒
   let heartbeatInterval = null;
-  let messageBuffer = [];
+  let retryTimer = null;
+  let stopped = false;
+  let waitingForPong = false;
+  let welcomed = false;
+  let wasConnected = false;
   
   // 事件监听器
   const listeners = {
@@ -45,55 +49,54 @@
   /**
    * 连接 WebSocket
    */
-  function connect() {
-    if (ws && ws.readyState === WebSocket.OPEN) {
-      console.log('[WebSocket] Already connected');
+  function clearRetry() {
+    if (retryTimer !== null) clearTimeout(retryTimer);
+    retryTimer = null;
+  }
+
+  function retry() {
+    if (stopped || retryTimer !== null) return;
+    if (reconnectAttempts >= MAX_RECONNECT) {
+      showNotification({ message: '实时推送连接失败，请刷新页面重试', level: 'error' });
       return;
     }
-    
-    console.log('[WebSocket] Connecting to', WS_URL);
-    
-    ws = new WebSocket(WS_URL);
-    
-    ws.onopen = function() {
-      console.log('[WebSocket] Connected');
-      reconnectAttempts = 0;
-      
-      // 启动心跳
-      startHeartbeat();
-      
-      // 通知服务端开始接收消息；身份由 WebSocket 握手自动携带的 HttpOnly Cookie 确定。
-      sendAuth();
+    const delay = BASE_RECONNECT_DELAY * Math.pow(2, reconnectAttempts++);
+    retryTimer = setTimeout(() => {
+      retryTimer = null;
+      if (!stopped) connect();
+    }, delay);
+  }
+
+  function retire(socket) {
+    if (ws !== socket) return;
+    ws = null;
+    welcomed = false;
+    stopHeartbeat();
+    if (socket.readyState < WebSocket.CLOSING) socket.close(1000);
+  }
+
+  function connect() {
+    if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) return;
+    clearRetry();
+    stopped = false;
+    if (ws) retire(ws);
+    const socket = new WebSocket(WS_URL);
+    ws = socket;
+    startHeartbeat(socket);
+
+    socket.onopen = () => {
+      if (ws === socket) sendAuth();
     };
-    
-    ws.onmessage = function(event) {
-      handleMessage(event.data);
+    socket.onmessage = event => {
+      if (ws === socket) handleMessage(event.data);
     };
-    
-    ws.onerror = function(error) {
-      console.error('[WebSocket] Error:', error);
-    };
-    
-    ws.onclose = function(event) {
-      console.log('[WebSocket] Closed:', event.code, event.reason);
-      stopHeartbeat();
-      
-      // 尝试重连
-      if (reconnectAttempts < MAX_RECONNECT) {
-        const delay = BASE_RECONNECT_DELAY * Math.pow(2, reconnectAttempts);
-        console.log(`[WebSocket] Reconnecting in ${delay}ms (attempt ${reconnectAttempts + 1}/${MAX_RECONNECT})`);
-        
-        setTimeout(() => {
-          reconnectAttempts++;
-          connect();
-        }, delay);
-      } else {
-        console.error('[WebSocket] Max reconnect attempts reached');
-        notifyError('WebSocket 连接失败', '请刷新页面重试');
-      }
+    socket.onclose = () => {
+      if (ws !== socket) return;
+      retire(socket);
+      retry();
     };
   }
-  
+
   /**
    * 处理消息
    */
@@ -102,7 +105,7 @@
       const message = JSON.parse(data);
       const type = message.type;
       
-      console.log('[WebSocket] Received:', type, message);
+
       
       switch (type) {
         case 'connection_state':
@@ -119,6 +122,12 @@
           break;
         
         case 'system_notification':
+          if (!welcomed && message.level === 'success') {
+            welcomed = true;
+            reconnectAttempts = 0;
+            if (wasConnected) window.dispatchEvent(new CustomEvent('arthas_ws_restored'));
+            wasConnected = true;
+          }
           notifyListeners('system_notification', message);
           break;
 
@@ -137,6 +146,7 @@
           break;
 
         case 'pong':
+          waitingForPong = false;
           break;
 
         default:
@@ -153,9 +163,7 @@
    */
   function send(type, data) {
     if (!ws || ws.readyState !== WebSocket.OPEN) {
-      console.warn('[WebSocket] Not connected, buffering message');
-      messageBuffer.push({ type, data });
-      return;
+      return false; // Never replay messages from a previous connection.
     }
     
     const message = JSON.stringify({ type, ...data });
@@ -202,16 +210,21 @@
   /**
    * 心跳
    */
-  function startHeartbeat() {
+  function startHeartbeat(socket) {
     stopHeartbeat();
-    
+    waitingForPong = false;
     heartbeatInterval = setInterval(() => {
-      if (ws && ws.readyState === WebSocket.OPEN) {
-        ws.send(JSON.stringify({ type: 'ping' }));
+      if (ws !== socket) return;
+      if (!welcomed || waitingForPong || socket.readyState !== WebSocket.OPEN) {
+        retire(socket);
+        retry();
+        return;
       }
-    }, 30000); // 30秒
+      waitingForPong = true;
+      send('ping');
+    }, 30000);
   }
-  
+
   function stopHeartbeat() {
     if (heartbeatInterval) {
       clearInterval(heartbeatInterval);
@@ -271,20 +284,16 @@
    * 断开连接
    */
   function disconnect() {
-    if (ws) {
-      ws.close();
-      ws = null;
-    }
-    stopHeartbeat();
+    stopped = true;
+    clearRetry();
+    reconnectAttempts = 0;
+    if (ws) retire(ws);
   }
-  
-  /**
-   * 获取连接状态
-   */
+
   function isConnected() {
-    return ws && ws.readyState === WebSocket.OPEN;
+    return !!ws && welcomed && ws.readyState === WebSocket.OPEN;
   }
-  
+
   // 导出 API
   window.WebSocketClient = {
     connect,
@@ -296,12 +305,25 @@
   
   // DOM Ready 时连接
   if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', connect);
+    document.addEventListener('DOMContentLoaded', () => { if (!stopped) connect(); });
   } else {
     connect();
   }
   
   // 页面卸载时断开
-  window.addEventListener('beforeunload', disconnect);
+  let resume = false;
+  window.addEventListener('pagehide', () => {
+    resume = !stopped;
+    disconnect();
+  });
+  window.addEventListener('pageshow', event => {
+    if (event.persisted && resume) connect();
+  });
+  window.addEventListener('online', () => {
+    if (!stopped && !isConnected()) {
+      reconnectAttempts = 0;
+      connect();
+    }
+  });
   
 })();

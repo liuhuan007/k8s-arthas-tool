@@ -513,7 +513,7 @@ class AgentTaskCenterBridge:
                 str(artifact.get("artifact_type") or ""), frozenset()
             )
             for key in allowed:
-                if key.startswith("headline_") and key in artifact:
+                if (key.startswith("headline_") or key in {"size", "sha256"}) and key in artifact:
                     converted[key] = artifact[key]
             artifacts.append(converted)
         return artifacts

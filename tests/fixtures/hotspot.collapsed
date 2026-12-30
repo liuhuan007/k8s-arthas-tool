@@ -1,0 +1,8 @@
+com/example/HotCpuApplication.main;com/example/HotCpuApplication.spinCpu;asm_sysvec_hyperv_callback_[k];sysvec_hyperv_callback_[k];irq_exit_rcu_[k];handle_softirqs_[k];net_rx_action_[k];__napi_poll_[k];netvsc_poll_[k];rndis_filter_receive_[k];netvsc_recv_callback_[k] 1
+com/example/HotCpuApplication.main 2
+com/example/HotCpuApplication.main;com/example/HotCpuApplication.spinCpu 2997
+clone;start_thread;thread_native_entry;Thread::call_run;WatcherThread::run;WatcherThread::sleep;Monitor::wait;Monitor::IWait;os::PlatformEvent::park;to_abstime 1
+clone;start_thread;thread_native_entry;Thread::call_run;WatcherThread::run;PeriodicTask::real_time_tick;StatSamplerTask::task;PerfLongVariant::sample;asm_exc_page_fault_[k];exc_page_fault_[k];do_user_addr_fault_[k];handle_mm_fault_[k];__handle_mm_fault_[k];do_wp_page_[k];do_page_mkwrite_[k];ext4_page_mkwrite_[k];file_update_time_[k];mnt_get_write_access_file_[k] 1
+clone;start_thread;thread_native_entry;Thread::call_run;VMThread::run;VMThread::loop;SafepointSynchronize::begin;SafepointSynchronize::do_cleanup_tasks;Threads::change_thread_claim_parity 1
+__restore_rt;Profiler::crashHandler;asm_exc_page_fault_[k];exc_page_fault_[k];do_user_addr_fault_[k] 1
+com/example/HotCpuApplication.main;I2C/C2I adapters 1

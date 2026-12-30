@@ -8,16 +8,28 @@ WebSocket Server - WebSocket 实时推送服务端
 - 心跳保活
 """
 
-from flask import request
+import logging
+
+from simple_websocket import ConnectionClosed
 from flask_sock import Sock
 import json
 import threading
 import time
-from backend.core.connection_state import ConnectionState
 
 # 全局 WebSocket 管理器
 _ws_clients = {}  # {user_id: [ws_connections]}
 _ws_lock = threading.Lock()
+log = logging.getLogger(__name__)
+
+
+def _unregister(user_id, ws):
+    # A failed broadcast and the handler's finally block can race.
+    with _ws_lock:
+        clients = _ws_clients.get(user_id)
+        if clients and ws in clients:
+            clients.remove(ws)
+            if not clients:
+                del _ws_clients[user_id]
 
 
 def authenticated_user_id():
@@ -40,8 +52,6 @@ def init_websocket(app):
         user_id = None
         try:
             # ✅ 修复: 缩短认证超时到 3s,避免阻塞
-            import logging
-            log = logging.getLogger(__name__)
             log.info("[WebSocket] 等待认证...")
             
             data = ws.receive(timeout=3)
@@ -89,38 +99,32 @@ def init_websocket(app):
                             'timestamp': int(time.time())
                         }))
             
-        except Exception as e:
-            print(f"[WebSocket] Error: {e}")
+        except ConnectionClosed as exc:
+            level = logging.INFO if exc.reason in (1000, 1001, 1005) else logging.WARNING
+            log.log(level, "[WebSocket] peer closed user=%s code=%s", user_id, exc.reason)
+        except (ValueError, AttributeError):
+            log.warning("[WebSocket] invalid message user=%s", user_id)
+        except Exception:
+            log.exception("[WebSocket] handler failed user=%s", user_id)
         finally:
-            # 清理客户端
             if user_id:
-                with _ws_lock:
-                    if user_id in _ws_clients:
-                        _ws_clients[user_id].remove(ws)
-                        if not _ws_clients[user_id]:
-                            del _ws_clients[user_id]
-                print(f"[WebSocket] User {user_id} disconnected")
+                _unregister(user_id, ws)
+                log.info("[WebSocket] User %s disconnected", user_id)
 
 
 def broadcast_to_user(user_id, message):
-    """向指定用户广播消息"""
+    """Send to a stable snapshot without holding the registry lock during I/O."""
     with _ws_lock:
-        clients = _ws_clients.get(user_id, [])
-    
-    dead_clients = []
+        clients = tuple(_ws_clients.get(user_id, ()))
+    if not clients:
+        return
+    payload = json.dumps(message)
     for ws in clients:
         try:
-            ws.send(json.dumps(message))
-        except Exception as e:
-            print(f"[WebSocket] Send error to user {user_id}: {e}")
-            dead_clients.append(ws)
-    
-    # 清理失效连接
-    if dead_clients:
-        with _ws_lock:
-            for ws in dead_clients:
-                if ws in _ws_clients.get(user_id, []):
-                    _ws_clients[user_id].remove(ws)
+            ws.send(payload)
+        except Exception:
+            log.warning("[WebSocket] send failed user=%s", user_id)
+            _unregister(user_id, ws)
 
 
 def broadcast_to_users(message, user_ids):
@@ -132,15 +136,8 @@ def broadcast_to_users(message, user_ids):
 def broadcast_to_all(message):
     """向所有用户广播消息"""
     with _ws_lock:
-        all_clients = []
-        for user_clients in _ws_clients.values():
-            all_clients.extend(user_clients)
-    
-    for ws in all_clients:
-        try:
-            ws.send(json.dumps(message))
-        except Exception as e:
-            print(f"[WebSocket] Broadcast error: {e}")
+        recipients = tuple(_ws_clients)
+    broadcast_to_users(message, recipients)
 
 
 def notify_connection_state(user_id, connection_id, state, message=""):

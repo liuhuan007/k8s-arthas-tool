@@ -28,6 +28,10 @@ from typing import Any, Dict, List, Mapping, Sequence, Tuple
 # async-profiler emits bracketed placeholders for frames it could not symbolise.
 _UNRESOLVED_PREFIX = "[unknown"
 
+# Pilot thresholds shared by correlation and the release workload verifier.
+MIN_HOTSPOT_SAMPLES = 100
+MIN_HOTSPOT_SELF_PERCENT = 20.0
+
 DEFAULT_TOP_N = 10
 MAX_TOP_N = 100
 
@@ -98,6 +102,19 @@ class CpuProfileFacts:
         if self.event:
             payload["event"] = self.event
         return payload
+
+
+def cpu_profile_headline(facts: Mapping[str, Any]) -> Dict[str, Any]:
+    """Stable Evidence fields shared by publication, recovery and release verification."""
+    methods = facts.get("top_self_methods")
+    top = methods[0] if isinstance(methods, list) and methods and isinstance(methods[0], dict) else {}
+    return {
+        "headline_total_samples": facts.get("total_samples") or 0,
+        "headline_stack_count": facts.get("stack_count") or 0,
+        "headline_top_self_method": top.get("method") or "",
+        "headline_top_self_percent": top.get("percent") or 0.0,
+        "headline_unresolved_percent": facts.get("unresolved_percent") or 0.0,
+    }
 
 
 def _percent(part: int, whole: int) -> float:

@@ -33,7 +33,7 @@ Task status: `DONE`
 | --- | --- | --- |
 | Trusted server configuration selects builtin/agentscope; requests cannot select runtime | Affected-platform aggregate: runtime settings, Agent plan API, and docs contracts | Proven |
 | Default deployment remains builtin and import-safe without AgentScope | Exact import sentinels plus runtime settings tests | Proven |
-| Explicit AgentScope deployment invokes real `agentscope.agent.Agent.reply()` | Real-runtime smoke includes `tests/test_agentscope_single_role_runtime.py` | Proven |
+| Explicit AgentScope deployment invokes real `agentscope.agent.Agent.reply()` | Real-runtime smoke includes [`tests/test_agentscope_single_role_runtime.py`](../../tests/test_agentscope_single_role_runtime.py) | Proven |
 | Model Gateway-backed `ChatModelBase` uses only the bounded completion port and no Provider secret | `test_default_factory_object_graph_has_only_bounded_analysis_authority` and ChatModel tests | Proven |
 | Toolkit is real and empty; tool calls and tool choice fail closed | Freshness/object-graph tests plus ChatModel tool-boundary tests | Proven |
 | Fresh Agent, model, Toolkit, AgentState, ModelConfig, ContextConfig, and ReActConfig per task | `test_factory_builds_fresh_real_sessions_without_shared_task_state` | Proven |

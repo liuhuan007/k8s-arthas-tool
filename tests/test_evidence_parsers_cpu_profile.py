@@ -38,10 +38,10 @@ java/lang/Thread.run;org/apache/tomcat/util/threads/ThreadPoolExecutor.runWorker
 
 # 真实 async-profiler 2.10 输出（itimer，20s，HotCpuApplication）。
 REAL_ASYNC_PROFILER_OUTPUT = """\
-com/example/phase65/HotCpuApplication.main 4
+com/example/HotCpuApplication.main 4
 start_thread;java_start(Thread*);JavaThread::run();JavaThread::thread_main_inner();attach_listener_thread_entry(JavaThread*, Thread*);AttachListener::dequeue();LinuxAttachListener::dequeue() 1
 [unknown_Java];I2C/C2I adapters 1
-com/example/phase65/HotCpuApplication.main;com/example/phase65/HotCpuApplication.spinCpu 1997
+com/example/HotCpuApplication.main;com/example/HotCpuApplication.spinCpu 1997
 """
 
 
@@ -183,7 +183,7 @@ def test_parses_real_async_profiler_output_verbatim():
     assert facts.stack_count == 4
     assert facts.deepest_stack == 7
     top_self = facts.top_self_methods[0]
-    assert top_self.method == "com/example/phase65/HotCpuApplication.spinCpu"
+    assert top_self.method == "com/example/HotCpuApplication.spinCpu"
     assert top_self.samples == 1997
     assert top_self.percent == 99.7
     # 内核/VM 帧同样入榜，不被静默丢弃
@@ -197,7 +197,7 @@ def test_release_gate_hot_method_regex_matches_real_output():
     facts = parse_collapsed_stacks(REAL_ASYNC_PROFILER_OUTPUT).to_dict()
 
     assert _hot_method_in_facts(
-        facts, r"com\.example\.phase65\.HotCpuApplication\.spinCpu"
+        facts, r"com\.example\.HotCpuApplication\.spinCpu"
     ) is True
 
 

@@ -135,9 +135,10 @@
       "confidence": 75,
       "keywords": ["thread", "deadlock", "线程", "死锁", "阻塞"],
       "signals": ["thread"],
-      "hypotheses": [{"hypothesis_id": "h1", "title": "Threads are blocked or deadlocked", "confidence": 60, "required_evidence": ["thread", "thread.deadlock"]}],
+      "hypotheses": [{"hypothesis_id": "thread_deadlock", "title": "Threads form a lock wait cycle", "confidence": 60, "required_evidence": ["thread_dump_facts"]}],
       "capability_refs": [
         {"source": "mcp_tool", "reference_id": "deadlock_detect", "evidence_expectation": "thread.deadlock", "risk_level": "low"},
+        {"source": "mcp_tool", "reference_id": "thread_dump", "evidence_expectation": "thread_dump_facts", "risk_level": "medium"},
         {"source": "mcp_tool", "reference_id": "thread_stack", "evidence_expectation": "thread", "risk_level": "low"}
       ]
     },

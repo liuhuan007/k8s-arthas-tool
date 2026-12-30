@@ -5,6 +5,7 @@ import threading
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 from flask import Flask
@@ -58,16 +59,16 @@ def _scope():
     )
 
 
-def _tool_definition():
+def _tool_definition(name="profiler_cpu"):
     from services import mcp_server
 
-    return next(tool for tool in mcp_server.TOOLS if tool["name"] == "profiler_cpu")
+    return next(tool for tool in mcp_server.TOOLS if tool["name"] == name)
 
 
-def _authority():
+def _authority(name="profiler_cpu"):
     expiry = _future_expiry()
     scope = _scope()
-    tool = _tool_definition()
+    tool = _tool_definition(name)
     token = {
         "id": REGISTRATION_ID,
         "name": "orders-profiler",
@@ -76,7 +77,7 @@ def _authority():
         "expires_at": expiry,
         "scope_type": "service",
         "scope_json": json.dumps(scope.to_dict()),
-        "allowed_tools_json": json.dumps(["profiler_cpu"]),
+        "allowed_tools_json": json.dumps([name]),
     }
     registration = {
         "id": REGISTRATION_ID,
@@ -86,7 +87,7 @@ def _authority():
         "expires_at": expiry,
         "scope_type": "service",
         "scope_json": scope.to_dict(),
-        "allowed_tools_json": ["profiler_cpu"],
+        "allowed_tools_json": [name],
         "connected": True,
         "tools": [tool],
     }
@@ -103,7 +104,7 @@ class _ProfilerRegistry:
         self.option = option
 
     def get_role(self, role_key):
-        if role_key != "cpu-performance-role":
+        if role_key != self.option.role_key:
             return None
         return SimpleNamespace(
             role_key=role_key,
@@ -119,6 +120,8 @@ class _ProfilerRegistry:
 
 
 class _ControlledWorkflow:
+    profile = b"java/lang/Thread.run;com/example/Hot.spinCpu 100\n"
+
     def __init__(self, connection, progress_callback, started, release, fail):
         self.connection = connection
         self.progress_callback = progress_callback
@@ -139,12 +142,7 @@ class _ControlledWorkflow:
         generated_dir = Path(output_dir) / "workflow-generated"
         generated_dir.mkdir(parents=True, exist_ok=True)
         generated = generated_dir / f"profiler-output-from-workflow.{fmt}"
-        content = (
-            "java/lang/Thread.run;com/example/Hot.spinCpu 100\n"
-            if fmt == "collapsed"
-            else "<html>cpu profile</html>"
-        )
-        generated.write_text(content, encoding="utf-8")
+        generated.write_bytes(self.profile)
         return {
             "status": "completed",
             "local_file": str(generated),
@@ -157,7 +155,11 @@ class _ControlledWorkflow:
 
 
 @pytest.fixture
-def profiler_confirmation_env(tmp_path, monkeypatch):
+def profiler_confirmation_env(tmp_path, monkeypatch, request):
+    tool_name = getattr(request, "param", "profiler_cpu")
+    dump = tool_name == "thread_dump"
+    role = "thread-concurrency-role" if dump else "cpu-performance-role"
+    expectation = ("thread_dump_facts",) if dump else ("cpu_profile",)
     original_db_file = Config.DB_FILE
     Config.DB_FILE = str(tmp_path / "cpu-profiler-confirmation.db")
     reset_db_singletons()
@@ -190,7 +192,7 @@ def profiler_confirmation_env(tmp_path, monkeypatch):
     monkeypatch.setattr(task_center, "_RUN_LOG_ROOT", run_log_root)
     monkeypatch.setattr(task_center, "_PROFILER_OUTPUT_ROOT", profiler_root, raising=False)
 
-    token, registration = _authority()
+    token, registration = _authority(tool_name)
     monkeypatch.setattr(
         mcp_proxy,
         "get_user_mcp_token",
@@ -260,6 +262,7 @@ def profiler_confirmation_env(tmp_path, monkeypatch):
     service = ProfilerService()
     service.db = database
     service.task_run_root = run_log_root
+    profiler_root.mkdir(exist_ok=True)
     service.output_root = profiler_root
     service.workflow_factory = workflow_factory
     profiler_service_module._profiler_service = service
@@ -267,11 +270,11 @@ def profiler_confirmation_env(tmp_path, monkeypatch):
     digest = mcp_proxy.mcp_source_revision_digest(registration, registration["tools"][0])
     option = CapabilityOption(
         source="mcp_tool",
-        source_id=f"{REGISTRATION_ID}:profiler_cpu",
-        name="profiler_cpu",
+        source_id=f"{REGISTRATION_ID}:{tool_name}",
+        name=tool_name,
         description="CPU profiler",
         parameters_schema=mcp_proxy.mcp_tool_parameters_schema(registration["tools"][0]),
-        evidence_expectation=("cpu_profile",),
+        evidence_expectation=expectation,
         risk_level="medium",
         available=False,
         unavailable_reason={
@@ -280,12 +283,12 @@ def profiler_confirmation_env(tmp_path, monkeypatch):
         },
         source_snapshot={
             "source": "mcp_tool",
-            "source_id": f"{REGISTRATION_ID}:profiler_cpu",
+            "source_id": f"{REGISTRATION_ID}:{tool_name}",
             "registration_id": REGISTRATION_ID,
-            "tool_name": "profiler_cpu",
+            "tool_name": tool_name,
         },
-        role_key="cpu-performance-role",
-        reference_id="profiler_cpu",
+        role_key=role,
+        reference_id=tool_name,
         runtime="shell",
         source_revision_digest=digest,
     )
@@ -301,17 +304,17 @@ def profiler_confirmation_env(tmp_path, monkeypatch):
         steps=[
             PlanStep(
                 action_id="action-profiler-cpu",
-                plan_step_id="cpu.profiler",
-                hypothesis_id="hypothesis-cpu",
-                role_key="cpu-performance-role",
+                plan_step_id="thread.dump" if dump else "cpu.profiler",
+                hypothesis_id="thread_deadlock" if dump else "hypothesis-cpu",
+                role_key=role,
                 execution_source="mcp_tool",
-                source_id=f"{REGISTRATION_ID}:profiler_cpu",
-                params={"duration": 30, "event": "cpu"},
+                source_id=f"{REGISTRATION_ID}:{tool_name}",
+                params={} if dump else {"duration": 30, "event": "cpu"},
                 risk_level="medium",
                 requires_confirmation=True,
-                evidence_expectation=("cpu_profile",),
+                evidence_expectation=expectation,
                 timeout_seconds=60,
-                display={"name": "profiler_cpu"},
+                display={"name": tool_name},
             )
         ],
     )
@@ -554,14 +557,74 @@ def test_mcp_profiler_rejects_cross_user_session(profiler_confirmation_env):
     assert profiler_confirmation_env["database"].count("task_logs") == 0
 
 
-def test_mcp_thread_dump_refuses_until_governed_adapter_exists():
-    response = _mcp_artifact_call("thread_dump", {
-        "session_id": "session-1",
-        "action_id": "action-1",
-    })
+@pytest.mark.parametrize("profiler_confirmation_env", ["thread_dump"], indirect=True)
+def test_dump_requires_prior_confirmation(profiler_confirmation_env):
+    args = {"session_id": profiler_confirmation_env["session"]["id"], "action_id": "action-profiler-cpu"}
+    result = _mcp_artifact_call("thread_dump", {**args, "confirmed": True})
+    assert result["reason_code"] == "confirmation_not_pending"
+    assert profiler_confirmation_env["database"].count("task_logs") == 0
 
-    assert response["status"] == "failed"
-    assert response["reason_code"] == "execution_adapter_missing"
+
+@pytest.mark.parametrize("profiler_confirmation_env", ["thread_dump"], indirect=True)
+def test_mcp_thread_dump_confirmation_and_deadlock_evidence(profiler_confirmation_env):
+    from backend.core.profiler import ProfilerWorkflow
+    env = profiler_confirmation_env
+    sid = env["session"]["id"]
+    args = {"session_id": sid, "action_id": "action-profiler-cpu"}
+
+    def call(**fields):
+        return _mcp_artifact_call("thread_dump", {**args, **fields})
+
+    assert call(duration=42)["reason_code"] == "tool_arguments_invalid"
+    pending = call()
+    assert pending["status"] == "needs_confirmation", pending
+    assert env["database"].count("task_logs") == 0
+
+    def workflow(connection, progress_callback):
+        connection.executor = SimpleNamespace(get_pod_json=lambda *a: {}, get_pod_phase=lambda *a: "Running")
+        connection.connect = lambda: (True, "ok")
+        identity = {"pod_uid": "orders-new", "pid": 17, "start_ticks": 42, "container": "app"}
+        connection.profiler_identity = lambda: dict(identity)
+        connection.matches_profiler_identity = lambda value: value == identity
+        threads = [
+            dict(id=1, name="worker1", state="BLOCKED", lockName="L@a", lockOwnerId=2),
+            dict(id=2, name="worker2", state="BLOCKED", lockName="L@b", lockOwnerId=1),
+        ]
+
+        def execute(cmd, **kwargs):
+            assert cmd in ("thread -n 9999", "thread -b")
+            nested = [{"threadInfo": dict(threadId=t["id"], threadName=t["name"],
+                                          threadState=t["state"], lockName=t["lockName"],
+                                          lockOwnerId=t["lockOwnerId"], stackTrace=None)}
+                      for t in threads]
+            return {"state": "SUCCEEDED", "body": {"results": [{"busyThreads": nested}]}}
+        connection.client = SimpleNamespace(exec_once=execute)
+        return ProfilerWorkflow(connection, progress_callback)
+
+    env["service"].workflow_factory = workflow
+    with Flask(__name__).test_request_context("/", method="POST", json={}):
+        assert agent_api.confirm_agent_session_action.__wrapped__(sid, args["action_id"]).status_code == 200
+    running = call(confirmed=True)
+    assert running["status"] == "running", running
+    assert env["service"].wait_for_task(running["profiler_task_id"], timeout=5)
+    run = env["database"].fetch_one("SELECT * FROM task_logs WHERE id=?", (running["run_id"],))
+    assert run["status"] == "success" and run["capability_id"] == "thread_dump"
+    events = env["store"].list_events(sid, user_id=USER_ID)
+    event, = [e for e in events if e["type"] == "evidence"]
+    item, = [e for e in event["payload"]["evidence_items"] if e["evidence_type"] == "thread_dump_facts"]
+    assert item["attributes"]["headline_deadlock_count"] == 1
+    assert item["attributes"]["headline_blocked_count"] == 2
+    assert item["run_id"] == running["run_id"]
+    assert env["database"].count("task_logs") == 1
+    from services.agent_harness.correlation_analyzer import CorrelationAnalyzer
+    context = ReportContextLoader(session_store=env["store"]).load(sid, USER_ID)
+    correlation = CorrelationAnalyzer().analyze("deadlock", list(context.hypotheses), list(context.evidence))
+    assert "thread_deadlock" in correlation.supported_hypotheses
+    row = env["database"].fetch_one("SELECT * FROM profiler_tasks WHERE id=?", (running["profiler_task_id"],))
+    recovered = task_center._profiler_recovery_result(row)
+    assert recovered["artifacts"][1]["headline_deadlock_count"] == 1
+    (env["profiler_root"] / running["run_id"] / "threads.json").unlink()
+    assert task_center._profiler_recovery_result(row)["status"] == "failed"
 
 
 def test_execute_rejects_string_confirmation_without_starting_profiler(
@@ -625,6 +688,9 @@ def test_confirmed_profiler_starts_one_bound_running_run_and_completes_once(
     assert runs[0]["exit_code"] is None
     assert "connection_id" not in runs[0]["params_json"]
     assert "connection_id" not in runs[0]["target_json"]
+    target = json.loads(runs[0]["target_json"])
+    assert target["service_name"] == "orders-service"
+    assert target["runtime_target"]["pod_name"] == "orders-new"
     running_events = env["store"].list_events(env["session"]["id"], user_id=USER_ID)
     action_starts = [
         event
@@ -668,6 +734,9 @@ def test_confirmed_profiler_starts_one_bound_running_run_and_completes_once(
     assert len(audits) == 2
     artifact_file = env["profiler_root"] / run_id / Path(artifact["path"]).name
     assert artifact_file.is_file()
+    import hashlib
+    assert artifact['size'] == artifact_file.stat().st_size
+    assert artifact['sha256'] == hashlib.sha256(artifact_file.read_bytes()).hexdigest()
     log_file = env["run_log_root"] / completed_run["log_path"]
     assert log_file.is_file()
     assert RAW_SECRET in log_file.read_text(encoding="utf-8")
@@ -681,6 +750,14 @@ def test_confirmed_profiler_starts_one_bound_running_run_and_completes_once(
     assert artifact_ref["path"] == artifact["path"]
     assert artifact_ref["type"] == artifact["artifact_type"]
     assert artifact_ref["format"] == artifact["format"]
+    from tools.run_cpu_release_e2e import _matches_headline, _matches_profile, _parse_collapsed_artifact, _same_target
+    recorded = final[0]["payload"]["evidence"]
+    assert _same_target(recorded["target_snapshot"], {
+        "cluster_name": "prod", "namespace": "orders", "pod_name": "orders-new",
+        "container_name": "app", "pod_uid": "orders-new",
+    })
+    assert _matches_profile(recorded, run_id, artifact_file)
+    assert _matches_headline(recorded, _parse_collapsed_artifact(artifact_file))
 
     task_center._complete_profiler_run(
         run_id,
@@ -728,6 +805,50 @@ def test_fast_profiler_completion_is_not_overwritten_by_running_marker(
         "SELECT status FROM task_logs WHERE id = ?",
         (run_id,),
     )["status"] == "success"
+
+
+@pytest.mark.parametrize("suffix", [".collapsed", ".facts.json"])
+def test_publication_rejects_changes_after_parsing(profiler_confirmation_env, monkeypatch, suffix):
+    env = profiler_confirmation_env
+    service = env["service"]
+    parse = service._profile_facts_artifact
+
+    def alter(task, artifacts, event):
+        facts = parse(task, artifacts, event)
+        path, = (env["profiler_root"] / task["run_id"]).glob("*" + suffix)
+        path.write_bytes(path.read_bytes().replace(b"spinCpu", b"fakeCpu"))
+        return facts
+
+    monkeypatch.setattr(service, "_profile_facts_artifact", alter)
+    payload = _request_confirmation(env).get_json()
+    assert env["started"].wait(2)
+    env["release"].set()
+    assert service.wait_for_task(payload["profiler_task_id"], timeout=5)
+    row = env["database"].fetch_one("SELECT * FROM task_logs WHERE id=?", (payload["run_id"],))
+    assert row["status"] == "failed"
+    assert not json.loads(row["result_json"])["artifact_refs"]
+
+
+@pytest.mark.parametrize("suffix", [".collapsed", ".facts.json"])
+def test_recovery_rejects_replaced_evidence(profiler_confirmation_env, monkeypatch, suffix):
+    env = profiler_confirmation_env
+    with monkeypatch.context() as patch:
+        patch.setattr(task_center, "_finish_profiler_run_record", Mock(side_effect=RuntimeError("offline")))
+        payload = _request_confirmation(env).get_json()
+        run_id = payload["run_id"]
+        assert env["started"].wait(2)
+        env["release"].set()
+        assert env["service"].wait_for_task(payload["profiler_task_id"], timeout=5)
+    path, = (env["profiler_root"] / run_id).glob("*" + suffix)
+    before = path.read_bytes()
+    after = before.replace(b"spinCpu", b"fakeCpu")
+    assert after != before
+    path.write_bytes(after)
+    assert task_center.reconcile_profiler_runs()["reconciled"] == 1
+    row = env["database"].fetch_one("SELECT * FROM task_logs WHERE id=?", (run_id,))
+    assert row["status"] == "failed"
+    assert not json.loads(row["result_json"])["artifact_refs"]
+    assert path.read_bytes() == after
 
 
 def test_terminal_profiler_task_reconciles_after_completion_callback_failure(
@@ -778,6 +899,7 @@ def test_terminal_profiler_task_reconciles_after_completion_callback_failure(
     recovered_artifacts = json.loads(recovered_run["result_json"])["artifact_refs"]
     assert len(recovered_artifacts) == 2
     assert recovered_artifacts[0]["format"] == "collapsed"
+    assert all(len(a["sha256"]) == 64 and a["size"] > 0 for a in recovered_artifacts)
     recovered_facts = recovered_artifacts[1]
     assert recovered_facts["artifact_type"] == "cpu_profile_facts"
     assert recovered_facts["format"] == "json"
@@ -788,6 +910,7 @@ def test_terminal_profiler_task_reconciles_after_completion_callback_failure(
     events = env["store"].list_events(env["session"]["id"], user_id=USER_ID)
     final = [event for event in events if event["run_id"] == run_id and event["type"] == "evidence"]
     assert len(final) == 1
+    assert final[0]["payload"]["evidence"]["target_snapshot"]["pod_name"] == "orders-new"
     assert final[0]["payload"]["evidence"]["attributes"]["headline_top_self_method"] == (
         recovered_facts["headline_top_self_method"]
     )
@@ -803,6 +926,48 @@ def test_terminal_profiler_task_reconciles_after_completion_callback_failure(
         "reconciled": 0,
         "failed": 0,
     }
+
+
+def test_rejects_mismatch_between_resolved_target_and_connection(profiler_confirmation_env, monkeypatch):
+    env = profiler_confirmation_env
+    resolve = mcp_proxy.resolve_mcp_token_connection
+
+    def inconsistent(entry):
+        result, error = resolve(entry)
+        result["runtime_target"]["pod_name"] = "other-instance"
+        return result, error
+
+    monkeypatch.setattr(mcp_proxy, "resolve_mcp_token_connection", inconsistent)
+    response = _request_confirmation(env)
+    assert response.status_code == 409
+    assert not env["started"].is_set()
+    assert env["database"].count("profiler_tasks") == 0
+    assert env["database"].fetch_one("SELECT status FROM task_logs")["status"] == "failed"
+
+
+def test_restart_reconciles_unsubmitted_confirmation_once(profiler_confirmation_env, monkeypatch):
+    from services import profiler_recovery
+
+    env = profiler_confirmation_env
+    db = env["database"]
+    # Simulate a service exiting between reservation and the first instruction of its worker.
+    monkeypatch.setattr(env["service"], "_run_task", lambda *args: None)
+    payload = _request_confirmation(env).get_json()
+    task_id, run_id = payload["profiler_task_id"], payload["run_id"]
+    env["service"]._running_threads[task_id].join(2)
+    env["service"]._release_slot(env["service"]._active_tasks[task_id])
+    assert db.exists("profiler_tasks", "id=? AND status='starting'", (task_id,))
+    assert not env["started"].is_set()
+    monkeypatch.setattr(profiler_recovery, "_PROCESS", "new-instance")
+    assert task_center.reconcile_profiler_runs()["reconciled"] == 0  # original PID still alive
+    monkeypatch.setattr(profiler_recovery, "_pid_exited", lambda pid: True)
+    assert task_center.reconcile_profiler_runs()["reconciled"] == 1
+    assert task_center.reconcile_profiler_runs()["reconciled"] == 0
+    assert db.exists("profiler_tasks", "id=? AND status='failed' AND output_path IS NULL", (task_id,))
+    run = db.fetch_one("SELECT * FROM task_logs WHERE id=?", (run_id,))
+    assert run["status"] == "failed" and json.loads(run["result_json"])["artifact_refs"] == []
+    events = env["store"].list_events(env["session"]["id"], user_id=USER_ID)
+    assert [e["type"] for e in events if e["run_id"] == run_id and e["type"] in ("failed", "evidence")] == ["failed"]
 
 
 def test_profiler_worker_start_failure_does_not_leave_running_state(
@@ -1005,6 +1170,9 @@ def test_real_profiler_completion_generates_report_and_idempotent_service_memory
     tmp_path,
     monkeypatch,
 ):
+    # Offline replay of the release workload, with real kernel and JVM frames.
+    capture = Path(__file__).parent / "fixtures" / "hotspot.collapsed"
+    monkeypatch.setattr(_ControlledWorkflow, "profile", capture.read_bytes())
     env = profiler_confirmation_env
     response = _request_confirmation(env)
     response_payload = response.get_json()
@@ -1031,6 +1199,14 @@ def test_real_profiler_completion_generates_report_and_idempotent_service_memory
     assert len(profiler_evidence) == 1
     assert profiler_evidence[0].run_id == run_id
     assert profiler_evidence[0].status == "success"
+    assert profiler_evidence[0].target_snapshot["pod_name"] == "orders-new"
+    from tools.run_cpu_release_e2e import HarnessConfig, _hot_method_in_facts, _matches_headline, _parse_collapsed_artifact
+    profile = _parse_collapsed_artifact(capture)
+    assert profile["total_samples"] == 3005
+    assert profile["stack_count"] == 8
+    assert profile["top_self_methods"][0]["samples"] == 2997
+    assert _hot_method_in_facts(profile, HarnessConfig().expected_hot_method_regex)
+    assert _matches_headline(profiler_evidence[0].to_dict(), profile)
 
     monkeypatch.setattr(report_writer_module, "REPORT_ROOT", tmp_path / "reports")
     monkeypatch.setattr(
@@ -1048,10 +1224,17 @@ def test_real_profiler_completion_generates_report_and_idempotent_service_memory
 
     assert report["status"] == "generated"
     assert "cpu_profile" not in {item["evidence_type"] for item in report["missing_evidence"]}
+    assert any(
+        "com.example.HotCpuApplication.spinCpu" in fact["text"].replace("/", ".")
+        and profiler_evidence[0].evidence_id in fact["evidence_ids"]
+        for fact in report["facts"]
+    )
     assert report["confidence"] > 70
     assert run_id in report["evidence_run_ids"]
     assert report["root_causes"]
+    from tools.run_cpu_release_e2e import _supports_profile_hotspot
     allowed_ids = set(report["evidence_ids"])
+    assert _supports_profile_hotspot(report, profiler_evidence[0].evidence_id, allowed_ids)
     for statement in report["root_causes"] + report["exclusions"]:
         assert statement["evidence_ids"]
         assert set(statement["evidence_ids"]).issubset(allowed_ids)
@@ -1096,3 +1279,65 @@ def test_real_profiler_completion_generates_report_and_idempotent_service_memory
     assert f"source_report_id: {report['report_id']}" in content
     assert run_id in content
     assert 'evidence_case_ids_json: ["8123"]' in content
+
+
+def test_sparse_completed_profile_stays_unresolved_through_report_and_memory(
+    profiler_confirmation_env, tmp_path, monkeypatch,
+):
+    from services.agent_harness.memory_candidate_extractor import MemoryCandidateError
+
+    # A deliberately concentrated small sample must not qualify solely on percentage.
+    monkeypatch.setattr(_ControlledWorkflow, "profile", b"java/lang/Thread.run;com/example/Hot.spinCpu 19\n")
+    env = profiler_confirmation_env
+    response = _request_confirmation(env)
+    assert response.status_code == 200
+    payload = response.get_json()
+    assert env["started"].wait(2)
+    env["release"].set()
+    assert env["service"].wait_for_task(payload["profiler_task_id"], timeout=8)
+    run = env["database"].fetch_one("SELECT status FROM task_logs WHERE id=?", (payload["run_id"],))
+    assert run["status"] == "success"
+    loader = ReportContextLoader(session_store=env["store"])
+    context = loader.load(env["session"]["id"], USER_ID)
+    evidence, = [item for item in context.evidence if item.evidence_type == "cpu_profile"]
+    assert evidence.run_id == payload["run_id"]
+    assert evidence.attributes["headline_total_samples"] == 19
+    assert evidence.attributes["headline_top_self_percent"] == 100
+    monkeypatch.setattr(report_writer_module, "REPORT_ROOT", tmp_path / "reports")
+    monkeypatch.setattr(report_writer_module, "load_default_model_config", lambda *a, **kw: None)
+    writer = ReportWriter(database=env["database"], session_store=env["store"], context_loader=loader)
+    saved = writer.generate(env["session"]["id"], USER_ID)
+    report = writer.get_report(saved["report_id"], USER_ID)["report_json"]
+    assert report["status"] == "generated" and report["confidence"] == 0
+    assert not report["root_causes"] and not report["exclusions"]
+    assert not any(item["evidence_type"] == "cpu_profile" for item in report["missing_evidence"])
+    assert any(item.get("field") == "headline_total_samples" and evidence.evidence_id in item["evidence_ids"]
+               for item in report["unresolved_items"])
+    assert "19" in report["summary"] and "样本" in report["summary"]
+    assert "不能" in report["root_cause"]
+    from tools.run_cpu_release_e2e import _supports_profile_hotspot
+    assert not _supports_profile_hotspot(report, evidence.evidence_id, set(report["evidence_ids"]))
+    markdown, = (tmp_path / "reports").rglob("*.md")
+    content = markdown.read_text(encoding="utf-8")
+    assert report["summary"] in content and report["root_cause"] in content
+    assert writer.is_current(env["session"]["id"], USER_ID, saved)
+    assert "missing authoritative evidence" not in str(report["recommendations"])
+    extractor = MemoryCandidateExtractor(memory_root=tmp_path / "memory", report_writer=writer)
+    with pytest.raises(MemoryCandidateError, match="cannot create"):
+        extractor.append(saved, USER_ID)
+    assert not list((tmp_path / "memory").rglob("CANDIDATES.md"))
+
+
+def test_callback_cannot_publish_evidence_after_ownership_change(profiler_confirmation_env):
+    env = profiler_confirmation_env
+    payload = _request_confirmation(env).get_json()
+    assert env["started"].wait(1)
+    task_id = payload["profiler_task_id"]
+    env["database"].update("profiler_tasks", {"user_id": None}, "id=?", (task_id,))
+    env["release"].set()
+    assert env["service"].wait_for_task(task_id, timeout=3)
+    run = env["database"].fetch_one("SELECT * FROM task_logs WHERE id=?", (payload["run_id"],))
+    assert run["status"] == "failed"
+    assert not json.loads(run["result_json"])["artifact_refs"]
+    events = env["store"].list_events(env["session"]["id"], user_id=USER_ID)
+    assert not any(e["type"] == "evidence" and e["run_id"] == run["id"] for e in events)

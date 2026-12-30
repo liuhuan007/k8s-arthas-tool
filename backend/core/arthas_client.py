@@ -11,6 +11,25 @@ from typing import Optional
 log = logging.getLogger(__name__)
 
 
+def command_result(response: dict) -> dict:
+    """Arthas transport success may still contain a failed command status."""
+    if not isinstance(response, dict):
+        return {"state": "FAILED", "message": "Arthas 返回格式无效"}
+    if response.get("state") not in ("SUCCEEDED", "succeeded"):
+        return response
+    body = response.get("body")
+    results = body.get("results") if isinstance(body, dict) else None
+    for item in results if isinstance(results, list) else []:
+        if not isinstance(item, dict) or item.get("type") != "status" or "statusCode" not in item:
+            continue
+        code = item["statusCode"]
+        if type(code) in (int, float) and code == 0 or code == "0":
+            continue
+        return {**response, "state": "FAILED",
+                "message": item.get("message") or item.get("error") or f"Arthas statusCode={code}"}
+    return {**response, "state": "SUCCEEDED"}
+
+
 class ArthasHttpClient:
     """
     Arthas HTTP API 客户端。
@@ -31,23 +50,29 @@ class ArthasHttpClient:
         with urllib.request.urlopen(req, timeout=timeout or self.timeout) as resp:
             raw = resp.read().decode("utf-8").strip()
 
-        # Arthas HTTP API 有时返回多行拼接 JSON
-        if raw.startswith("{"):
-            lines = [l.strip() for l in raw.splitlines() if l.strip()]
-            if len(lines) > 1:
-                merged = {}
-                for line in lines:
-                    try:
-                        parsed = json.loads(line)
-                        # 含 state 的行是最终状态响应，优先取
-                        if "state" in parsed:
-                            merged = parsed
-                        else:
-                            merged.update(parsed)
-                    except Exception:
-                        pass
-                return merged
-        return json.loads(raw)
+        try:
+            return json.loads(raw)
+        except json.JSONDecodeError:
+            # Preserve all result frames, including errors before the final envelope.
+            merged, body, results = {}, {}, []
+            for line in raw.splitlines():
+                if not line.strip():
+                    continue
+                frame = json.loads(line)
+                if not isinstance(frame, dict):
+                    raise ValueError("Invalid Arthas response frame")
+                if frame.get("type"):
+                    results.append(frame)
+                    continue
+                if merged.get("state") in ("FAILED", "failed"):
+                    break
+                merged.update(frame)
+                if isinstance(frame.get("body"), dict):
+                    body.update(frame["body"])
+                    results.extend(frame["body"].get("results") or [])
+            if results or body:
+                merged["body"] = {**body, "results": results}
+            return merged
 
     def ping(self, retries: int = 3, delay: float = 1.5) -> bool:
         """Ping with retry — 发送 version 命令检测连通性"""
@@ -108,11 +133,11 @@ class ArthasHttpClient:
     # ── One-shot commands ──────────────────────────────────────────────────────
 
     def exec_once(self, command: str, timeout_ms: int = 30000) -> dict:
-        return self._post({
+        return command_result(self._post({
             "action": "exec",
             "command": command,
             "execTimeout": str(timeout_ms),
-        }, timeout=timeout_ms // 1000 + 5)
+        }, timeout=timeout_ms // 1000 + 5))
 
     # ── Session commands ───────────────────────────────────────────────────────
 
@@ -127,11 +152,11 @@ class ArthasHttpClient:
         })
 
     def pull_results(self, session_id: str, consumer_id: str) -> dict:
-        return self._post({
+        return command_result(self._post({
             "action": "pull_results",
             "sessionId": session_id,
             "consumerId": consumer_id,
-        }, timeout=12)
+        }, timeout=12))
 
     def interrupt_job(self, session_id: str) -> dict:
         return self._post({"action": "interrupt_job", "sessionId": session_id})

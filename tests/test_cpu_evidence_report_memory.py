@@ -508,6 +508,19 @@ def test_cpu_report_missing_profiler_is_generated_with_explicit_70_cap_and_struc
     assert report["root_causes"][0]["evidence_ids"][0] in markdown
 
 
+def test_conflicting_inference_cannot_become_both_root_and_exclusion():
+    from services.agent_harness.report_writer import _evidence_authority_sections
+    conflict = {
+        "hypothesis_id": "business_thread_hotspot",
+        "evidence_ids": ["profile", "thread"],
+        "supporting_evidence_ids": ["profile"],
+        "contradicting_evidence_ids": ["thread"],
+        "confidence": 0,
+    }
+    assert _evidence_authority_sections([conflict], {"profile": "success", "thread": "success"}) == ([], [])
+    assert conflict["contradicting_evidence_ids"] == ["thread"]
+
+
 def test_cpu_report_with_profiler_keeps_original_confidence():
     _, report = _compose(include_profiler=True)
 

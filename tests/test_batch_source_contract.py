@@ -98,7 +98,7 @@ def test_no_ddl_or_migration_statements_in_any_new_file():
 
 def test_schema_file_is_untouched_by_source_contract():
     assert (ROOT / 'models/schema.py').is_file()
-    assert 'SCHEMA_VERSION = "phase65-3"' in _read('models/schema.py')
+    assert 'SCHEMA_VERSION = "3"' in _read('models/schema.py')
 
 
 # ── 3. 三条既有批量路径 / 死代码 / 模拟引擎未被误用 ──────────────────────────

@@ -21,8 +21,8 @@ def _release_environment(tmp_path: Path, **overrides: str) -> dict[str, str]:
         "DB_FILE": str(tmp_path / "data" / "db" / "release.db"),
         "OUTPUT_DIR": str(tmp_path / "data" / "profiler"),
         "CONFIG_DIR": str(tmp_path / "data" / "config"),
-        "SECRET_KEY": "phase65-release-secret-key",
-        "ADMIN_PASSWORD": "phase65-release-admin-password",
+        "SECRET_KEY": "release-secret-key",
+        "ADMIN_PASSWORD": "release-admin-password",
         "AGENT_ROLE_RUNTIME": "builtin",
     }
     values.update(overrides)

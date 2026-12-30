@@ -3,7 +3,8 @@
 # 隐藏文件/目录（以 . 开头），保留 .gitignore 本身
 .*
 !.gitignore
-# CI workflows must be versioned; everything else dot-prefixed stays ignored.
+!/.dockerignore
+# CI workflows must be versioned.
 !.github/
 .agent/
 .agents/
@@ -92,4 +93,4 @@ _docs_archive_backup_*.tar.gz
 # 本地运行时工作库与产物目录
 data/db/*.work
 output/
-.pytest-phase65-targeted/
+.pytest-targeted/

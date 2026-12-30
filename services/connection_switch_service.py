@@ -68,57 +68,30 @@ class ConnectionSwitchService:
 
     # ── 任务取消 ──────────────────────────────────────────────────────────
 
-    def cancel_running_tasks(
-        self, connection_id: str, user_id: Optional[int] = None
-    ) -> Dict[str, object]:
-        """取消指定连接的所有运行中任务。
+    def cancel_running_tasks(self, connection_id, user_id=None, *, access=None):
+        """Request cancellation through the owning worker. Only it can publish a terminal state."""
+        from services.profiler_service import get_profiler_service
 
-        Args:
-            connection_id: 连接 ID
-            user_id: 操作用户 ID（用于审计日志）
-
-        Returns:
-            {"ok": True, "cancelled": [...], "count": int}
-        """
-        tasks = self.get_running_tasks(connection_id)
-        cancelled = []
-        now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-
+        tasks = self.db.fetch_all(
+            "SELECT * FROM profiler_tasks WHERE connection_id=? AND status IN ('running','starting')",
+            (connection_id,),
+        )
+        if tasks and (access is None or not all(access.allows(task) for task in tasks)):
+            return {"ok": False, "error": "无权停止该连接的采样任务", "code": 403}
+        requested = []
         for task in tasks:
-            task_id = task.get("id", "")
-            if not task_id:
-                continue
-
-            self.db.update(
-                "profiler_tasks",
-                {
-                    "status": "cancelled",
-                    "updated_at": now_str,
-                },
-                "id = ?",
-                (task_id,),
-            )
-            cancelled.append(task_id)
-            log.info(
-                "[ConnectionSwitch] 任务 %s 已取消（连接 %s 切换）",
-                task_id,
-                connection_id,
-            )
-
-        if cancelled:
+            if get_profiler_service().stop_task(task["id"]).get("success"):
+                requested.append(task["id"])
+        if requested:
             self._log_audit(
-                user_id=user_id,
-                action="connection_switch_cancel_tasks",
-                resource_type="connection",
-                resource_id=connection_id,
-                details=f"取消了 {len(cancelled)} 个运行中任务: {', '.join(cancelled)}",
+                user_id=user_id, action="connection_switch_cancel_tasks", resource_type="connection",
+                resource_id=connection_id, details=f"请求停止采样任务: {', '.join(requested)}",
             )
-
-        return {
-            "ok": True,
-            "cancelled": cancelled,
-            "count": len(cancelled),
-        }
+        result = {"ok": len(requested) == len(tasks), "cancelled": [],
+                  "stop_requested": requested, "count": len(requested)}
+        if not result["ok"]:
+            result.update(code=409, error=f"已请求停止 {len(requested)} 个任务，部分任务未能停止，请刷新并核实采样状态")
+        return result
 
     # ── 切换操作 ──────────────────────────────────────────────────────────
 
@@ -128,6 +101,7 @@ class ConnectionSwitchService:
         target_connection_id: str,
         cancel_tasks: bool = False,
         user_id: Optional[int] = None,
+        *, access=None,
     ) -> Dict[str, object]:
         """执行连接切换。
 
@@ -156,19 +130,13 @@ class ConnectionSwitchService:
         if not target_row:
             return {"ok": False, "error": "目标连接不存在"}
 
-        # 检查权限
-        if user_id is not None:
-            source_owner = source_row.get("user_id")
-            target_owner = target_row.get("user_id")
-            # 简化：这里不做权限检查，由上层 API 处理
-
-        # 检查运行中任务
-        running_tasks = self.get_running_tasks(source_connection_id)
-        cancelled_tasks = []
-
+        running_tasks = self.has_running_tasks(source_connection_id)
+        requested = []
         if running_tasks and cancel_tasks:
-            result = self.cancel_running_tasks(source_connection_id, user_id)
-            cancelled_tasks = result.get("cancelled", [])
+            result = self.cancel_running_tasks(source_connection_id, user_id, access=access)
+            if not result["ok"]:
+                return result
+            requested = result["stop_requested"]
 
         # 记录切换审计日志
         self._log_audit(
@@ -176,32 +144,19 @@ class ConnectionSwitchService:
             action="connection_switch",
             resource_type="connection",
             resource_id=source_connection_id,
-            details=(
-                f"从 {source_connection_id} 切换到 {target_connection_id}"
-                + (f"，取消了 {len(cancelled_tasks)} 个任务" if cancelled_tasks else "")
-            ),
+            details=f"从 {source_connection_id} 切换到 {target_connection_id}，请求停止 {len(requested)} 个任务",
         )
-
-        log.info(
-            "[ConnectionSwitch] %s -> %s (cancelled=%d)",
-            source_connection_id,
-            target_connection_id,
-            len(cancelled_tasks),
-        )
-
         return {
             "ok": True,
             "source_connection_id": source_connection_id,
             "target_connection_id": target_connection_id,
             "target_status": target_row.get("status", "unknown"),
             "target_health": target_row.get("health_status", "unknown"),
-            "had_running_tasks": len(running_tasks) > 0,
-            "cancelled_tasks": cancelled_tasks,
-            "message": (
-                "切换成功"
-                if not cancelled_tasks
-                else f"已取消 {len(cancelled_tasks)} 个任务并切换"
-            ),
+            "had_running_tasks": running_tasks,
+            "cancelled_tasks": [],
+            "stop_requested": requested,
+            "message": (f"已切换，已请求停止 {len(requested)} 个任务，请在采样历史确认结果"
+                        if requested else "切换成功"),
         }
 
     # ── 辅助方法 ──────────────────────────────────────────────────────────

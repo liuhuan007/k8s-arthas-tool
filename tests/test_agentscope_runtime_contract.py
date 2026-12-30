@@ -198,6 +198,13 @@ def test_cli_parser_rejects_python_version_override():
 
 
 @pytest.mark.skipif(not _AGENTSCOPE_VERIFIED_RUNTIME_PROVIDED, reason=_AGENTSCOPE_DEFERRED_REASON)
+def test_reverification_keeps_message_class_identity(verified_artifacts, verified_agentscope_runtime):
+    from agentscope.message import TextBlock
+    activate_verified_runtime(verified_artifacts)
+    assert importlib.import_module("agentscope.message").TextBlock is TextBlock
+
+
+@pytest.mark.skipif(not _AGENTSCOPE_VERIFIED_RUNTIME_PROVIDED, reason=_AGENTSCOPE_DEFERRED_REASON)
 def test_verified_wheel_runtime_and_real_pywin32_extensions_are_reported(
     verified_artifacts,
 ):

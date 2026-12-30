@@ -5,7 +5,7 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 CI = ROOT / ".github" / "workflows" / "ci.yml"
-MANIFEST = ROOT / "deploy" / "k8s" / "phase65-single-instance.yaml"
+MANIFEST = ROOT / "deploy" / "k8s" / "single-instance.yaml"
 
 
 def _jobs():
@@ -27,7 +27,7 @@ def test_builtin_image_job_generates_sbom_and_scans_it():
     assert "trivy" in text, "builtin image job must scan the image with trivy"
     # Must scan the image the smoke target actually builds (IMAGE + "-builtin"),
     # via an exported archive: stereoscope cannot read containerd on the runner.
-    assert "k8s-arthas-tool:phase65-builtin" in text
+    assert "k8s-arthas-tool:builtin" in text
     assert "docker save" in text
     assert "docker-archive:" in text
     assert "--input" in text
@@ -52,7 +52,7 @@ def test_sbom_is_uploaded_as_an_artifact():
 def test_k8s_manifest_is_dry_run_in_ci():
     text = _step_texts("docker-builtin")
     assert "kubectl apply --dry-run=client" in text, "manifest must be validated with a client dry-run"
-    assert "deploy/k8s/phase65-single-instance.yaml" in text
+    assert "deploy/k8s/single-instance.yaml" in text
 
 
 def test_manifest_passes_client_side_sanity():
@@ -61,6 +61,6 @@ def test_manifest_passes_client_side_sanity():
     assert kinds == ["PersistentVolumeClaim", "Deployment", "Service"]
     deployment = next(d for d in docs if d["kind"] == "Deployment")
     container = deployment["spec"]["template"]["spec"]["containers"][0]
-    assert container["image"] == "k8s-arthas-tool:phase65"
-    for key in ("readinessProbe", "livenessProbe"):
-        assert container[key]["httpGet"]["path"] == "/api/health"
+    assert container["image"] == "k8s-arthas-tool:latest"
+    assert container["readinessProbe"]["httpGet"]["path"] == "/api/health"
+    assert container["livenessProbe"]["httpGet"]["path"] == "/api/live"

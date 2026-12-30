@@ -493,6 +493,7 @@ _TASK_CENTER_MCP_TOOLS = {
     'memory_info',
     'jvm_info',
     'profiler_cpu',
+    'thread_dump',
 }
 _MCP_SECRET_KEY_MARKERS = {
     'connection',
@@ -507,7 +508,7 @@ _DEFAULT_TIMEOUT_SECONDS = 60
 _MAX_TIMEOUT_SECONDS = 600
 _OUTPUT_ROOT = Path('data/task_runs')
 _RUN_LOG_ROOT = DEFAULT_RUN_LOG_ROOT
-_PROFILER_OUTPUT_ROOT = Path('data/profiler')
+_PROFILER_OUTPUT_ROOT = Path(Config.OUTPUT_DIR)
 _TOOL_PACKAGE_ROOT = Path('tools/tool-packages')
 _PREBUILT_DIAGNOSTIC_TOOL_ROOT = _TOOL_PACKAGE_ROOT / 'diagnostic'
 _TOOL_TYPES = {'arthas', 'async-profiler', 'jattach', 'generic'}
@@ -519,6 +520,20 @@ _DEFAULT_SUPPORTED_SYSTEMS = ['linux-x64', 'linux-arm64', 'darwin-x64', 'darwin-
 _SCHEDULER_STARTED = False
 _SCHEDULER_LOCK = threading.Lock()
 _SCHEDULER_POLL_SECONDS = 5
+_scheduler_thread = None
+_scheduler_last_success = 0.0
+_recovery_problem = None
+_recovery_finished = threading.Event()
+
+
+def scheduler_problem():
+    if not _scheduler_thread or not _scheduler_thread.is_alive():
+        return 'scheduler_stopped'
+    if time.monotonic() - _scheduler_last_success > 6 * _SCHEDULER_POLL_SECONDS:
+        return 'scheduler_stalled'
+    return _recovery_problem
+
+
 _MIN_INTERVAL_SECONDS = 60
 _MAX_INTERVAL_SECONDS = 86400
 _MAX_TASK_ARTIFACTS = 200
@@ -1200,6 +1215,9 @@ def _resolve_mcp_task_source(
         connection = resolution.get('connection')
         if connection is None:
             raise _TaskSourceError('mcp_disconnected', 'resolved MCP connection is unavailable')
+        verify = getattr(connection, 'ensure_jvm_transport', None)
+        if callable(verify) and not verify(scope_data.get('pod_uid') or (resolution.get('runtime_target') or {}).get('pod_uid')):
+            raise _TaskSourceError('mcp_disconnected', 'JVM identity or transport unavailable')
         is_alive = getattr(connection, 'is_alive', None)
         if callable(is_alive) and not is_alive():
             raise _TaskSourceError('mcp_disconnected', 'resolved MCP connection is not alive')
@@ -3579,7 +3597,7 @@ def _execute_mcp_task(run_id: str, task: Dict[str, Any], user_id: int) -> Dict[s
             'execution_adapter_missing',
             f'Task Center MCP execution is not enabled for tool: {tool_name}',
         )
-    if tool_name == 'profiler_cpu':
+    if tool_name in ('profiler_cpu', 'thread_dump'):
         return _execute_profiler_task(run_id, task, user_id, resolved)
     from services.mcp_server import execute_tool_with_connection
 
@@ -3604,6 +3622,10 @@ def _execute_mcp_task(run_id: str, task: Dict[str, Any], user_id: int) -> Dict[s
 
 
 def _validate_profiler_cpu_params(metadata: Dict[str, Any]) -> Dict[str, Any]:
+    if metadata.get('tool_name') == 'thread_dump':
+        if metadata.get('tool_params') not in (None, {}):
+            raise _TaskSourceError('profiler_parameters_invalid', 'thread_dump does not accept overrides')
+        return {'duration': 0, 'event': 'thread', 'format': 'html'}
     params = metadata.get('tool_params') if isinstance(metadata.get('tool_params'), dict) else {}
     duration = params.get('duration', 30)
     event = params.get('event', 'cpu')
@@ -3666,7 +3688,10 @@ def _ensure_governed_profiler_action(task: Dict[str, Any], user_id: int) -> None
         if (
             step.execution_source != 'mcp_tool'
             or step.source_id != metadata.get('source_id')
-            or metadata.get('tool_name') != 'profiler_cpu'
+            or metadata.get('tool_name') not in ('profiler_cpu', 'thread_dump')
+            or (metadata.get('tool_name') == 'thread_dump' and (
+                step.role_key != 'thread-concurrency-role' or not step.requires_confirmation
+                or step.risk_level not in ('medium', 'high') or not step.source_id.endswith(':thread_dump')))
             or dict(step.params) != (metadata.get('tool_params') or {})
         ):
             raise ValueError('profiler source or parameters do not match the active plan')
@@ -3682,6 +3707,35 @@ def _ensure_governed_profiler_action(task: Dict[str, Any], user_id: int) -> None
             'governed_action_invalid',
             f'CPU profiler action is not bound to the persisted Agent plan: {exc}',
         ) from exc
+
+
+def _bind_profiler_run_target(run_id, user_id, task, resolved):
+    """Persist the resolved instance before a fast worker can publish its Evidence."""
+    scope = _json_loads(task.get('target_json'), {})
+    connection = resolved['connection']
+    target = connection.target
+    lookup = target.get if isinstance(target, dict) else lambda key: getattr(target, key, None)
+    actual = {key: lookup(key) for key in ('cluster_name', 'namespace', 'pod_name')}
+    if not all(actual.values()):
+        raise _TaskSourceError('mcp_disconnected', 'profiler target is incomplete')
+    container = lookup('container') or lookup('container_name')
+    if container:
+        actual['container_name'] = container
+    identity = getattr(connection, 'profiler_identity', None)
+    verified = identity() if callable(identity) else None
+    if verified and verified.get('pod_uid'):
+        actual['pod_uid'] = verified['pod_uid']
+    resolved_target = resolved.get('runtime_target') or {}
+    for key in ('cluster_name', 'namespace', 'pod_name', 'container_name', 'pod_uid'):
+        for expected in (scope.get(key), resolved_target.get(key)):
+            if expected and actual.get(key) != expected:
+                raise _TaskSourceError('mcp_disconnected', 'profiler target changed before execution')
+    scope['runtime_target'] = actual
+    changed = db.update('task_logs', {'target_json': _json_dumps(scope)},
+                        "id = ? AND user_id = ? AND status = 'running' AND execution_type = 'profiler'",
+                        (run_id, user_id))
+    if changed != 1:
+        raise _TaskSourceError('governed_action_invalid', 'profiler run is no longer active')
 
 
 def _execute_profiler_task(
@@ -3705,19 +3759,20 @@ def _execute_profiler_task(
 
     from services.profiler_service import get_profiler_service
 
+    _bind_profiler_run_target(run_id, user_id, task, resolved)
     service = get_profiler_service()
     service.output_root = Path(_PROFILER_OUTPUT_ROOT)
     service.task_run_root = Path(_RUN_LOG_ROOT)
     profiler_task_id = service.create_task(
         connection_id=connection_id,
-        task_type='cpu',
+        task_type='thread_dump' if metadata['tool_name'] == 'thread_dump' else 'cpu',
         event=profiler_params['event'],
         duration=profiler_params['duration'],
         fmt=profiler_params['format'],
         user_id=user_id,
         run_id=run_id,
         connection=connection,
-        mode='profiler',
+        mode='threaddump' if metadata['tool_name'] == 'thread_dump' else 'profiler',
     )
     started = service.start_task(
         profiler_task_id,
@@ -3735,7 +3790,7 @@ def _execute_profiler_task(
         raise RuntimeError(started.get('message') or 'Unable to start CPU profiler')
     return {
         'status': 'running',
-        'message': 'CPU profiler sampling started',
+        'message': 'Thread dump started' if metadata['tool_name'] == 'thread_dump' else 'CPU profiler sampling started',
         'profiler_task_id': profiler_task_id,
         'log_ref': {'path': f'{run_id}/execution.log'},
     }
@@ -3795,11 +3850,11 @@ def _create_run_record(task: Dict[str, Any], user_id: int, execution_mode: str =
     capability_id = metadata.get('capability_id')
     is_profiler_run = (
         metadata.get('execution_source') == 'mcp_tool'
-        and metadata.get('tool_name') == 'profiler_cpu'
+        and metadata.get('tool_name') in ('profiler_cpu', 'thread_dump')
     )
     if is_profiler_run:
         execution_type = 'profiler'
-        capability_id = 'profiler_cpu'
+        capability_id = metadata['tool_name']
     db.insert('task_logs', {
         'id': run_id,
         'task_id': task.get('id'),
@@ -3886,6 +3941,13 @@ def _validated_profiler_artifact_refs(run_id: str, artifacts: Any) -> list[Dict[
             'path': path,
             'format': artifact_format,
         }
+        source = Path(_PROFILER_OUTPUT_ROOT).resolve() / run_id / posix_path.name
+        if source.resolve() != source or not source.is_file() or not source.stat().st_size:
+            raise ValueError('profiler artifact unavailable')
+        ref['size'] = source.stat().st_size
+        ref['sha256'] = _sha256_file(source)
+        if artifact.get('sha256') and artifact['sha256'] != ref['sha256']:
+            raise ValueError('profiler artifact SHA256 mismatch')
         if artifact_type in _PROFILER_FACTS_TYPES:
             for key in _PROFILER_FACT_HEADLINE_FIELDS:
                 value = artifact.get(key)
@@ -3908,7 +3970,13 @@ def _finish_profiler_run_record(run_id: str, result: Dict[str, Any]) -> Dict[str
     if current.get('status') in {'success', 'failed', 'cancelled'}:
         return current
     status = 'success' if result.get('status') == 'success' else 'failed'
-    artifacts = _validated_profiler_artifact_refs(run_id, result.get('artifacts') or [])
+    try:
+        artifacts = _validated_profiler_artifact_refs(run_id, result.get('artifacts') or [])
+        if status == 'success' and not any(a['artifact_type'] == 'profiler_artifact' for a in artifacts):
+            raise ValueError('profiler artifact required')
+    except (ValueError, OSError, RuntimeError):
+        log.warning('Profiler artifact validation failed for run %s', run_id)
+        status, artifacts = 'failed', []
     log_ref = result.get('log_ref')
     if log_ref is not None:
         if not isinstance(log_ref, dict) or log_ref.get('path') != expected_log_path:
@@ -3917,12 +3985,13 @@ def _finish_profiler_run_record(run_id: str, result: Dict[str, Any]) -> Dict[str
     else:
         log_path = log_store.write_execution_log(
             run_id,
-            command='mcp:profiler_cpu',
+            command='mcp:' + str(current.get('capability_id') or 'profiler_cpu'),
             stdout=result.get('stdout') or '',
             stderr=result.get('stderr') or '',
         )
     exit_code = 0 if status == 'success' else 1
-    message = 'CPU profiler completed' if status == 'success' else 'CPU profiler execution failed'
+    label = 'Thread dump' if current.get('capability_id') == 'thread_dump' else 'CPU profiler'
+    message = f'{label} completed' if status == 'success' else f'{label} execution failed'
     payload = {
         'status': status,
         'message': message,
@@ -3938,7 +4007,7 @@ def _finish_profiler_run_record(run_id: str, result: Dict[str, Any]) -> Dict[str
         'finished_at': _now_text(),
         'error_message': '' if status == 'success' else 'CPU profiler execution failed',
         'log_path': log_path,
-    }, 'id = ?', (run_id,))
+    }, "id = ? AND status = 'running'", (run_id,))
     return db.fetch_one('SELECT * FROM task_logs WHERE id = ?', (run_id,))
 
 
@@ -3954,7 +4023,7 @@ def _profiler_completion_action(run_record: Dict[str, Any]) -> Dict[str, Any]:
         'hypothesis_id': context.get('hypothesis_id') or '',
         'role_key': context.get('role_key') or '',
         'execution_source': 'mcp_tool',
-        'source_name': context.get('source_name') or 'profiler_cpu',
+        'source_name': context.get('source_name') or run_record.get('capability_id') or 'profiler_cpu',
         'target': target,
         'scope': target,
     }
@@ -4014,14 +4083,30 @@ def _complete_profiler_run(
         log.error('Profiler completion has no Task Center run: run_id=%s', run_id)
         return
     was_running = current.get('status') == 'running'
+    if current.get('user_id') != user_id:
+        raise ValueError('profiler callback owner mismatch')
+    if was_running and result.get('status') == 'success':
+        stored = db.fetch_one('SELECT * FROM profiler_tasks WHERE id = ? AND run_id = ?',
+                              (profiler_task_id, run_id))
+        target = _json_loads(current.get('target_json'), {})
+        paths = [ref.get('path') for ref in result.get('artifacts') or []
+                 if isinstance(ref, dict) and ref.get('artifact_type') == 'profiler_artifact']
+        if (not stored or stored.get('status') != 'completed' or stored.get('user_id') != user_id
+                or not isinstance(target, dict) or not stored.get('output_path')
+                or paths != [stored['output_path']]
+                or any(snapshot.get(k) and snapshot[k] != stored.get(k)
+                       for snapshot in (target, target.get('runtime_target') or {})
+                       for k in ('cluster_name', 'namespace', 'pod_name'))):
+            log.warning('Profiler completion binding rejected for run %s', run_id)
+            result = dict(result, status='failed', artifacts=[])
     run_record = _finish_profiler_run_record(run_id, result) if was_running else current
     run_record['profiler_task_id'] = profiler_task_id
     _audit_profiler_completion_once(run_record, user_id)
     _append_profiler_completion_event(run_record, user_id)
 
 
-def _recover_cpu_facts_artifact(run_id: str, output_path: str) -> Dict[str, Any]:
-    from services.evidence_parsers.cpu_profile import CpuProfileParseError, parse_collapsed_file
+def _recover_cpu_facts_artifact(run_id: str, output_path: str, *, allow_rebuild=True) -> Dict[str, Any]:
+    from services.evidence_parsers.cpu_profile import CpuProfileParseError, cpu_profile_headline, parse_collapsed_file
 
     run_dir = (Path(_PROFILER_OUTPUT_ROOT) / run_id).resolve(strict=False)
     source_name = PurePosixPath(output_path).name
@@ -4040,6 +4125,8 @@ def _recover_cpu_facts_artifact(run_id: str, output_path: str) -> Dict[str, Any]
             if not isinstance(payload, dict):
                 raise ValueError('cpu profile facts sidecar must be a JSON object')
         else:
+            if not allow_rebuild:
+                raise ValueError('missing recorded CPU facts')
             facts = parse_collapsed_file(source, event='cpu')
             payload = {
                 'schema': 'cpu-profile-facts-v1',
@@ -4051,6 +4138,8 @@ def _recover_cpu_facts_artifact(run_id: str, output_path: str) -> Dict[str, Any]
                 encoding='utf-8',
             )
     except (CpuProfileParseError, OSError, TypeError, ValueError) as error:
+        if not allow_rebuild:
+            raise ValueError('unreadable recorded CPU facts') from error
         payload = {
             'schema': 'cpu-profile-facts-v1',
             'status': 'corrupt',
@@ -4068,45 +4157,75 @@ def _recover_cpu_facts_artifact(run_id: str, output_path: str) -> Dict[str, Any]
     }
     facts = payload.get('facts')
     if payload.get('status') == 'success' and isinstance(facts, dict):
-        top_self_methods = facts.get('top_self_methods')
-        top_self = top_self_methods[0] if isinstance(top_self_methods, list) and top_self_methods else {}
-        if not isinstance(top_self, dict):
-            top_self = {}
-        artifact.update({
-            'headline_total_samples': facts.get('total_samples') or 0,
-            'headline_stack_count': facts.get('stack_count') or 0,
-            'headline_top_self_method': top_self.get('method') or '',
-            'headline_top_self_percent': top_self.get('percent') or 0.0,
-            'headline_unresolved_percent': facts.get('unresolved_percent') or 0.0,
-        })
+        artifact.update(cpu_profile_headline(facts))
     return artifact
 
 
 def _profiler_recovery_result(profiler_task: Dict[str, Any]) -> Dict[str, Any]:
+    from services.profiler_artifacts import receipt_files
+
     run_id = RunLogStore.validate_run_id(profiler_task.get('run_id'))
     status = 'success' if profiler_task.get('status') == 'completed' else 'failed'
     artifacts = []
     output_path = str(profiler_task.get('output_path') or '').strip()
-    if status == 'success' and output_path:
+    files = None
+    if status == 'success':
         artifact_format = str(profiler_task.get('format') or Path(output_path).suffix.lstrip('.')).lower()
-        if artifact_format not in _PROFILER_ARTIFACT_FORMATS:
-            raise ValueError('invalid profiler artifact format')
+        root = Path(_PROFILER_OUTPUT_ROOT).resolve()
+        name = PurePosixPath(output_path).name
+        source = root / run_id / name
+        try:
+            valid = (artifact_format in _PROFILER_ARTIFACT_FORMATS
+                     and output_path == f'data/profiler/{run_id}/{name}'
+                     and source.suffix.lower() == '.' + artifact_format
+                     and source.resolve() == source and source.is_file() and source.stat().st_size > 0)
+            if valid:
+                files = receipt_files(db, root, profiler_task)
+        except (OSError, RuntimeError, ValueError, KeyError):
+            valid = False
+        if not valid:
+            status = 'failed'
+            log.warning('Missing or invalid profiler artifact for run %s', run_id)
+    if status == 'success':
         artifacts.append({
             'artifact_type': 'profiler_artifact',
             'path': output_path,
             'format': artifact_format,
         })
         if artifact_format == 'collapsed':
-            artifacts.append(_recover_cpu_facts_artifact(run_id, output_path))
+            try:
+                artifacts.append(_recover_cpu_facts_artifact(run_id, output_path, allow_rebuild=not files))
+            except ValueError:
+                status, artifacts = 'failed', []
+        elif profiler_task.get('mode') == 'threaddump':
+            from services.profiler_service import thread_facts_ref, verified_thread_facts
+
+            sidecar = root / run_id / 'threads.json'
+            try:
+                if sidecar.resolve() != sidecar or not sidecar.is_file():
+                    raise ValueError('Missing thread dump data')
+                facts = verified_thread_facts(sidecar)
+                artifacts.append(thread_facts_ref(run_id, facts))
+            except (OSError, ValueError, KeyError, TypeError, RuntimeError):
+                status, artifacts = 'failed', []
+    if status == 'success' and files:
+        paths = [ref['path'].removeprefix('data/profiler/') for ref in artifacts]
+        if set(paths) != set(files):
+            status, artifacts = 'failed', []
+        else:
+            for ref, path in zip(artifacts, paths):
+                ref.update(size=files[path]['size'], sha256=files[path]['sha256'])
+    is_dump = profiler_task.get('mode') == 'threaddump'
+    label = 'Thread dump' if is_dump else 'CPU profiler'
     result = {
         'status': status,
         'stdout': '',
         'stderr': '',
         'exit_code': 0 if status == 'success' else 1,
         'duration_ms': int(profiler_task.get('duration') or 0) * 1000,
-        'error_message': '' if status == 'success' else 'CPU profiler execution failed',
-        'message': 'CPU profiler completed' if status == 'success' else 'CPU profiler execution failed',
-        'command': 'mcp:profiler_cpu',
+        'error_message': '' if status == 'success' else f'{label} execution failed',
+        'message': f'{label} completed' if status == 'success' else f'{label} execution failed',
+        'command': 'mcp:thread_dump' if is_dump else 'mcp:profiler_cpu',
         'artifacts': artifacts,
     }
     log_path = f'{run_id}/execution.log'
@@ -4115,14 +4234,19 @@ def _profiler_recovery_result(profiler_task: Dict[str, Any]) -> Dict[str, Any]:
     return result
 
 
-def reconcile_profiler_runs() -> Dict[str, int]:
+def reconcile_profiler_runs(*, task_id=None) -> Dict[str, int]:
+    if task_id is None:
+        from services.profiler_recovery import recover_unsubmitted
+
+        recover_unsubmitted(db)
     rows = db.fetch_all(
         """SELECT p.*, t.status AS task_log_status, t.user_id AS run_user_id,
                   t.task_id AS run_task_id, t.target_json AS run_target_json
            FROM profiler_tasks p
            JOIN task_logs t ON t.id = p.run_id
            WHERE p.run_id IS NOT NULL
-             AND p.status IN ('completed', 'failed')
+             AND (? IS NULL OR p.id = ?)
+             AND p.status IN ('completed', 'failed', 'stopped')
              AND t.execution_mode = 'agent'
              AND (
                t.status = 'running'
@@ -4141,7 +4265,7 @@ def reconcile_profiler_runs() -> Dict[str, int]:
                    AND a.resource_id = p.run_id
                )
              )
-           ORDER BY p.updated_at, p.id"""
+           ORDER BY p.updated_at, p.id""", (task_id, task_id)
     )
     reconciled = 0
     failed = 0
@@ -4175,9 +4299,20 @@ def reconcile_profiler_runs() -> Dict[str, int]:
 
 def _ensure_tool_package_distribution_ready(task: Dict[str, Any], user_id: int) -> None:
     preflight = _preflight_task_definition(task, user_id)
-    if preflight.get('can_run'):
-        return
-    raise ValueError(preflight.get('message') or '任务预检未通过，不能执行')
+    if not preflight.get('can_run'):
+        raise ValueError(preflight.get('message') or '任务预检未通过，不能执行')
+    # A Pod may have been replaced since the last successful distribution.
+    target = preflight['target']
+    distribution = preflight['distribution']
+    expected = distribution.get('expected_sha256') or distribution.get('local_sha256')
+    if not expected:
+        raise ValueError('工具包缺少 SHA256，不能执行')
+    live = tool_distribution_gateway.inspect(
+        preflight['tool_package_id'], distribution['distribution'].get('artifact_id'),
+        target['cluster_name'], target['namespace'], target['pod_name'], _target_container_name(target),
+        preflight['install_path'], expected, verify_live=True)
+    if live.get('status') != 'distributed' or live.get('pod_sha256') != expected:
+        raise ValueError('目标 Pod 工具实时 SHA256 校验未通过，请检查文件并重新分发')
 
 
 def _ensure_mcp_tool_ready(task: Dict[str, Any], user_id: int) -> None:
@@ -4397,7 +4532,7 @@ def _preflight_task_definition(task: Dict[str, Any], user_id: int) -> Dict[str, 
                 'reason_code': 'execution_adapter_missing',
                 'message': f"Task Center MCP execution is not enabled for tool: {resolved['tool_name']}",
             }
-        if resolved['tool_name'] == 'profiler_cpu':
+        if resolved['tool_name'] in ('profiler_cpu', 'thread_dump'):
             try:
                 _ensure_governed_profiler_action(task, user_id)
             except _TaskSourceError as exc:
@@ -5451,118 +5586,26 @@ def distribute_tool_package(package_id: int):
     except ValueError as exc:
         return _error(str(exc))
 
-    local_path = _resolve_distribution_file_path(row, artifact_system)
-    if not local_path or not local_path.exists():
-        _record_tool_distribution(
-            row, target, install_path, 'failed',
-            f"工具文件不存在: {row.get('file_path') or ''}",
-            row.get('file_path') or '',
-            artifact_system,
-            artifact_id=artifact_id,
-        )
-        return _error('离线工具文件不存在，请先上传或检查服务器内置路径', 404)
-    if row.get('tool_type') == 'arthas' and not install_path.endswith('.jar'):
-        return _error('Arthas 工具必须分发为 .jar 文件')
-
-    # 计算本地文件 sha256
-    local_sha256 = _sha256_file(local_path)
-
-    cluster = _get_cluster_config(target['cluster_name'])
     auth_err, auth_code = AuthorizationService.require_namespace_access(
         current_user, target['cluster_name'], target['namespace'])
     if auth_err:
         return _error(auth_err['error'], auth_code)
-
-    from backend import KubectlExecutor
-    runner = KubectlExecutor(kubeconfig=cluster.get('kubeconfig', ''), context=cluster.get('context', ''))
-
-    install_dir = str(Path(install_path).parent).replace('\\', '/')
-
-    # 1. 创建目标目录
-    rc_mkdir, out_mkdir, err_mkdir = runner.exec_pod(
-        target['namespace'], target['pod_name'], _target_container_name(target),
-        f'mkdir -p {_safe_pod_path(install_dir)}', timeout=30
-    )
-    if rc_mkdir != 0:
-        _record_distribution(
-            package_id, target, install_path, local_sha256,
-            'failed', f'创建 Pod 目录失败: {err_mkdir or out_mkdir}',
-            err_mkdir or '',
-            package_name=row.get('name', ''),
-            artifact_id=artifact_id,
+    try:
+        result = tool_distribution_gateway.ensure_single(
+            tool_row=row, cluster=target['cluster_name'], namespace=target['namespace'],
+            pod=target['pod_name'], container=_target_container_name(target),
+            install_path=install_path, artifact_id=artifact_id, artifact_system=artifact_system,
+            strategy='manual', actor=current_user,
         )
-        return _error(f'创建 Pod 目录失败: {err_mkdir or out_mkdir}', 500)
+    except Exception as exc:
+        log.exception('Tool package distribution failed: %s', package_id)
+        _record_tool_distribution(row, target, install_path, 'failed', '分发失败',
+                                  str(exc), artifact_system, artifact_id=artifact_id)
+        return _error('工具包分发失败，请检查 Pod 连接', 500)
+    ok = result['status'] == 'success'
+    return jsonify({**result, 'ok': ok, 'target': target, 'stdout': '',
+                    'stderr': result.get('error_message', '')})
 
-    # 2. 复制文件到 Pod
-    rc_cp, out_cp, err_cp = runner.cp_to_pod(
-        target['namespace'], target['pod_name'], _target_container_name(target),
-        str(local_path), install_path
-    )
-    if rc_cp != 0:
-        _record_distribution(
-            package_id, target, install_path, local_sha256,
-            'failed', f'分发文件失败: {err_cp or out_cp}',
-            err_cp or '',
-            package_name=row.get('name', ''),
-            artifact_id=artifact_id,
-        )
-        return _error(f'分发文件失败: {err_cp or out_cp}', 500)
-
-    # 3. 校验 Pod 内文件
-    rc_check, out_check, err_check = runner.exec_pod(
-        target['namespace'], target['pod_name'], _target_container_name(target),
-        f'ls -lh {_safe_pod_path(install_path)} && (sha256sum {_safe_pod_path(install_path)} 2>/dev/null || true)',
-        timeout=30,
-    )
-
-    # 解析 Pod 校验结果
-    pod_sha256 = ''
-    pod_file_size = ''
-    pod_check_status = 'unknown'
-    if rc_check == 0 and out_check:
-        lines = out_check.strip().split('\n')
-        for line in lines:
-            if 'sha256sum' in line.lower() or len(line.strip()) == 64:
-                # 可能是 sha256 输出
-                parts = line.strip().split()
-                if len(parts) >= 1 and len(parts[0]) == 64:
-                    pod_sha256 = parts[0]
-                    pod_check_status = 'verified'
-                    break
-            if line and not line.startswith('ls '):
-                pod_file_size = line
-                pod_check_status = 'exists'
-
-    # 记录分发历史
-    distribution_status = 'success' if rc_check == 0 else 'failed'
-    error_msg = '' if rc_check == 0 else (err_check or out_check or 'Pod 内文件校验失败')
-    stderr = '\n'.join(x for x in (err_mkdir, err_cp, err_check) if x)
-
-    _record_distribution(
-        package_id, target, install_path, local_sha256,
-        distribution_status, error_msg, stderr,
-        pod_sha256, pod_file_size, pod_check_status,
-        package_name=row.get('name', ''),
-        artifact_id=artifact_id,
-    )
-
-    # 审计日志已在 _record_distribution 中记录
-
-    # 返回标准化结果
-    return jsonify({
-        'ok': rc_check == 0,
-        'package_id': package_id,
-        'target': target,
-        'install_path': install_path,
-        'local_sha256': local_sha256,
-        'pod_sha256': pod_sha256,
-        'pod_file_size': pod_file_size,
-        'pod_check_status': pod_check_status,
-        'sha256_match': local_sha256 == pod_sha256 if pod_sha256 else None,
-        'stdout': '\n'.join(x for x in (out_mkdir, out_cp, out_check) if x),
-        'stderr': stderr,
-        'error_message': error_msg,
-    })
 
 
 def _record_distribution(
@@ -5699,14 +5742,15 @@ def _tool_package_distribution_status(
     local_sha = (distribution.get('local_sha256') or '').strip()
     pod_sha = (distribution.get('pod_sha256') or '').strip()
     sha_mismatch = (
-        bool(expected_sha and local_sha and expected_sha != local_sha)
+        not local_sha or not pod_sha or local_sha != pod_sha
+        or bool(expected_sha and local_sha and expected_sha != local_sha)
         or bool(expected_sha and pod_sha and expected_sha != pod_sha)
     )
     result.update({
         'distribution': dict(distribution),
         'local_sha256': local_sha,
         'pod_sha256': pod_sha,
-        'sha256_match': False if sha_mismatch else (True if expected_sha and (local_sha or pod_sha) else None),
+        'sha256_match': not sha_mismatch,
         'status': 'sha256_mismatch' if sha_mismatch else 'ready',
         'message': '目标 Pod 工具 sha256 不一致，请重新分发' if sha_mismatch else '工具包已分发，可创建并执行任务',
     })
@@ -6046,31 +6090,6 @@ def batch_distribute():
             'skipped': skipped_count,
         }
     })
-
-
-def _do_distribute(tool_row, cluster, namespace, pod, container, install_path, artifact_system: str = ''):
-    """执行单次分发（从现有 distribute 逻辑提取）"""
-    install_path = _validate_tool_install_path(install_path)
-    local_path = _resolve_distribution_file_path(tool_row, artifact_system)
-    if not local_path or not local_path.exists():
-        raise ValueError(f"工具文件不存在: {tool_row.get('file_path', '')}")
-
-    cluster_cfg = _get_cluster_config(cluster)
-    from backend import KubectlExecutor
-    runner = KubectlExecutor(kubeconfig=cluster_cfg.get('kubeconfig', ''), context=cluster_cfg.get('context', ''))
-    install_dir = str(Path(install_path).parent).replace('\\', '/')
-
-    # 先在 Pod 内创建目录；kubectl cp 的目标只允许 pod:path 或 namespace/pod:path，不能拼接集群名。
-    rc_mkdir, out_mkdir, err_mkdir = runner.exec_pod(
-        namespace, pod, container,
-        f'mkdir -p {_safe_pod_path(install_dir)}', timeout=30,
-    )
-    if rc_mkdir != 0:
-        raise RuntimeError(f"创建 Pod 目录失败: {err_mkdir or out_mkdir}")
-
-    rc_cp, out_cp, err_cp = runner.cp_to_pod(namespace, pod, container, str(local_path), install_path)
-    if rc_cp != 0:
-        raise RuntimeError(f"kubectl cp 失败: {err_cp or out_cp}")
 
 
 @task_bp.route('/arthas/source-upload', methods=['POST'])
@@ -7086,28 +7105,43 @@ def _run_due_schedules_once() -> int:
 
 
 def _scheduler_loop():
+    global _scheduler_last_success
+    failed = False
     _sched_log.info('任务调度器启动，轮询间隔 %ss', _SCHEDULER_POLL_SECONDS)
     while True:
         try:
             fired = _run_due_schedules_once()
+            _scheduler_last_success = time.monotonic()
+            if failed:
+                _sched_log.info('调度轮询已恢复')
+                failed = False
             if fired:
                 _sched_log.info('本轮触发 %s 个调度', fired)
         except Exception as exc:
-            _sched_log.error('调度轮询异常: %s', exc)
+            if not failed:
+                _sched_log.error('调度轮询异常: %s', exc)
+                failed = True
         time.sleep(_SCHEDULER_POLL_SECONDS)
 
 
 def start_task_scheduler():
     """启动后台调度线程（幂等，多次调用无副作用）。"""
-    global _SCHEDULER_STARTED
+    global _SCHEDULER_STARTED, _scheduler_thread, _scheduler_last_success
     with _SCHEDULER_LOCK:
         if _SCHEDULER_STARTED:
             return
+        # Enable WAL once before the first poll and recovery race for a fresh database.
+        with db.connection() as connection:
+            if connection.execute("PRAGMA journal_mode").fetchone()[0].lower() != "wal":
+                raise RuntimeError("database_wal_unavailable")
+        _recovery_finished.clear()
         thread = threading.Thread(
             target=_scheduler_loop,
             name='task-scheduler',
             daemon=True,
         )
+        _scheduler_thread = thread
+        _scheduler_last_success = time.monotonic()  # First poll grace period.
         thread.start()
         _SCHEDULER_STARTED = True
         _sched_log.info('任务调度线程已启动 (daemon=True)')
@@ -7120,10 +7154,23 @@ def start_task_scheduler():
 
 
 def _reconcile_profiler_runs_on_startup() -> None:
+    global _recovery_problem
     try:
-        reconcile_profiler_runs()
-    except Exception:
-        _sched_log.error('Profiler completion reconciliation failed during startup', exc_info=True)
+        for delay in (0, 1, 3):
+            if delay:
+                time.sleep(delay)
+            try:
+                result = reconcile_profiler_runs()
+            except Exception:
+                _recovery_problem = 'sampling_recovery_failed'
+                if delay == 3:
+                    _sched_log.exception('启动时采样任务核对失败')
+                continue
+            _recovery_problem = 'sampling_recovery_failed' if result['failed'] else None
+            if not _recovery_problem:
+                return
+    finally:
+        _recovery_finished.set()
 
 
 # ═══════════════════════════════════════════════════════════════════════════════

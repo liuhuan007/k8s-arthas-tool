@@ -19,7 +19,7 @@ def client(conformant_database):
 def _login(client):
     return client.post(
         "/api/auth/login",
-        json={"username": "admin", "password": "phase65-test-admin-password"},
+        json={"username": "admin", "password": "test-admin-password"},
     )
 
 

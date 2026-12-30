@@ -578,7 +578,7 @@ PageLoader.loadScripts([
   'js/core/auth.js',
   'js/core/utils.js',
   'js/core/connection-store.js',
-  'js/core/websocket-client.js',
+  'js/core/websocket-client.js?v=20261229a',
   'js/components/conn-status-bar.js',
   'js/components/error-notification.js',
   'js/components/broadcast-channel-manager.js',
@@ -588,7 +588,8 @@ PageLoader.loadScripts([
   'js/components/toolbox.js',
   'js/components/scheduler-wizard.js',
   'js/components/task-center.js',
-  'js/layout-loader.js'
+  'js/core/runtime-health.js?v=20261228b',
+  'js/layout-loader.js?v=20261228a'
 ]).then(function() {
   function hardenTaskSearchAutofill() {
     document.querySelectorAll('input[type=search][data-form-type="other"]').forEach(function(input) {
@@ -607,7 +608,7 @@ PageLoader.loadScripts([
       }
     });
   }
-  if (typeof checkServerHealth === 'function') checkServerHealth();
+  startHealthPolling();
   if (typeof initUserDisplay === 'function') initUserDisplay();
   if (typeof highlightActiveNav === 'function') highlightActiveNav('task-center');
   if (typeof loadExternalLinks === 'function') loadExternalLinks();

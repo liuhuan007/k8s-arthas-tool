@@ -30,6 +30,7 @@ from backend.app_context import (
     save_arthas_command,
 )
 from services.authorization_service import AuthorizationService
+from services.connection_recovery_service import SAMPLING_BUSY, delete_idle_connection
 from services.audit_service import AuditService
 from services.agent_harness.entry_safety import gone_response
 
@@ -179,9 +180,9 @@ def arthas_disconnect():
     if get_connection_entry(conn_id):
         if not check_conn_owner(conn_id):
             return jsonify({"state": "FAILED", "message": "无权操作此连接"}), 403
+        if delete_idle_connection(db, conn_id, owner_id=None if current_user.is_admin else current_user.id) is None:
+            return jsonify(state="FAILED", message=SAMPLING_BUSY, error=SAMPLING_BUSY), 409
         unregister_connection(conn_id)
-
-        db.delete('connections', 'id = ?', (conn_id,))
 
         parts = conn_id.split('/')
         if len(parts) >= 3:

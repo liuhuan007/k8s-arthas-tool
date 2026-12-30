@@ -2,7 +2,7 @@ import json
 import threading
 import uuid
 from datetime import datetime
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 from models.db import db
 
@@ -172,6 +172,9 @@ class AgentSessionStore:
         session_id: str,
         event: AgentEvent,
         user_id: Optional[int] = None,
+        *,
+        event_id: Optional[str] = None,
+        before_insert: Optional[Callable] = None,
     ) -> Dict[str, Any]:
         if not isinstance(event, AgentEvent):
             raise ValueError("event must be an AgentEvent")
@@ -188,11 +191,15 @@ class AgentSessionStore:
                 if not session:
                     raise ValueError("session not found or not owned by user")
 
+                # Check journal-dependent invariants under the same write transaction.
+                if before_insert is not None:
+                    before_insert(connection)
+
                 sequence_no = connection.execute(
                     "SELECT COALESCE(MAX(sequence_no), 0) + 1 FROM agent_events WHERE session_id = ?",
                     (session_id,),
                 ).fetchone()[0]
-                event_id = uuid.uuid4().hex
+                event_id = event_id or uuid.uuid4().hex
                 payload = dict(event.payload or {})
                 if event.event_type in {"analysis", "role_result"}:
                     safe_payload = sanitize_model_analysis(payload)

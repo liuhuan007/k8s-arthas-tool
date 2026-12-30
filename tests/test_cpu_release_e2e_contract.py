@@ -6,6 +6,7 @@ bundle handling. They are not evidence that the protected real G5 gate passed.
 
 from __future__ import annotations
 
+import hashlib
 import json
 from pathlib import Path
 import subprocess
@@ -25,6 +26,17 @@ from tools.run_cpu_release_e2e import (
 from tools.run_cpu_release_e2e import _has_enabled_model_config
 
 
+PROFILE = b"java/lang/Thread.run;com/example/HotCpuApplication.spinCpu 100\n"
+
+
+TARGET = {
+    "pod_name": "cpu-hotspot-0",
+    "cluster_name": "platform-cluster",
+    "namespace": "e2e",
+    "container_name": "cpu-hotspot",
+}
+
+
 class FakeApi:
     """Deterministic public-API transport for harness contract tests."""
 
@@ -35,7 +47,7 @@ class FakeApi:
         model_configs: list[dict] | None = None,
         generation_mode: str = "model_gateway",
         report_version: int = 1,
-        report_fact_text: str = "com.example.phase65.HotCpuApplication.spinCpu is hot",
+        report_fact_text: str = "com.example.HotCpuApplication.spinCpu is hot",
     ) -> None:
         self.model_configs = (
             [{"id": 1, "is_enabled": 1}] if model_configs is None else model_configs
@@ -77,6 +89,7 @@ class FakeApi:
         if path.endswith("/plan"):
             return {
                 "success": True,
+                "scope": {"runtime_target": dict(TARGET)},
                 "plan": {"plan_id": "plan-1", "steps": self.actions},
                 "pending_confirmation": {
                     "status": "needs_confirmation",
@@ -109,19 +122,28 @@ class FakeApi:
                     ],
                     {
                         "evidence_id": "evidence-profiler",
+                        "target_snapshot": dict(TARGET),
                         "run_id": "run-profiler",
                         "source_ref": "task-run:run-profiler",
+                        "status": "success",
                         "attributes": {
+                            "headline_total_samples": 100,
+                            "headline_stack_count": 1,
+                            "headline_top_self_method": "com/example/HotCpuApplication.spinCpu",
+                            "headline_top_self_percent": 100.0,
+                            "headline_unresolved_percent": 0.0,
                             "artifact_refs": [
                                 {
                                     "artifact_id": "artifact-1",
+                                    "sha256": hashlib.sha256(PROFILE).hexdigest(),
+                                    "size": len(PROFILE),
                                     "type": "profiler_artifact",
                                     "format": "collapsed",
                                     "path": "data/profiler/run-profiler/cpu-profile.collapsed",
                                 }
                             ]
                         },
-                        "summary": "com.example.phase65.HotCpuApplication.spinCpu is hot",
+                        "summary": "com.example.HotCpuApplication.spinCpu is hot",
                     },
                 ],
             }
@@ -155,6 +177,12 @@ class FakeApi:
                     "CPU dominated by the predictable workload"
                 ],
                 "unresolved_items": [],
+                "supported_hypotheses": ["business_thread_hotspot"],
+                "root_causes": [{
+                    "hypothesis_id": "business_thread_hotspot", "confidence": 90,
+                    "evidence_ids": ["evidence-profiler"], "supporting_evidence_ids": ["evidence-profiler"],
+                    "contradicting_evidence_ids": [],
+                }],
                 "evidence_run_ids": [
                     "run-1",
                     "run-2",
@@ -182,7 +210,7 @@ class FakeApi:
             return {
                 "success": True,
                 "candidates": {
-                    "path": "data/memory/services/phase65/candidates.md",
+                    "path": "data/memory/services/candidates.md",
                     "candidate_ids": ["memory-candidate-1"],
                     "candidates": [
                         {
@@ -199,10 +227,19 @@ class FakeApi:
     def download(self, path: str, destination: Path) -> None:
         assert path == "/api/profile/profiler-task-1/download"
         destination.parent.mkdir(parents=True, exist_ok=True)
-        destination.write_text(
-            "java/lang/Thread.run;com/example/phase65/HotCpuApplication.spinCpu 100\n",
-            encoding="utf-8",
-        )
+        destination.write_bytes(PROFILE)
+
+
+@pytest.mark.parametrize(("count", "share", "leading", "passes"), [
+    (19, 100, True, False), (100, 19, True, False), (100, 20, True, True), (200, 35, False, False),
+])
+def test_release_requires_a_supported_leading_hotspot(count, share, leading, passes):
+    from tools.run_cpu_release_e2e import _hot_method_in_facts
+    ranking = [{"method": "orders/Service.spin", "percent": share}]
+    if not leading:
+        ranking.insert(0, {"method": "orders/Service.other", "percent": 60})
+    facts = {"total_samples": count, "top_self_methods": ranking}
+    assert _hot_method_in_facts(facts, r"orders[.]Service[.]spin") is passes
 
 
 class FakeKubectl:
@@ -213,32 +250,132 @@ class FakeKubectl:
             payload = {
                 "items": [
                     {
-                        "metadata": {"name": "phase65-cpu-hotspot-0"},
-                        "status": {"conditions": [{"type": "Ready", "status": "True"}]},
+                        "metadata": {"name": TARGET["pod_name"], "uid": "uid-1", "namespace": TARGET["namespace"]},
+                        "spec": {"containers": [{"name": "cpu-hotspot", "image": "registry.invalid/hot:1"}]},
+                        "status": {
+                            "phase": "Running",
+                            "conditions": [{"type": "Ready", "status": "True"}],
+                            "containerStatuses": [
+                                {"name": "cpu-hotspot", "containerID": "container-1", "ready": True}
+                            ],
+                        },
                     }
                 ]
             }
             return subprocess.CompletedProcess(arguments, 0, json.dumps(payload), "")
         if "exec" in arguments:
-            return subprocess.CompletedProcess(arguments, 0, "java -jar /app/cpu-hotspot.jar\n", "")
+            return subprocess.CompletedProcess(arguments, 0, "11 2906890263\n", "")
         return subprocess.CompletedProcess(arguments, 1, "", "unsupported")
 
 
 def _config(tmp_path: Path, **overrides: Any) -> HarnessConfig:
     values: dict[str, Any] = {
-        "base_url": "https://phase65.example.invalid",
+        "base_url": "https://example.invalid",
         "username": "release-operator",
         "password": "protected-value",
-        "kube_context": "phase65-release-context",
-        "cluster_name": "phase65-platform-cluster",
-        "namespace": "phase65-e2e",
-        "service_name": "phase65-cpu-hotspot",
+        "kube_context": "release-context",
+        "workload_image": "registry.invalid/hot:1",
+        "cluster_name": "platform-cluster",
+        "namespace": "e2e",
+        "service_name": "cpu-hotspot",
         "container_name": "cpu-hotspot",
         "evidence_dir": tmp_path / "evidence",
         "timeout_seconds": 1,
     }
     values.update(overrides)
     return HarnessConfig(**values)
+
+
+@pytest.mark.parametrize("value", ["", ".*", "["])
+def test_invalid_hotspot_expression_blocks_before_any_call(tmp_path, value):
+    api = FakeApi()
+    result = CpuReleaseHarness(_config(tmp_path, expected_hot_method_regex=value), api, FakeKubectl()).run()
+    assert result.status == BLOCKED
+    assert not api.requests
+
+
+@pytest.mark.parametrize("value", ["", " "])
+def test_missing_cluster_context_never_uses_kubectl_default(tmp_path, value):
+    api = FakeApi()
+    result = CpuReleaseHarness(_config(tmp_path, kube_context=value), api, FakeKubectl()).run()
+    assert result.status == BLOCKED and "kube_context" in result.missing_prerequisites
+    assert not api.requests
+
+
+@pytest.mark.parametrize(("call", "output"), [
+    (1, "java -jar unrelated.jar"), (1, "1 2\n3 4"), (1, "0 1"), (1, "1 0"),
+    (2, "11 2906890264"), (2, "12 2906890263"), (3, "11 2906890264"),
+])
+def test_jvm_identity_checked_at_each_boundary(tmp_path, call, output):
+    class Replaced(FakeKubectl):
+        probes = 0
+
+        def run(self, arguments):
+            result = super().run(arguments)
+            if "exec" in arguments:
+                self.probes += 1
+                if self.probes == call:
+                    result.stdout = output
+            return result
+
+    api = FakeApi()
+    result = CpuReleaseHarness(_config(tmp_path), api, Replaced()).run()
+    assert result.status == (BLOCKED if call == 1 else FAIL)
+    assert sum(path.endswith("/confirm") for _, path, _ in api.requests) == (2 if call == 3 else 0)
+    assert not any(path.endswith("/report") for _, path, _ in api.requests)
+
+
+@pytest.mark.parametrize("image", ["", "registry.invalid/not-authorized:2"])
+def test_wrong_or_missing_image_stops_before_exec(tmp_path, image):
+    class NoExec(FakeKubectl):
+        def run(self, arguments):
+            assert "exec" not in arguments
+            return super().run(arguments)
+
+    api = FakeApi()
+    result = CpuReleaseHarness(_config(tmp_path, workload_image=image), api, NoExec()).run()
+    assert result.status == BLOCKED
+    assert not any(method == "POST" for method, _, _ in api.requests)
+
+
+@pytest.mark.parametrize("reason", ["hotspot_class_mismatch", "java_process_missing",
+                                    "java_process_not_unique", "probe_tool_missing", "java_identity_changed",
+                                    "java_identity_unreadable", "private application output"])
+def test_target_probe_only_returns_public_diagnostics(tmp_path, reason):
+    class Rejected(FakeKubectl):
+        def run(self, arguments):
+            if "exec" in arguments:
+                return subprocess.CompletedProcess(arguments, 0, reason, "private error output")
+            return super().run(arguments)
+
+    api = FakeApi()
+    result = CpuReleaseHarness(_config(tmp_path), api, Rejected()).run()
+    assert result.status == BLOCKED
+    assert result.reason_code == ("java_process_unavailable" if "private" in reason else reason)
+    assert "private" not in Path(result.manifest_path).read_text(encoding="utf-8")
+    assert not any(method == "POST" for method, _, _ in api.requests)
+
+
+def test_empty_ci_expression_defaults_to_real_method():
+    config = HarnessConfig.from_env({"E2E_EXPECTED_HOT_METHOD_REGEX": "", "CPU_E2E_WORKLOAD_IMAGE": "image:1"})
+    assert config.expected_hot_method_regex == HarnessConfig().expected_hot_method_regex
+    assert config.workload_image == "image:1"
+
+
+def test_check_target_never_starts_platform_or_issues_release_manifest(tmp_path, monkeypatch, capsys):
+    from tools import run_cpu_release_e2e as harness
+
+    config = _config(tmp_path, username="", password="", base_url="")
+    monkeypatch.setattr(harness.HarnessConfig, "from_env", lambda: config)
+    monkeypatch.setattr(harness.RealKubectl, "run", FakeKubectl.run)
+    monkeypatch.setattr(harness.shutil, "which", lambda name: name)
+    monkeypatch.setattr(harness, "ReleaseApiClient", lambda *args: pytest.fail("unexpected platform access"))
+    assert harness.main(["--check-target"]) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result["status"] == "TARGET_READY"
+    assert result["identifiers"]["java_pid"] == "11"
+    assert result["identifiers"]["start_ticks"] == "2906890263"
+    assert not result["manifest_path"] and not config.evidence_dir.exists()
 
 
 def test_config_reads_independent_cluster_name() -> None:
@@ -294,7 +431,7 @@ def test_complete_fake_flow_validates_state_machine_without_claiming_real_g5(tmp
         for method, path, payload in api.requests
         if method == "POST" and path == "/api/agent/sessions"
     )
-    assert session_request["cluster_name"] == "phase65-platform-cluster"
+    assert session_request["cluster_name"] == "platform-cluster"
     assert session_request["cluster_name"] != _config(tmp_path).kube_context
     assert sum(path.endswith("/actions/action-5/confirm") for _, path, _ in api.requests) == 2
     assert sum(path.endswith("/memory-candidates") for _, path, _ in api.requests) == 2
@@ -348,6 +485,97 @@ def test_report_hotspot_must_be_present_in_facts(tmp_path: Path) -> None:
     assert result.status == FAIL
     assert result.reason_code == "report_hotspot_facts_missing"
     assert result.failed_invariants == ["report_hotspot_facts"]
+
+
+@pytest.mark.parametrize(("change", "reason"), [
+    ("not_pending", "profiler_confirmation_missing"),
+    ("samples", "profiler_facts_mismatch"),
+    ("checksum", "profiler_artifact_mismatch"),
+    ("run_path", "profiler_artifact_mismatch"),
+    ("duplicate", "profiler_artifact_mismatch"),
+    ("unknown_source", "report_fact_evidence_missing"),
+    ("wrong_source", "report_hotspot_facts_missing"),
+    ("metadata_only", "report_hotspot_facts_missing"),
+    ("no_diagnosis", "report_hotspot_unsupported"),
+    ("no_profile_support", "report_hotspot_unsupported"),
+    ("contradiction", "report_hotspot_unsupported"),
+    ("not_supported", "report_hotspot_unsupported"),
+    ("missing_low_risk_run", "report_run_binding_invalid"),
+])
+def test_release_rejects_unrelated_profile_or_citation(tmp_path, change, reason):
+    class MismatchedApi(FakeApi):
+        def request(self, method, path, payload=None):
+            response = super().request(method, path, payload)
+            if change == "not_pending":
+                assert not path.endswith("/confirm")
+                if path.endswith("/plan"):
+                    response["pending_confirmation"] = None
+            if path.endswith("/evidence"):
+                if change == "samples":
+                    response["evidence_items"][-1]["attributes"]["headline_total_samples"] = 999
+                refs = response["evidence_items"][-1]["attributes"]["artifact_refs"]
+                if change == "checksum":
+                    refs[0]["sha256"] = "0" * 64
+                elif change == "run_path":
+                    refs[0]["path"] = "data/profiler/another-run/cpu-profile.collapsed"
+                elif change == "duplicate":
+                    refs.append(dict(refs[0]))
+            if path.endswith("/report"):
+                report = response["report"]["report_json"]
+                fact = report["facts"][0]
+                root = report["root_causes"][0]
+                if change == "no_diagnosis":
+                    report["root_causes"] = []
+                elif change == "no_profile_support":
+                    root["evidence_ids"] = root["supporting_evidence_ids"] = ["evidence-1"]
+                elif change == "contradiction":
+                    root["contradicting_evidence_ids"] = ["evidence-2"]
+                elif change == "not_supported":
+                    report["supported_hypotheses"] = []
+                elif change == "missing_low_risk_run":
+                    report["evidence_run_ids"].remove("run-2")
+                if change == "wrong_source":
+                    fact["evidence_ids"] = ["evidence-1"]
+                elif change == "unknown_source":
+                    fact["evidence_ids"].append("missing")
+                elif change == "metadata_only":
+                    fact["metadata"] = fact.pop("text")
+            assert not path.endswith("/memory-candidates")
+            return response
+
+    result = CpuReleaseHarness(_config(tmp_path), api_client=MismatchedApi(), kubectl=FakeKubectl()).run()
+    assert result.status == FAIL
+    assert result.reason_code == reason
+
+
+@pytest.mark.parametrize(("call", "field"), [(2, "uid"), (2, "containerID"), (3, "uid")])
+def test_pod_replaced_or_container_restarted(tmp_path, call, field):
+    class Replaced(FakeKubectl):
+        queries = 0
+
+        def run(self, arguments):
+            result = super().run(arguments)
+            if "get" in arguments:
+                self.queries += 1
+                if self.queries == call:
+                    data = json.loads(result.stdout)
+                    pod = data["items"][0]
+                    entry = pod["metadata"] if field == "uid" else pod["status"]["containerStatuses"][0]
+                    entry[field] = "changed"
+                    result.stdout = json.dumps(data)
+            return result
+
+    api = FakeApi()
+    result = CpuReleaseHarness(_config(tmp_path), api_client=api, kubectl=Replaced()).run()
+    assert result.reason_code == "sampling_target_changed"
+    assert sum(path.endswith("/confirm") for _, path, _ in api.requests) == (0 if call == 2 else 2)
+    assert not any(path.endswith("/report") for _, path, _ in api.requests)
+
+
+def test_release_accepts_jvm_internal_method_spelling(tmp_path):
+    api = FakeApi(report_fact_text="com/example/HotCpuApplication.spinCpu")
+    result = CpuReleaseHarness(_config(tmp_path), api_client=api, kubectl=FakeKubectl()).run()
+    assert result.status == PASS
 
 
 def test_evidence_writer_can_record_file_already_in_bundle(tmp_path: Path) -> None:

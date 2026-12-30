@@ -126,13 +126,20 @@ function selectConn(connId) {
 }
 
 // ─── 创建 Token ──────────────────────────────────────────────────
+let creatingToken = false;
 async function createToken() {
+  if (creatingToken) return;
   if (!_selectedConn) {
     showToast('请先选择一个连接', 'err');
     return;
   }
 
-  const name = document.getElementById('token-name').value.trim();
+  const input = document.getElementById('token-name');
+  const button = document.getElementById('create-token');
+  const name = input.value.trim();
+  creatingToken = true;
+  input.disabled = button.disabled = true;
+  button.textContent = '生成中…';
   try {
     const resp = await fetch(`${API}/mcp/tokens`, {
       method: 'POST',
@@ -145,8 +152,8 @@ async function createToken() {
     });
     if (resp.status === 401) { window.location.replace('/login.html'); return; }
     const data = await resp.json();
-    if (data.error) {
-      showToast(data.error, 'err');
+    if (!resp.ok || data.error || typeof data.token !== 'string' || !data.token.trim()) {
+      showToast('生成失败，请核对令牌列表后重试（HTTP ' + resp.status + '）', 'err');
       return;
     }
 
@@ -156,7 +163,11 @@ async function createToken() {
     loadTokens();
     document.getElementById('token-name').value = '';
   } catch (e) {
-    showToast('创建失败: ' + e.message, 'err');
+    showToast('生成失败，请核对令牌列表后重试', 'err');
+  } finally {
+    creatingToken = false;
+    input.disabled = button.disabled = false;
+    button.textContent = '生成 Token';
   }
 }
 
@@ -236,13 +247,17 @@ function showTokenCreated(token, name) {
 }
 
 // ─── 加载 Token 列表 ─────────────────────────────────────────────
+let tokenListRequest = 0;
 async function loadTokens() {
+  const request = ++tokenListRequest;
   const el = document.getElementById('token-list');
   try {
     const resp = await fetch(`${API}/mcp/tokens`, { credentials: 'include' });
     if (resp.status === 401) { window.location.replace('/login.html'); return; }
     const data = await resp.json();
-    _tokens = data.tokens || [];
+    if (request !== tokenListRequest) return;
+    if (!resp.ok || data.error || !Array.isArray(data.tokens)) throw new Error('token_list_unavailable');
+    _tokens = data.tokens;
 
     if (!_tokens.length) {
       el.innerHTML = '<div class="empty">暂无 Token，请先创建</div>';
@@ -257,15 +272,16 @@ async function loadTokens() {
         <span class="status ${t.is_active ? 'active' : 'inactive'}">${t.is_active ? '启用' : '禁用'}</span>
         <button class="btn btn-sm" onclick="showConfig(${t.id})" style="cursor:pointer">📋 配置</button>
         <button class="btn btn-sm" onclick="toggleToken(${t.id}, ${t.is_active})" style="cursor:pointer">${t.is_active ? '禁用' : '启用'}</button>
-        <button class="btn btn-sm btn-danger" onclick="deleteToken(${t.id})" style="cursor:pointer">删除</button>
+        <button class="btn btn-sm btn-danger" onclick="deleteToken(${t.id})">删除</button>
       </div>
     `).join('');
   } catch (e) {
-    el.innerHTML = '<div class="empty" style="color:var(--err)">加载失败</div>';
+    if (request !== tokenListRequest) return;
+    _tokens = [];
+    el.innerHTML = '<div role="alert">Token 列表加载失败 <button class="btn btn-sm" onclick="loadTokens()">重试</button></div>';
   }
 }
 
-// ─── 切换 Token 状态 ─────────────────────────────────────────────
 async function toggleToken(id, currentActive) {
   try {
     const resp = await fetch(`${API}/mcp/tokens/${id}/toggle`, {

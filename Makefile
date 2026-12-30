@@ -1,10 +1,10 @@
 PYTHON ?= python
 PYTEST ?= $(PYTHON) -m pytest
-IMAGE ?= arthas-k8s-tool:phase65
+IMAGE ?= arthas-k8s-tool:latest
 DOCKER_PORT ?= 5005
 DOCKER_SMOKE_TIMEOUT ?= 90
-DOCKER_BUILTIN_CONTAINER ?= arthas-phase65-builtin-smoke
-DOCKER_AGENTSCOPE_CONTAINER ?= arthas-phase65-agentscope-smoke
+DOCKER_BUILTIN_CONTAINER ?= arthas-builtin-smoke
+DOCKER_AGENTSCOPE_CONTAINER ?= arthas-agentscope-smoke
 # Inside release-gate the host server already owns DOCKER_PORT for browser E2E,
 # so the smoke container is published on a separate port.
 RELEASE_GATE_DOCKER_PORT ?= 5010
@@ -57,8 +57,8 @@ docker:
 
 docker-run:
 	docker run -d --name arthas-tool -p $(DOCKER_PORT):5005 \
-		-e SECRET_KEY=phase65-local-secret-key \
-		-e ADMIN_PASSWORD=phase65-local-admin-password \
+		-e SECRET_KEY=local-secret-key \
+		-e ADMIN_PASSWORD=local-admin-password \
 		-v $(CURDIR)/data:/app/data \
 		$(IMAGE)
 
@@ -67,15 +67,15 @@ docker-smoke-builtin:
 	docker run --rm $(IMAGE)-builtin python tools/check_python_runtime.py
 	docker run --rm $(IMAGE)-builtin python -c "import importlib.util; assert importlib.util.find_spec('agentscope') is None"
 	docker run --rm \
-		-e SECRET_KEY=phase65-docker-secret-key \
-		-e ADMIN_PASSWORD=phase65-docker-admin-password \
-		-e DB_FILE=/tmp/phase65-preflight.db \
-		-e OUTPUT_DIR=/tmp/phase65-profiler \
+		-e SECRET_KEY=docker-secret-key \
+		-e ADMIN_PASSWORD=docker-admin-password \
+		-e DB_FILE=/tmp/preflight.db \
+		-e OUTPUT_DIR=/tmp/profiler \
 		$(IMAGE)-builtin python tools/release_preflight.py --json
 	-docker rm -f $(DOCKER_BUILTIN_CONTAINER)
 	docker run -d --name $(DOCKER_BUILTIN_CONTAINER) -p $(DOCKER_PORT):5005 \
-		-e SECRET_KEY=phase65-docker-secret-key \
-		-e ADMIN_PASSWORD=phase65-docker-admin-password \
+		-e SECRET_KEY=docker-secret-key \
+		-e ADMIN_PASSWORD=docker-admin-password \
 		$(IMAGE)-builtin
 	$(PYTHON) -c "import json,time,urllib.request; deadline=time.monotonic()+$(DOCKER_SMOKE_TIMEOUT); last=None; code='while time.monotonic() < deadline:\n try:\n  last=json.load(urllib.request.urlopen(\"http://127.0.0.1:$(DOCKER_PORT)/api/health\", timeout=3))\n  if last.get(\"ok\") is True and last.get(\"status\")==\"ready\" and last.get(\"runtime\")==\"builtin\": break\n except Exception as error: last=str(error)\n time.sleep(1)\nelse: raise SystemExit(f\"health timeout: {last}\")'; exec(code)"
 	docker rm -f $(DOCKER_BUILTIN_CONTAINER)
@@ -85,16 +85,16 @@ docker-smoke-agentscope:
 	docker run --rm $(IMAGE)-agentscope python tools/check_python_runtime.py
 	docker run --rm $(IMAGE)-agentscope python -c "import importlib.metadata; assert importlib.metadata.version('agentscope') == '2.0.4.post1'"
 	docker run --rm \
-		-e SECRET_KEY=phase65-docker-secret-key \
-		-e ADMIN_PASSWORD=phase65-docker-admin-password \
+		-e SECRET_KEY=docker-secret-key \
+		-e ADMIN_PASSWORD=docker-admin-password \
 		-e AGENT_ROLE_RUNTIME=agentscope \
-		-e DB_FILE=/tmp/phase65-preflight.db \
-		-e OUTPUT_DIR=/tmp/phase65-profiler \
+		-e DB_FILE=/tmp/preflight.db \
+		-e OUTPUT_DIR=/tmp/profiler \
 		$(IMAGE)-agentscope python tools/release_preflight.py --json
 	-docker rm -f $(DOCKER_AGENTSCOPE_CONTAINER)
 	docker run -d --name $(DOCKER_AGENTSCOPE_CONTAINER) -p $(DOCKER_PORT):5005 \
-		-e SECRET_KEY=phase65-docker-secret-key \
-		-e ADMIN_PASSWORD=phase65-docker-admin-password \
+		-e SECRET_KEY=docker-secret-key \
+		-e ADMIN_PASSWORD=docker-admin-password \
 		-e AGENT_ROLE_RUNTIME=agentscope \
 		$(IMAGE)-agentscope
 	$(PYTHON) -c "import json,time,urllib.request; deadline=time.monotonic()+$(DOCKER_SMOKE_TIMEOUT); last=None; code='while time.monotonic() < deadline:\n try:\n  last=json.load(urllib.request.urlopen(\"http://127.0.0.1:$(DOCKER_PORT)/api/health\", timeout=3))\n  if last.get(\"ok\") is True and last.get(\"status\")==\"ready\" and last.get(\"runtime\")==\"agentscope\": break\n except Exception as error: last=str(error)\n time.sleep(1)\nelse: raise SystemExit(f\"health timeout: {last}\")'; exec(code)"

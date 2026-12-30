@@ -184,7 +184,7 @@
             <!-- Filters -->
             <div class="filter-bar">
                 <form action="#" autocomplete="off" style="display:contents" onsubmit="return false">
-                    <input type="search" class="fi search-input" id="searchInput" name="" placeholder="搜索 Skill 名称/描述..." inputmode="search" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" data-lpignore="true" data-1p-ignore="true" data-bwignore="true" data-form-type="other" onkeyup="onSearchKeyup(event)">
+                    <input type="search" class="fi search-input" id="searchInput" name="" placeholder="搜索 Skill 名称/描述..." inputmode="search" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" data-lpignore="true" data-1p-ignore="true" data-bwignore="true" data-form-type="other" oninput="scheduleSkillSearch()" onkeydown="onSearchKeyup(event)">
                 </form>
                 <select class="fs" id="filterCategory" onchange="loadSkills()">
                     <option value="">所有分类</option>
@@ -304,18 +304,18 @@
     </div>
 
     <!-- 创建 Skill 模态框 -->
-    <div class="modal-bg" id="createModal">
+    <div class="modal-bg" id="createModal" role="dialog" aria-modal="true" aria-labelledby="createTitle">
         <div class="modal wide">
-            <div class="mhd"><span class="m-tt">创建 Skill</span><button class="m-cl" onclick="closeModal('createModal')">✕</button></div>
+            <div class="mhd"><span class="m-tt" id="createTitle">创建 Skill</span><button class="m-cl" aria-label="关闭创建窗口" onclick="closeModal('createModal')">✕</button></div>
             <div class="mbd">
-                <div class="fg"><label class="fl">名称 *</label><input class="fi" id="createName" placeholder="Skill 名称"></div>
+                <div class="fg"><label class="fl" for="createName">名称 *</label><input class="fi" id="createName" placeholder="Skill 名称"></div>
                 <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px">
-                    <div class="fg"><label class="fl">分类</label><select class="fs" id="createCategory"><option value="quick">快速诊断</option><option value="tool">工具</option><option value="scenario">场景方案</option><option value="ai">智能诊断</option></select></div>
-                    <div class="fg"><label class="fl">等级</label><select class="fs" id="createLevel"><option value="1">Level 1 - 基础</option><option value="2">Level 2 - 标准</option><option value="3">Level 3 - 高级</option><option value="4">Level 4 - 智能</option></select></div>
+                    <div class="fg"><label class="fl" for="createCategory">分类</label><select class="fs" id="createCategory"><option value="quick">快速诊断</option><option value="tool">工具</option><option value="scenario">场景方案</option><option value="ai">智能诊断</option></select></div>
+                    <div class="fg"><label class="fl" for="createLevel">等级</label><select class="fs" id="createLevel"><option value="1">Level 1 - 基础</option><option value="2">Level 2 - 标准</option><option value="3">Level 3 - 高级</option><option value="4">Level 4 - 智能</option></select></div>
                 </div>
-                <div class="fg"><label class="fl">描述</label><textarea class="ft" id="createDescription" placeholder="Skill 功能描述"></textarea></div>
-                <div class="fg"><label class="fl">Arthas 命令</label><input class="fi" id="createCommand" placeholder="例如: thread -n 3"></div>
-                <div class="fg"><label class="fl">版本</label><input class="fi" id="createVersion" placeholder="1.0.0" value="1.0.0"></div>
+                <div class="fg"><label class="fl" for="createDescription">描述</label><textarea class="ft" id="createDescription" placeholder="Skill 功能描述"></textarea></div>
+                <div class="fg"><label class="fl" for="createCommand">Arthas 命令</label><input class="fi" id="createCommand" placeholder="例如: thread -n 3"></div>
+                <div class="fg"><label class="fl" for="createVersion">版本</label><input class="fi" id="createVersion" placeholder="1.0.0" value="1.0.0"></div>
                 <div class="err-box" id="createError"></div>
             </div>
             <div class="mft">
@@ -391,7 +391,7 @@
         </div>
     </div>
 
-    <script src="js/skill-management.js"></script>
+    <script src="js/skill-management.js?v=20261228a"></script>
     <script src="js/skill-marketplace.js"></script>
     <script>
     function switchTab(tab) {

@@ -419,7 +419,7 @@ def test_normalized_unavailable_candidates_remain_visible_in_plan_metadata(
     },)
 
 
-def test_registered_thread_dump_is_distinct_from_its_missing_execution_adapter():
+def test_registered_thread_dump_requires_an_owned_diagnosis_session(conformant_database):
     registry = _registry()
     role = registry.get_role("thread-concurrency-role")
     option = _single_candidate(registry, role, "mcp_tool", "thread_dump")
@@ -432,7 +432,9 @@ def test_registered_thread_dump_is_distinct_from_its_missing_execution_adapter()
             {"session_id": "session-contract", "action_id": "action-contract"},
         )))
     assert result["status"] == "failed"
-    assert result["reason_code"] == "execution_adapter_missing"
+    assert result["reason_code"] == "diagnosis_access_denied"
+    from models import db
+    assert db.count("profiler_tasks") == db.count("task_logs") == 0
 
 
 def test_production_catalog_binds_declared_skills_and_tools(conformant_database):

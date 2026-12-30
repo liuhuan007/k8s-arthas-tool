@@ -181,8 +181,16 @@ const ConnectionWorkspace = (function() {
     render();
   }
 
+  function leaveMonitor() {
+    clearTimeout(monitorSnapshotTimer);
+    monitorSnapshotTimer = null;
+    monitorSnapshotKey = '';
+    if (typeof window.leaveMonitorView === 'function') window.leaveMonitorView();
+  }
+
   function render() {
     if (window.ConnectionPool && typeof ConnectionPool.isAddViewOpen === 'function' && ConnectionPool.isAddViewOpen()) {
+      leaveMonitor();
       if (typeof window.clearWorkspaceHistoryHost === 'function') window.clearWorkspaceHistoryHost();
       const emptyEl = document.getElementById('wsEmpty');
       const contentEl = document.getElementById('wsContent');
@@ -195,6 +203,7 @@ const ConnectionWorkspace = (function() {
     const emptyEl = document.getElementById('wsEmpty');
     const contentEl = document.getElementById('wsContent');
     if (!focusId || !conn) {
+      leaveMonitor();
       if (typeof window.clearWorkspaceHistoryHost === 'function') window.clearWorkspaceHistoryHost();
       if (emptyEl) emptyEl.style.display = 'flex';
       if (contentEl) contentEl.style.display = 'none';
@@ -337,6 +346,7 @@ const ConnectionWorkspace = (function() {
     const el = document.getElementById('wsBody');
     if (!el) return;
     const activeTab = resolvedTab || resolveWorkspaceTab(c, vm);
+    if (activeTab !== 'monitor') leaveMonitor();
     if (activeTab !== 'history' && typeof window.clearWorkspaceHistoryHost === 'function') {
       window.clearWorkspaceHistoryHost();
     }
@@ -352,7 +362,7 @@ const ConnectionWorkspace = (function() {
         }
       }); break;
       case 'terminal': renderLegacyFeature(el, 'panel-terminal', 'terminal'); break;
-      case 'files': renderLegacyFeature(el, 'panel-filebrowser', 'filebrowser'); break;
+      case 'files': renderLegacyFeature(el, 'panel-filebrowser', 'filebrowser', () => loadArtifacts('artifacts')); break;
       case 'history': renderWorkspaceHistory(el); break;
       case 'hotfix': renderLegacyFeature(el, 'panel-hotfix', 'hotfix'); break;
       case 'diag': renderLegacyFeature(el, 'panel-diag', 'diag'); break;

@@ -8,7 +8,7 @@
 
 **Tech Stack:** Python 3.11+、Flask、SQLite、pytest、原生 JavaScript。
 
-**Spec:** `docs/plans/2026-11-28-phase1-spec-and-acceptance.md`
+**Spec:** [`docs/plans/2026-11-28-phase1-spec-and-acceptance.md`](2026-11-28-phase1-spec-and-acceptance.md)
 
 ## Global Constraints
 
@@ -26,10 +26,10 @@
 ### Task 1: 普通 Task Center 执行自动入库适配
 
 **Files:**
-- Modify: `services/agent_harness/evidence_hub.py`
-- Modify: `services/agent_harness/evidence_collector.py`
-- Modify: `api/task_center.py`
-- Test: `tests/test_task_center_evidence_adapter.py`
+- Modify: [`services/agent_harness/evidence_hub.py`](../../services/agent_harness/evidence_hub.py)
+- Modify: [`services/agent_harness/evidence_collector.py`](../../services/agent_harness/evidence_collector.py)
+- Modify: [`api/task_center.py`](../../api/task_center.py)
+- Test: [`tests/test_task_center_evidence_adapter.py`](../../tests/test_task_center_evidence_adapter.py)
 
 **Interfaces:**
 - Consumes: `EvidenceCollector.from_task_run(run_record, action, scope, owner_id=None)`、`task_logs` 行、`DiagnosisScope.from_dict()`。
@@ -101,9 +101,9 @@ Expected: PASS。
 ### Task 2: 系统服务账户与统一主动会话授权
 
 **Files:**
-- Modify: `services/authorization_service.py`
-- Create: `services/agent_harness/proactive_access.py`
-- Test: `tests/test_proactive_access.py`
+- Modify: [`services/authorization_service.py`](../../services/authorization_service.py)
+- Create: [`services/agent_harness/proactive_access.py`](../../services/agent_harness/proactive_access.py)
+- Test: [`tests/test_proactive_access.py`](../../tests/test_proactive_access.py)
 
 **Interfaces:**
 - Consumes: `users`、`user_clusters`、`user_namespaces`、主动会话 Scope JSON。
@@ -157,12 +157,12 @@ Expected: PASS。
 ### Task 3: D6 会话系统归属、幂等与 REST/MCP 可见性
 
 **Files:**
-- Modify: `services/agent_harness/evidence_hub.py`
-- Modify: `services/agent_harness/session_store.py`
-- Modify: `services/anomaly_detector.py`
-- Test: `tests/test_evidence_hub.py`
-- Test: `tests/test_mcp_diagnosis_hub.py`
-- Test: `tests/test_agent_evidence_api.py`
+- Modify: [`services/agent_harness/evidence_hub.py`](../../services/agent_harness/evidence_hub.py)
+- Modify: [`services/agent_harness/session_store.py`](../../services/agent_harness/session_store.py)
+- Modify: [`services/anomaly_detector.py`](../../services/anomaly_detector.py)
+- Test: [`tests/test_evidence_hub.py`](../../tests/test_evidence_hub.py)
+- Test: [`tests/test_mcp_diagnosis_hub.py`](../../tests/test_mcp_diagnosis_hub.py)
+- Test: [`tests/test_agent_evidence_api.py`](../../tests/test_agent_evidence_api.py)
 
 **Interfaces:**
 - Consumes: Task 2 的 `ensure_proactive_system_user()`、`can_view_proactive_session()`。
@@ -220,7 +220,7 @@ def _get_visible_session(self, session_id: str, user_id: int) -> Dict[str, Any]:
     return self._session_store.get_session(session_id, user_id=int(user_id))
 ```
 
-`list_sessions_summary` 合并普通自有会话与可见主动会话；`get_evidence_bundle`、`ingest_analysis_feedback`、`api/agent.py` 与 `api/mcp_proxy.py` 均通过 Hub 的同一判断，禁止 API 自行按 owner 过滤。
+`list_sessions_summary` 合并普通自有会话与可见主动会话；`get_evidence_bundle`、`ingest_analysis_feedback`、[`api/agent.py`](../../api/agent.py) 与 [`api/mcp_proxy.py`](../../api/mcp_proxy.py) 均通过 Hub 的同一判断，禁止 API 自行按 owner 过滤。
 
 - [ ] **Step 5: 修改异常检测器委托**
 
@@ -234,11 +234,11 @@ Expected: PASS。
 ### Task 4: D5 Workload 解析、合并键与 900 秒冷却
 
 **Files:**
-- Create: `services/agent_harness/proactive_signal_service.py`
-- Modify: `services/anomaly_detector.py`
-- Modify: `services/agent_harness/evidence_hub.py`
-- Test: `tests/test_proactive_signal_service.py`
-- Test: `tests/test_anomaly_detection.py`
+- Create: [`services/agent_harness/proactive_signal_service.py`](../../services/agent_harness/proactive_signal_service.py)
+- Modify: [`services/anomaly_detector.py`](../../services/anomaly_detector.py)
+- Modify: [`services/agent_harness/evidence_hub.py`](../../services/agent_harness/evidence_hub.py)
+- Test: [`tests/test_proactive_signal_service.py`](../../tests/test_proactive_signal_service.py)
+- Test: [`tests/test_anomaly_detection.py`](../../tests/test_anomaly_detection.py)
 
 **Interfaces:**
 - Consumes: 异常记录中的 cluster/namespace/pod、可注入的 Kubernetes 元数据读取器。
@@ -289,11 +289,11 @@ Expected: PASS。
 ### Task 5: D1/D2 双信号源与独立证据
 
 **Files:**
-- Create: `services/agent_harness/proactive_signal_service.py`
-- Modify: `services/agent_harness/evidence_hub.py`
-- Modify: `services/anomaly_detector.py`
-- Test: `tests/test_proactive_signal_service.py`
-- Test: `tests/test_evidence_hub.py`
+- Create: [`services/agent_harness/proactive_signal_service.py`](../../services/agent_harness/proactive_signal_service.py)
+- Modify: [`services/agent_harness/evidence_hub.py`](../../services/agent_harness/evidence_hub.py)
+- Modify: [`services/anomaly_detector.py`](../../services/anomaly_detector.py)
+- Test: [`tests/test_proactive_signal_service.py`](../../tests/test_proactive_signal_service.py)
+- Test: [`tests/test_evidence_hub.py`](../../tests/test_evidence_hub.py)
 
 **Interfaces:**
 - Consumes: Kubernetes Event JSON、Pod/container status JSON、Task Center `run_id`。
@@ -347,8 +347,8 @@ Expected: PASS。
 ### Task 6: 热更新确认旁路收敛
 
 **Files:**
-- Modify: `api/hotfix.py`
-- Test: `tests/test_hotfix_confirmation.py`
+- Modify: [`api/hotfix.py`](../../api/hotfix.py)
+- Test: [`tests/test_hotfix_confirmation.py`](../../tests/test_hotfix_confirmation.py)
 
 **Interfaces:**
 - Consumes: 既有 SafetyGate、ActionExecutor、Task Center 运行入口。
@@ -387,7 +387,7 @@ Expected: PASS。
 
 **Files:**
 - Verify: 所有本轮修改的 `.py` 与 `.js` 文件。
-- Verify: `docs/plans/2026-11-28-phase1-spec-and-acceptance.md` 与本计划。
+- Verify: [`docs/plans/2026-11-28-phase1-spec-and-acceptance.md`](2026-11-28-phase1-spec-and-acceptance.md) 与本计划。
 
 - [ ] **Step 1: Python 语法校验**
 

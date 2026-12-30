@@ -16,12 +16,50 @@ from typing import Any, Callable, Dict, List, Optional
 
 from backend.core.profiler import ProfilerWorkflow
 from models.db import get_db
+from services.profiler_recovery import authorize_dispatch, leave_preparation, record_attempt, reserve_attempt
+from services.profiler_artifacts import content_ref, publish
 from services.run_log_store import DEFAULT_RUN_LOG_ROOT, RunLogStore, build_result_payload
 
 
 log = logging.getLogger(__name__)
 
 CompletionCallback = Callable[[str, str, Dict[str, Any], Dict[str, Any]], None]
+
+# The runtime is single-process. A task's stable Pod key spans users and connections.
+_slot_lock = threading.RLock()
+_slots = {}
+
+
+def verified_thread_facts(source):
+    return _analyze_snapshot(source.read_bytes())
+
+
+def _analyze_snapshot(data):
+    from services.evidence_parsers import analyze_thread_dump
+
+    raw = json.loads(data.decode("utf-8"))
+    if not isinstance(raw, dict) or not isinstance(raw.get("threads"), list):
+        raise ValueError("Invalid thread snapshot")
+    facts = analyze_thread_dump(raw["threads"]).to_dict()
+    if raw.get("facts") != facts:
+        raise ValueError("Invalid thread dump facts")
+    return facts
+
+
+def thread_facts_ref(run_id, facts):
+    counts = facts.get("state_counts") or {}
+    locks = facts.get("lock_contention") or []
+    if not facts.get("thread_count"):
+        raise ValueError("Empty thread snapshot")
+    return {
+        "artifact_type": "thread_dump_facts",
+        "path": f"data/profiler/{run_id}/threads.json",
+        "format": "json",
+        "headline_thread_count": int(facts["thread_count"]),
+        "headline_blocked_count": int(counts.get("BLOCKED") or 0),
+        "headline_deadlock_count": int(facts.get("deadlock_count") or 0),
+        "headline_top_blocked_lock": str(locks[0].get("lock") or "") if locks else "",
+    }
 
 
 class ProfilerService:
@@ -39,6 +77,7 @@ class ProfilerService:
         self._running_threads: Dict[str, threading.Thread] = {}
         self._sampling_started_at: Dict[str, str] = {}
         self._state_lock = threading.RLock()
+        self._active_tasks = {}
 
     def create_task(
         self,
@@ -61,10 +100,18 @@ class ProfilerService:
             bound_run_id = RunLogStore.validate_run_id(run_id)
 
         target = getattr(connection, "target", None)
-        parts = connection_key.split("/")
-        cluster_name = getattr(target, "cluster_name", "") or (parts[0] if parts else "")
-        namespace = getattr(target, "namespace", "") or (parts[1] if len(parts) > 1 else "default")
-        pod_name = getattr(target, "pod_name", "") or (parts[2] if len(parts) > 2 else "")
+        if target is None:
+            # Opaque IDs do not encode cluster/namespace/pod. Use the registered target.
+            target = self.db.fetch_one(
+                "SELECT cluster_name, namespace, pod_name FROM connections WHERE id = ?",
+                (connection_key,),
+            )
+            if not target:
+                raise ValueError("sampling_target_missing")
+        lookup = target.get if isinstance(target, dict) else lambda field: getattr(target, field, None)
+        cluster_name, namespace, pod_name = map(lookup, ("cluster_name", "namespace", "pod_name"))
+        if not all((cluster_name, namespace, pod_name)):
+            raise ValueError("sampling_target_missing")
         task_id = f"prof-{uuid.uuid4().hex[:8]}"
         now_ts = self._now_text()
         self.db.insert(
@@ -105,7 +152,13 @@ class ProfilerService:
         duration: int,
         *,
         bound_run: bool = False,
+        attempt=None,
+        connection=None,
     ) -> None:
+        # Preparation logs are visible in the workflow snapshot. A late worker must
+        # not overwrite progress on another attempt before it owns dispatch.
+        if attempt and attempt.get("_prepare"):
+            return
         try:
             message = str(entry.get("message") or "")
             progress = 0
@@ -120,65 +173,122 @@ class ProfilerService:
             }
             if progress:
                 update_data["progress"] = progress
+            if entry.get("sampling_started") or entry.get("sampling_acknowledged"):
+                if attempt and not attempt.get("_verified") and attempt.get("mode") in ("cpu", "profiler"):
+                    identity = entry.get("sampling_identity") or connection.profiler_identity()
+                    if identity:
+                        record_attempt(self.db, attempt, identity)
+                        attempt["_verified"] = identity
             if entry.get("sampling_started"):
                 with self._state_lock:
                     self._sampling_started_at.setdefault(task_id, str(now_ts))
             self.db.update("profiler_tasks", update_data, "id = ?", (task_id,))
         except Exception:
-            log.debug("Unable to synchronize profiler progress: task_id=%s", task_id, exc_info=True)
+            if entry.get("sampling_started") or entry.get("sampling_acknowledged"):
+                log.warning("Unable to record sampling identity: task_id=%s", task_id, exc_info=True)
+            else:
+                log.debug("Unable to synchronize profiler progress: task_id=%s", task_id, exc_info=True)
 
-    def start_task(
-        self,
-        task_id: str,
-        conn_obj=None,
-        *,
-        completion_callback: Optional[CompletionCallback] = None,
-    ) -> Dict[str, Any]:
+    def start_task(self, task_id, conn_obj=None, *, completion_callback=None):
+        if conn_obj is None:
+            # Legacy callers supply opaque connection IDs. Resolve outside the
+            # slot lock, then reserve by the actual target just like bound runs.
+            from api import get_connection_by_id
+
+            row = self.db.fetch_one("SELECT connection_id, run_id FROM profiler_tasks WHERE id = ?", (task_id,))
+            if not row:
+                return {"success": False, "message": "Profiler task does not exist"}
+            if row.get("run_id"):
+                return {"success": False, "message": "governed_execution_required"}
+            conn_obj = get_connection_by_id(row["connection_id"])
+            if conn_obj is None:
+                return {"success": False, "message": "resolved profiler connection is unavailable"}
+        with _slot_lock:
+            return self._reserve_task(task_id, conn_obj, completion_callback)
+
+    def _reserve_task(self, task_id, conn_obj, completion_callback):
         task = self.db.fetch_one("SELECT * FROM profiler_tasks WHERE id = ?", (task_id,))
         if not task:
-            return {"success": False, "message": f"Profiler task {task_id} does not exist"}
+            return {"success": False, "message": "Profiler task does not exist"}
+        if task.get("run_id") and (not completion_callback or task["status"] != "pending"):
+            return {"success": False, "message": "governed_execution_required"}
+        target = getattr(conn_obj, "target", None)
+        fields = ("cluster_name", "namespace", "pod_name")
+        key = tuple(getattr(target, k, None) or task.get(k) or "" for k in fields)
+        if any(task.get(field) and task[field] != value for field, value in zip(fields, key)):
+            return {"success": False, "message": "sampling_target_changed"}
+        if not all(key):
+            return {"success": False, "message": "sampling_target_missing"}
+        from services.runtime_health import storage_problem
+        problem = "sampling_busy" if key in _slots else storage_problem(self.output_root, "output")
         if task["status"] not in ("pending", "stopped", "failed"):
             return {
                 "success": False,
                 "message": f"Profiler task status {task['status']} cannot be started",
             }
 
+        if not problem:
+            problem = reserve_attempt(self.db, task, key, self._now_text())
+            if problem == "sampling_target_changed":
+                return {"success": False, "message": problem}
+        if problem:
+            if task.get("status") == "pending":
+                self.db.update("profiler_tasks", {"status": "failed", "message": problem,
+                               "updated_at": self._now_text()}, "id = ? AND status = 'pending'", (task_id,))
+            return {"success": False, "status": "failed", "message": problem}
+        _slots[key] = task_id
+        task["_slot"] = key
+        task["_cancel"] = threading.Event()
+        if not hasattr(self, "_active_tasks"):
+            self._active_tasks = {}
+        self._active_tasks[task_id] = task
+        try:
+            result = self._start_reserved(task_id, task, conn_obj, completion_callback)
+        except Exception:
+            self._release_slot(task)
+            raise
+        if not result["success"]:
+            self._release_slot(task)
+        return result
+
+    def _release_slot(self, task):
+        with _slot_lock:
+            if self._active_tasks.get(task["id"]) is task:
+                self._active_tasks.pop(task["id"])
+                _slots.pop(task["_slot"], None)
+
+    def _finish_failure(self, task_id, task, terminal, message):
+        if task.get("_prepare"):
+            return leave_preparation(self.db, task, terminal, message)
         self.db.update(
             "profiler_tasks",
-            {
-                "status": "running",
-                "progress": 0,
-                "message": "CPU profiler sampling started",
-                "updated_at": self._now_text(),
-            },
-            "id = ?",
-            (task_id,),
+            {"status": terminal, "message": message, "updated_at": self._now_text()},
+            "id = ?", (task_id,),
         )
+        return True
 
-        thread = threading.Thread(
-            target=self._run_task,
-            args=(task_id, dict(task), conn_obj, completion_callback),
-            daemon=True,
-            name=f"profiler-{task_id}",
-        )
-        with self._state_lock:
-            self._sampling_started_at.pop(task_id, None)
-            self._running_threads[task_id] = thread
+    def _start_reserved(
+        self,
+        task_id: str,
+        task: Dict[str, Any],
+        conn_obj=None,
+        completion_callback: Optional[CompletionCallback] = None,
+    ) -> Dict[str, Any]:
         try:
+            thread = threading.Thread(
+                target=self._run_task,
+                args=(task_id, task, conn_obj, completion_callback),
+                daemon=True,
+                name=f"profiler-{task_id}",
+            )
+            with self._state_lock:
+                self._sampling_started_at.pop(task_id, None)
+                self._running_threads[task_id] = thread
             thread.start()
         except Exception:
             with self._state_lock:
                 self._running_threads.pop(task_id, None)
-            self.db.update(
-                "profiler_tasks",
-                {
-                    "status": "failed",
-                    "message": "CPU profiler worker failed to start",
-                    "updated_at": self._now_text(),
-                },
-                "id = ?",
-                (task_id,),
-            )
+            self._finish_failure(task_id, task, "failed", "CPU profiler worker failed to start")
             return {
                 "success": False,
                 "status": "failed",
@@ -186,9 +296,6 @@ class ProfilerService:
                 "task_id": task_id,
                 "run_id": task.get("run_id") or "",
             }
-
-        if not task.get("run_id"):
-            self._start_legacy_watchdog(task_id, dict(task))
 
         return {
             "success": True,
@@ -207,7 +314,17 @@ class ProfilerService:
     ) -> None:
         started = time.monotonic()
         workflow = None
+        timer = None
+        is_dump = task.get("mode") == "threaddump"
+        label = "Thread dump" if is_dump else "CPU profiler"
+        command = "mcp:thread_dump" if is_dump else "mcp:profiler_cpu"
+        cancelled = task.get("_cancel") or threading.Event()
         try:
+            if "_slot" in task:
+                timer = threading.Timer(max(120, int(task.get("duration") or 0) * 3),
+                                        self._request_stop, args=(task_id, task, True))
+                timer.daemon = True
+                timer.start()
             if conn_obj is None:
                 from api import get_connection_by_id
 
@@ -215,7 +332,7 @@ class ProfilerService:
             if conn_obj is None:
                 raise RuntimeError("resolved profiler connection is unavailable")
 
-            duration = int(task.get("duration") or 60)
+            duration = 0 if is_dump else int(task.get("duration") or 60)
             mode = str(task.get("mode") or task.get("type") or "cpu")
             event = str(task.get("event") or mode)
             fmt = str(task.get("format") or "html")
@@ -226,12 +343,20 @@ class ProfilerService:
                     entry,
                     duration,
                     bound_run=bool(task.get("run_id")),
+                    attempt=task, connection=conn_obj,
                 ),
             )
             with self._state_lock:
                 self._running_workflows[task_id] = workflow
-
+            if cancelled.is_set():
+                raise RuntimeError("Sampling cancelled before startup")
             output_dir = self._task_output_dir(task)
+            if task.get("_prepare"):
+                if type(workflow) is ProfilerWorkflow:
+                    workflow.before_profiler_start = lambda: authorize_dispatch(self.db, task)
+                else:
+                    # Custom workflows may submit immediately on entry.
+                    authorize_dispatch(self.db, task)
             result = workflow.run(
                 duration=duration,
                 fmt=fmt,
@@ -241,7 +366,9 @@ class ProfilerService:
             )
             if not isinstance(result, dict):
                 raise RuntimeError("Profiler workflow returned an invalid result")
-            workflow_status = str(result.get("status") or "completed").lower()
+            if cancelled.is_set():
+                raise RuntimeError("Sampling cancelled")
+            workflow_status = str(result.get("status") or "").lower()
             if workflow_status not in {"completed", "success", "succeeded"}:
                 raise RuntimeError(str(result.get("message") or "Profiler workflow failed"))
 
@@ -250,19 +377,22 @@ class ProfilerService:
             if task.get("run_id"):
                 output_path, artifacts = self._normalize_bound_artifact(task, result)
                 artifacts = artifacts + self._profile_facts_artifact(task, artifacts, event)
-                artifacts = artifacts + self._thread_facts_artifact(task, result)
-            self.db.update(
-                "profiler_tasks",
-                {
-                    "status": "completed",
-                    "progress": 100,
-                    "output_path": output_path,
-                    "message": "CPU profiler completed",
-                    "updated_at": self._now_text(),
-                },
-                "id = ?",
-                (task_id,),
-            )
+                thread_refs = self._thread_facts_artifact(task, result)
+                if is_dump and not thread_refs:
+                    raise ValueError("Missing structured thread dump")
+                artifacts += thread_refs
+            else:
+                source = Path(output_path).resolve(strict=True)
+                if (not source.is_relative_to(output_dir.resolve()) or not source.is_file()
+                        or source.stat().st_size == 0):
+                    raise ValueError("Profiler did not produce a valid managed artifact")
+                output_path = str(source)
+            with _slot_lock:
+                if cancelled.is_set():
+                    raise RuntimeError("Sampling cancelled")
+                task["_finishing"] = True
+            publish(self.db, self.output_root, task, output_path, artifacts,
+                    f"{label} completed", self._now_text(), source_sha256=result.get("source_sha256"))
             completion_result = {
                 "status": "success",
                 "stdout": self._workflow_stdout(workflow, result),
@@ -270,8 +400,8 @@ class ProfilerService:
                 "exit_code": 0,
                 "duration_ms": int((time.monotonic() - started) * 1000),
                 "error_message": "",
-                "message": "CPU profiler completed",
-                "command": "mcp:profiler_cpu",
+                "message": f"{label} completed",
+                "command": command,
                 "artifacts": artifacts,
             }
             completion_result = self._persist_bound_completion_log(task, completion_result)
@@ -284,26 +414,32 @@ class ProfilerService:
                 completion_callback,
             )
         except Exception as exc:
+            if getattr(workflow, "remote_sampling_pending", False) is True:
+                log.error("Profiler remote status unknown, retaining Pod reservation: task_id=%s", task_id)
+                # Keep the durable Pod reservation until explicit remote reconciliation.
+                identity = task.get("_verified")
+                record_attempt(self.db, task, identity, unresolved=True)
+                message = "采样停止状态未知，请管理员核实原 JVM" if identity else "启动回执缺失，请人工核对迟到请求，保留占用"
+                self.db.update("profiler_tasks", {
+                    "message": message, "updated_at": self._now_text(), "output_path": None,
+                }, "id = ? AND status = 'running'", (task_id,))
+                return
             log.error("Profiler task failed: task_id=%s", task_id)
-            self.db.update(
-                "profiler_tasks",
-                {
-                    "status": "failed",
-                    "message": "CPU profiler execution failed",
-                    "updated_at": self._now_text(),
-                },
-                "id = ?",
-                (task_id,),
-            )
+            failure = "sampling_busy" if str(exc) == "sampling_busy" else f"{label} execution failed"
+            message = task.get("_stop_reason") or failure
+            terminal = "stopped" if message == "Profiler task stopped" else "failed"
+            if not self._finish_failure(task_id, task, terminal, message):
+                log.warning("Ignoring superseded profiler preparation: task_id=%s", task_id)
+                return
             completion_result = {
                 "status": "failed",
                 "stdout": self._workflow_stdout(workflow, {}),
                 "stderr": str(exc),
                 "exit_code": 1,
                 "duration_ms": int((time.monotonic() - started) * 1000),
-                "error_message": "CPU profiler execution failed",
-                "message": "CPU profiler execution failed",
-                "command": "mcp:profiler_cpu",
+                "error_message": message,
+                "message": message,
+                "command": command,
                 "artifacts": [],
             }
             completion_result = self._persist_bound_completion_log(task, completion_result)
@@ -316,9 +452,14 @@ class ProfilerService:
                 completion_callback,
             )
         finally:
-            with self._state_lock:
-                self._running_workflows.pop(task_id, None)
-                getattr(self, "_running_threads", {}).pop(task_id, None)
+            if timer:
+                timer.cancel()
+            with _slot_lock:
+                with self._state_lock:
+                    self._running_workflows.pop(task_id, None)
+                    getattr(self, "_running_threads", {}).pop(task_id, None)
+                if "_slot" in task:
+                    self._release_slot(task)
 
     def _complete_task(
         self,
@@ -332,7 +473,7 @@ class ProfilerService:
         run_id = str(task.get("run_id") or "")
         if run_id and completion_callback is not None:
             try:
-                completion_callback(run_id, task_id, dict(task), completion_result)
+                completion_callback(run_id, task_id, {k: v for k, v in task.items() if not k.startswith("_")}, completion_result)
             except Exception:
                 # exc_info matters: without it a failed completion leaves the run
                 # stuck in "running" with no diagnosable cause.
@@ -398,9 +539,14 @@ class ProfilerService:
         run_id = RunLogStore.validate_run_id(task.get("run_id"))
         run_dir = self._task_output_dir(task)
         source = Path(source_text).resolve(strict=False)
+        if not source.is_relative_to(run_dir) or source.suffix != ".json":
+            raise ValueError("thread facts path escape rejected")
         if not source.is_file():
             return []
-        destination = (run_dir / source.name).resolve(strict=False)
+        snapshot = source.read_bytes()
+        if _analyze_snapshot(snapshot) != facts:
+            raise ValueError("Thread snapshot differs from workflow result")
+        destination = (run_dir / "threads.json").resolve(strict=False)
         try:
             destination.relative_to(run_dir)
         except ValueError as exc:
@@ -408,18 +554,7 @@ class ProfilerService:
         if source != destination:
             os.replace(source, destination)
 
-        state_counts = facts.get("state_counts") or {}
-        contention = facts.get("lock_contention") or []
-        top_lock = str((contention[0] or {}).get("lock") or "") if contention else ""
-        return [{
-            "artifact_type": "thread_dump_facts",
-            "path": (self.output_relative_root / run_id / source.name).as_posix(),
-            "format": "json",
-            "headline_thread_count": int(facts.get("thread_count") or 0),
-            "headline_blocked_count": int(state_counts.get("BLOCKED") or 0),
-            "headline_deadlock_count": int(facts.get("deadlock_count") or 0),
-            "headline_top_blocked_lock": top_lock,
-        }]
+        return [{**thread_facts_ref(run_id, facts), **content_ref(snapshot)}]
 
     def _normalize_bound_artifact(
         self,
@@ -438,13 +573,17 @@ class ProfilerService:
             raise ValueError("profiler artifact path escape rejected") from exc
         if not source.is_file():
             raise FileNotFoundError(source_text)
+        if source.stat().st_size == 0:
+            raise ValueError("Profiler produced an empty artifact")
 
         pod_name = self._safe_pod_name(task.get("pod_name"))
         timestamp = datetime.now().strftime("%Y%m%d%H%M%S")
         # Derive the format from the artifact itself. It was hardcoded to html,
         # which silently renamed and mislabelled any non-html output (collapsed,
         # jfr, txt) produced on the bound run path.
-        source_format = source.suffix.lstrip(".").lower() or "html"
+        source_format = source.suffix.lstrip(".").lower()
+        if source_format not in {"collapsed", "html", "jfr", "txt", "bin"}:
+            raise ValueError("Unsupported profiler artifact format")
         final_name = f"arthas-profiler-{pod_name}-{timestamp}.{source_format}"
         destination = (run_dir / final_name).resolve(strict=False)
         try:
@@ -486,7 +625,7 @@ class ProfilerService:
         if profile is None:
             return []
 
-        from services.evidence_parsers import CpuProfileParseError, parse_collapsed_file
+        from services.evidence_parsers.cpu_profile import CpuProfileParseError, cpu_profile_headline, parse_collapsed_stacks
 
         run_id = RunLogStore.validate_run_id(task.get("run_id"))
         run_dir = self._task_output_dir(task)
@@ -496,33 +635,23 @@ class ProfilerService:
         except ValueError as exc:
             raise ValueError("profile facts source path escape rejected") from exc
 
+        data = source.read_bytes()
+        profile.update(content_ref(data))
         try:
-            facts = parse_collapsed_file(source, event=str(event or ""))
+            facts = parse_collapsed_stacks(data.decode("utf-8"), event=str(event or ""))
             payload: Dict[str, Any] = {
                 "schema": "cpu-profile-facts-v1",
                 "status": "success",
                 "facts": facts.to_dict(),
             }
-        except (CpuProfileParseError, OSError) as error:
+        except (CpuProfileParseError, UnicodeDecodeError) as error:
             payload = {
                 "schema": "cpu-profile-facts-v1",
                 "status": "corrupt",
                 "error": str(error)[:200],
             }
-            facts = None
 
-        headline: Dict[str, Any] = {}
-        if facts is not None:
-            # Headline numbers ride on the artifact so they become Evidence
-            # attributes and are correlatable without reading the sidecar.
-            top_self = facts.top_self_methods[0] if facts.top_self_methods else None
-            headline = {
-                "headline_total_samples": facts.total_samples,
-                "headline_stack_count": facts.stack_count,
-                "headline_top_self_method": top_self.method if top_self else "",
-                "headline_top_self_percent": top_self.percent if top_self else 0.0,
-                "headline_unresolved_percent": facts.unresolved_percent,
-            }
+        headline = cpu_profile_headline(payload["facts"]) if payload["status"] == "success" else {}
 
         facts_name = f"{source.stem}.facts.json"
         destination = (run_dir / facts_name).resolve(strict=False)
@@ -530,14 +659,13 @@ class ProfilerService:
             destination.relative_to(run_dir)
         except ValueError as exc:
             raise ValueError("profile facts destination escape rejected") from exc
-        destination.write_text(
-            json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")),
-            encoding="utf-8",
-        )
+        encoded = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        destination.write_bytes(encoded)
         return [{
             "artifact_type": "cpu_profile_facts",
             "path": (self.output_relative_root / run_id / facts_name).as_posix(),
             "format": "json",
+            **content_ref(encoded),
             **headline,
         }]
 
@@ -566,62 +694,42 @@ class ProfilerService:
         task = self.db.fetch_one("SELECT status FROM profiler_tasks WHERE id = ?", (task_id,))
         return bool(task and task.get("status") in {"completed", "failed", "stopped"})
 
-    def _start_legacy_watchdog(self, task_id: str, task: Dict[str, Any]) -> None:
-        timeout_seconds = max(int(task.get("duration") or 60) * 3, 120)
+    def _request_stop(self, task_id, task, timed_out=False):
+        with _slot_lock:
+            if self._active_tasks.get(task_id) is not task or task.get("_finishing"):
+                return False
+            if task["_cancel"].is_set():
+                return True
+            task["_stop_reason"] = "Profiler task timed out" if timed_out else "Profiler task stopped"
+            task["_cancel"].set()
+            with self._state_lock:
+                workflow = self._running_workflows.get(task_id)
+        if workflow is not None:
+            try:
+                workflow.cancel()
+            except Exception:
+                log.exception("Sampling cancellation failed: task_id=%s", task_id)
+        return True
 
-        def watch():
-            time.sleep(timeout_seconds)
-            current = self.db.fetch_one("SELECT status FROM profiler_tasks WHERE id = ?", (task_id,))
-            if not current or current.get("status") != "running":
-                return
-            workflow = self._running_workflows.get(task_id)
-            if workflow is not None:
-                try:
-                    workflow.cancel()
-                except Exception:
-                    pass
-            self.db.update(
-                "profiler_tasks",
-                {
-                    "status": "failed",
-                    "message": "Profiler task timed out",
-                    "updated_at": self._now_text(),
-                },
-                "id = ?",
-                (task_id,),
-            )
-            self._write_to_diagnosis_history(
-                task_id,
-                task,
-                {"message": "Profiler task timed out"},
-                "failed",
-            )
+    def owns_sampling_slot(self, task):
+        key = tuple(task.get(k) for k in ("cluster_name", "namespace", "pod_name"))
+        with _slot_lock:
+            return key in _slots or task["id"] in getattr(self, "_active_tasks", {})
 
-        threading.Thread(target=watch, daemon=True, name=f"profiler-watchdog-{task_id}").start()
+    def needs_recovery(self, task):
+        return task["status"] in ("starting", "running") and not self.owns_sampling_slot(task)
+
+    @staticmethod
+    def public_status(task):
+        # Existing polling clients keep cancellation enabled for the whole active phase.
+        return "running" if task.get("status") == "starting" else task.get("status", "pending")
 
     def stop_task(self, task_id: str) -> Dict[str, Any]:
-        task = self.db.fetch_one("SELECT * FROM profiler_tasks WHERE id = ?", (task_id,))
-        if not task:
-            return {"success": False, "message": f"Profiler task {task_id} does not exist"}
-        if task["status"] not in ("running", "starting"):
-            return {
-                "success": False,
-                "message": f"Profiler task status {task['status']} cannot be stopped",
-            }
-        workflow = self._running_workflows.get(task_id)
-        if workflow is not None:
-            workflow.cancel()
-        self.db.update(
-            "profiler_tasks",
-            {
-                "status": "stopped",
-                "message": "Profiler task stopped",
-                "updated_at": self._now_text(),
-            },
-            "id = ?",
-            (task_id,),
-        )
-        return {"success": True, "message": "Profiler task stopped"}
+        with _slot_lock:
+            task = getattr(self, "_active_tasks", {}).get(task_id)
+        if task is None or not self._request_stop(task_id, task):
+            return {"success": False, "message": "Profiler task is not running"}
+        return {"success": True, "message": "Profiler cancellation requested"}
 
     def get_task_status(self, task_id: str) -> Dict[str, Any]:
         task = self.db.fetch_one("SELECT * FROM profiler_tasks WHERE id = ?", (task_id,))
@@ -651,12 +759,16 @@ class ProfilerService:
                 "id": task["id"],
                 "run_id": task.get("run_id") or "",
                 "connection_id": task["connection_id"],
+                "cluster_name": task.get("cluster_name"),
+                "namespace": task.get("namespace"),
+                "pod_name": task.get("pod_name"),
                 "type": task["type"],
                 "mode": task.get("mode", task["type"]),
                 "event": task.get("event", ""),
                 "duration": task.get("duration", 60),
                 "format": task.get("format", ""),
-                "status": task["status"],
+                "status": self.public_status(task),
+                "recovery_required": self.needs_recovery(task),
                 "progress": task.get("progress", 0),
                 "output_path": task.get("output_path", ""),
                 "message": task.get("message", ""),
@@ -703,15 +815,14 @@ class ProfilerService:
             query += " AND user_id = ?"
             params.append(user_id)
         query += " ORDER BY created_at DESC LIMIT 50"
-        return [dict(task) for task in (self.db.fetch_all(query, tuple(params)) or [])]
+        return [dict(task, status=self.public_status(task)) for task in (self.db.fetch_all(query, tuple(params)) or [])]
 
     def delete_task(self, task_id: str) -> Dict[str, Any]:
         task = self.db.fetch_one("SELECT * FROM profiler_tasks WHERE id = ?", (task_id,))
         if not task:
             return {"success": False, "message": f"Profiler task {task_id} does not exist"}
-        if task["status"] == "running":
+        if not self.db.delete("profiler_tasks", "id = ? AND status NOT IN ('starting','running')", (task_id,)):
             return {"success": False, "message": "Profiler task is still running"}
-        self.db.delete("profiler_tasks", "id = ?", (task_id,))
         return {"success": True, "message": "Profiler task deleted"}
 
     def _write_to_diagnosis_history(
@@ -794,6 +905,7 @@ _profiler_service: Optional[ProfilerService] = None
 
 def get_profiler_service() -> ProfilerService:
     global _profiler_service
-    if _profiler_service is None:
-        _profiler_service = ProfilerService()
-    return _profiler_service
+    with _slot_lock:
+        if _profiler_service is None:
+            _profiler_service = ProfilerService()
+        return _profiler_service

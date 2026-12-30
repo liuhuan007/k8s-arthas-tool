@@ -89,21 +89,6 @@ function initUserDisplay() {
   });
 }
 
-// ── 健康检查 ─────────────────────────────────────────────────────────────────
-function checkServerHealth() {
-  fetch('/api/health').then(function(r) { return r.json(); }).then(function(d) {
-    var dot = document.getElementById('svDot');
-    var lbl = document.getElementById('svLbl');
-    if (dot) dot.className = 'dot ok';
-    if (lbl) lbl.textContent = '✅ 服务正常';
-  }).catch(function() {
-    var dot = document.getElementById('svDot');
-    var lbl = document.getElementById('svLbl');
-    if (dot) dot.className = 'dot err';
-    if (lbl) lbl.textContent = '❌ 服务不可达';
-  });
-}
-
 // ── 修改密码弹窗 ─────────────────────────────────────────────────────────────
 function openChangePasswordModal() {
   var modal = document.getElementById('pwdModal');
@@ -200,7 +185,7 @@ var LayoutLoader = {
       }
       // After auth confirmed, init UI
       initUserDisplay();
-      checkServerHealth();
+      startHealthPolling();
       highlightActiveNav(activeNavTab);
       // Load external links if available
       if (typeof loadExternalLinks === 'function') loadExternalLinks();

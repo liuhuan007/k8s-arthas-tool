@@ -12,7 +12,7 @@
 
 ## 1. 冲突背景
 
-当前 `02-connection-center.md` 中，Arthas 连接建立依赖 `kubectl port-forward` 本地进程，但项目同时存在 **Tunnel Server**（WebSocket 隧道代理）的设计意图，导致两套通道方案职责重叠、状态机冲突。
+当前 [`02-connection-center.md`](02-connection-center.md) 中，Arthas 连接建立依赖 `kubectl port-forward` 本地进程，但项目同时存在 **Tunnel Server**（WebSocket 隧道代理）的设计意图，导致两套通道方案职责重叠、状态机冲突。
 
 ```
 方案A: kubectl port-forward (P0 已采纳)
@@ -180,7 +180,7 @@
 - [x] 完成方案对比报告（v2.0）
 - [x] 确认 P0 采用方案 A（Port-Forward 模式）
 - [ ] 实现 `services/k8s_portforward.py`（K8s Port-Forward API 封装）
-- [ ] 更新 `02-connection-center.md`（明确 Port-Forward 为 P0 方案）
+- [ ] 更新 [`02-connection-center.md`](02-connection-center.md)（明确 Port-Forward 为 P0 方案）
 - [ ] Tunnel 方案（方案 D）留作对比参考，暂不落地
 - [ ] 更新 `review/architecture-review.md` 同步评审结果
 

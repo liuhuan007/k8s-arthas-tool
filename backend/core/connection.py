@@ -6,15 +6,40 @@ Arthas 连接管理 - 整合 Agent、Port-Forward、HTTP Client
     └─ ArthasConnection (扩展层)
 """
 import logging
+from contextlib import contextmanager
 import socket
 import subprocess
-import time
+import threading
 from typing import Optional, Tuple, Callable
 
 from .connection_state import ConnectionState
 
 
 log = logging.getLogger(__name__)
+
+
+def _await_forward(proc, port, remote, timeout=15):
+    """Require our kubectl to confirm the exact IPv4 binding, then keep draining stdout."""
+    if proc.stdout is None:
+        return False
+    expected = f"Forwarding from 127.0.0.1:{port} -> {remote}".encode("ascii")
+    ready = threading.Event()
+    finished = threading.Event()
+
+    def drain():
+        try:
+            with proc.stdout as stream:
+                for line in stream:
+                    if line.strip() == expected:
+                        ready.set()
+                        finished.set()
+        except OSError:
+            log.debug("Port-forward output pipe closed")
+        finally:
+            finished.set()
+
+    threading.Thread(target=drain, name=f"forward-{port}", daemon=True).start()
+    return finished.wait(timeout) and ready.is_set() and proc.poll() is None
 
 
 # ── Structured error helpers ───────────────────────────────────────────────
@@ -124,6 +149,8 @@ class ArthasConnection:
         self._pf_proc: Optional[subprocess.Popen] = None
         self.local_port: int = 0
         self.java_pid: Optional[int] = None
+        self._bound_jvm = None
+        self._transport_lock = threading.RLock()
         self.arthas_version: Optional[str] = None  # Arthas 版本号
         self.arthas_address: Optional[str] = None   # Arthas HTTP 地址
         
@@ -174,44 +201,32 @@ class ArthasConnection:
                 log.warning("port-forward terminate failed: %s", e)
 
     def _start_port_forward(self) -> Tuple[bool, str]:
-        self._stop_port_forward()
+        self._drop_transport()
         self.local_port = self._alloc_port()
-        self._pf_proc = self.executor.start_port_forward(
-            self.target.namespace,
-            self.target.pod_name,
-            self.local_port,
-            self.target.arthas_http_port,
-        )
+        port = self.local_port
+        remote = self.target.arthas_http_port
 
-        def _abort_stale_port_forward(reason: str) -> Tuple[bool, str]:
-            rc = self._pf_proc.returncode if self._pf_proc else None
-            failed_port = self.local_port
-            self._stop_port_forward()
-            self._release_port(failed_port)
-            self.local_port = 0
-            log.error("%s (rc=%s) for local port %d; port is likely held by another host process", reason, rc, failed_port)
-            return False, f"port-forward 进程已退出 (rc={rc})，{reason}，本地端口 {failed_port} 可能被其他进程占用"
+        def abort(reason):
+            self._drop_transport()
+            return False, f"port-forward 本地端口 {port} {reason}"
 
-        # Wait for TCP port to accept connections (up to 15s)
-        deadline = time.monotonic() + 15
-        while time.monotonic() < deadline:
-            if self._pf_proc.poll() is not None:
-                return _abort_stale_port_forward("kubectl exited before the port accepted connections")
-            try:
-                with socket.create_connection(("127.0.0.1", self.local_port), timeout=1):
-                    if self._pf_proc.poll() is not None:
-                        return _abort_stale_port_forward("kubectl exited; refusing a foreign listener")
-                    return True, f"port-forward 就绪: 本地:{self.local_port} → Pod:{self.target.arthas_http_port}"
-            except OSError:
-                time.sleep(0.5)
-
-        failed_port = self.local_port
-        self._stop_port_forward()
-        self._release_port(failed_port)
-        self.local_port = 0
-        return False, f"port-forward 超时，本地端口 {failed_port} 无法连接"
-
-    # ── State change callback ────────────────────────────────────────────────
+        try:
+            proc = self.executor.start_port_forward(
+                self.target.namespace, self.target.pod_name, port, remote)
+            self._pf_proc = proc
+            if proc.poll() is not None:
+                if proc.stdout is not None:
+                    proc.stdout.close()
+                return abort("进程已退出，请检查端口占用和权限")
+            if not _await_forward(proc, port, remote):
+                return abort("未收到 kubectl 监听确认，请检查转发权限和端口占用")
+            with socket.create_connection(("127.0.0.1", port), timeout=1):
+                if proc.poll() is not None:
+                    return abort("进程已退出，拒绝复用其他监听者")
+            return True, f"port-forward 就绪: 本地:{port} → Pod:{remote}"
+        except (OSError, subprocess.SubprocessError, RuntimeError):
+            log.warning("Failed to establish port-forward on %s", port, exc_info=True)
+            return abort("启动或连接失败，请检查 kubectl 及端口占用")
 
     def _notify_state_change(self, state: ConnectionState, message: str):
         """Notify state change through ConnectionStateManager and callback.
@@ -286,6 +301,107 @@ class ArthasConnection:
         return False, _generic_error(msg)
     
     def connect_arthas(self, timeout: int = 30, _reinstall_retries: int = 0) -> Tuple[bool, str]:
+        with self._transport_lock:
+            if self._bound_jvm is not None:
+                if self.ensure_jvm_transport():
+                    return True, f"Arthas 已就绪 (port {self.local_port})"
+                return False, _generic_error("目标 JVM 已变化或连接不可用，请重新选择目标")
+            return self._attach_arthas(timeout)
+
+    def _jvm_identity(self):
+        """Pod UID + PID + kernel start ticks distinguish restarts and PID reuse."""
+        try:
+            pid = int(self.java_pid or 0)
+            if pid <= 0:
+                return None
+            pod = self.executor.get_pod_json(self.target.namespace, self.target.pod_name)
+            meta = pod.get("metadata", {})
+            uid = meta.get("uid")
+            if (not uid or meta.get("deletionTimestamp") or meta.get("name") != self.target.pod_name
+                    or meta.get("namespace") != self.target.namespace
+                    or pod.get("status", {}).get("phase") != "Running"):
+                return None
+            owner = self.agent_mgr.http_owner_identity()
+            if not owner or owner[0] != pid:
+                return None
+            return uid, pid, owner[1]
+        except Exception:
+            log.warning("Unable to verify current JVM identity")
+            return None
+
+    def profiler_identity(self):
+        with self._transport_lock:
+            if not self._bound_jvm:
+                return None
+            uid, pid, started = self._bound_jvm
+            return {"pod_uid": uid, "pid": pid, "start_ticks": started,
+                    "container": self.target.container}
+
+    def matches_profiler_identity(self, identity):
+        with self._transport_lock:
+            return bool(identity and self.profiler_identity() == identity
+                        and self._jvm_identity() == self._bound_jvm)
+
+    @contextmanager
+    def pinned_sampling_transport(self, client, identity):
+        """Serialize a sampling command with disconnect. Never reconnect a writer."""
+        with self._transport_lock:
+            if (not identity or self.client is not client or not self.matches_profiler_identity(identity)
+                    or not self._pf_proc or self._pf_proc.poll() is not None):
+                raise RuntimeError("sampling_transport_changed")
+            yield
+
+    @contextmanager
+    def verified_profiler_client(self, identity):
+        """Hold the connection stable across a read-only probe, checking both ends."""
+        with self._transport_lock:
+            if (not identity or self.profiler_identity() != identity
+                    or not self.ensure_jvm_transport(identity["pod_uid"])):
+                yield None
+                return
+            client = self.client
+            yield client
+            if (self.client is not client or self._jvm_identity() != self._bound_jvm
+                    or not self._pf_proc or self._pf_proc.poll() is not None):
+                raise RuntimeError("sampling_target_changed")
+
+    def ensure_jvm_transport(self, expected_uid=None):
+        """Only restore the local tunnel. Never reattach or replay commands."""
+        from .arthas_client import ArthasHttpClient
+        with self._transport_lock:
+            if not self._bound_jvm or (expected_uid and self._bound_jvm[0] != expected_uid):
+                return False
+            if self._jvm_identity() != self._bound_jvm:
+                self._drop_transport()
+                return False
+            if self._transport_ready():
+                return True
+            self._drop_transport()
+            try:
+                ok, _ = self._start_port_forward()
+                if ok:
+                    client = ArthasHttpClient(self.local_port)
+                    if (client.ping(retries=2, delay=0.25) and self._jvm_identity() == self._bound_jvm
+                            and self._pf_proc.poll() is None):
+                        self.client = self.http_client = client
+                        self.arthas_address = f"http://127.0.0.1:{self.local_port}"
+                        self._arthas_ready = True
+                        return True
+            except Exception:
+                log.warning("Arthas tunnel recovery failed", exc_info=True)
+            self._drop_transport()
+            return False
+
+    def _drop_transport(self):
+        self._stop_port_forward()
+        if self.local_port:
+            self._release_port(self.local_port)
+        self.local_port = 0
+        self.client = self.http_client = None
+        self.arthas_address = ""
+        self._arthas_ready = False
+
+    def _attach_arthas(self, timeout):
         """
         第二步：启动 Arthas 诊断环境
 
@@ -293,7 +409,6 @@ class ArthasConnection:
 
         Args:
             timeout: 总超时时间（秒）
-            _reinstall_retries: 内部 zombie port 重试计数器（外部勿传）
 
         返回:
             (success, message)  — 失败时 message 为结构化 dict
@@ -301,58 +416,17 @@ class ArthasConnection:
         if not self._pod_connected:
             return False, _generic_error("Pod 连接未建立，请先调用 connect_pod()")
 
-        # 短路：Arthas 已经就绪
-        if self._arthas_ready and self.client and self.client.ping(retries=1, delay=0):
-            # ✅ 关键修复: 验证 port-forward 进程是否存活
-            if self._pf_proc and self._pf_proc.poll() is not None:
-                log.warning("[Connection Reuse] port-forward process exited (pid=%d), marking connection as stale", 
-                           self._pf_proc.pid)
-                self._arthas_ready = False
-                self._stop_port_forward()
-                self.client = None
-                # 继续执行后续逻辑,重新建立 port-forward
-            else:
-                self._notify_state_change(ConnectionState.HTTP_REUSABLE, "Existing HTTP connection reusable")
-                log.info("Arthas already ready (port=%d) — reusing", self.local_port)
-                if not self.arthas_version:
-                    self.arthas_version = self.client.fetch_version()
-                self._notify_state_change(ConnectionState.READY, f"Arthas ready (port {self.local_port})")
-                return True, f"Arthas 已就绪，复用 (port {self.local_port})"
-
-        # 若 client 已失效但 port-forward 还在，先停掉
-        if self._pf_proc:
-            self._stop_port_forward()
-            self.client = None
+        if self._pf_proc or self.client:
+            self._drop_transport()
 
         # Step 1: 确保 agent 在 Pod 内运行
         self._notify_state_change(ConnectionState.START_AGENT, "Starting Arthas agent in Pod")
         ok, agent_msg = self.agent_mgr.ensure_agent_running()
         if not ok:
             if agent_msg == "REINSTALL_NEEDED":
-                if _reinstall_attempts >= 2:
-                    log.error("[Arthas] Zombie port cleanup failed after %d attempts, giving up", _reinstall_attempts)
-                    self._notify_state_change(ConnectionState.FAILED, "Zombie Arthas port cannot be cleaned")
-                    return False, _generic_error(
-                        "Pod 内 8563 端口被僵尸 Arthas 进程占用，自动清理失败。"
-                        "请手动进入 Pod 执行 `kill -9 $(lsof -t -i:8563)` 后重试。"
-                    )
-                log.warning("[Arthas] Zombie port detected (attempt %d), killing port holder and retrying",
-                           _reinstall_attempts + 1)
-                # 先停本地 port-forward
-                if self._pf_proc:
-                    self._stop_port_forward()
-                self._arthas_ready = False
-                self.client = None
-                # 真正清理 Pod 内占用 8563 端口的进程
-                port = self.target.arthas_http_port
-                kill_cmd = (
-                    f"pid=$(lsof -t -i:{port} 2>/dev/null || ss -tlnp 'sport = :{port}' 2>/dev/null "
-                    f"| grep -oP 'pid=\\K[0-9]+' || true); "
-                    f"if [ -n \"$pid\" ]; then kill -9 $pid 2>/dev/null; sleep 1; fi; true"
-                )
-                self.agent_mgr._exec(kill_cmd, timeout=10)
-                # 重试（带计数器）
-                return self.connect_arthas(timeout=timeout, _reinstall_attempts=_reinstall_attempts + 1)
+                self._drop_transport()
+                self._notify_state_change(ConnectionState.FAILED, "Arthas port occupied")
+                return False, _generic_error("Arthas 端口被占用，请核对目标 JVM 和端口后重试")
             if "JAR" in agent_msg or "jar" in agent_msg:
                 self._notify_state_change(ConnectionState.NEED_JAR, agent_msg)
                 err = _jar_missing_error(agent_msg, getattr(self.target, 'arthas_jar', ''))
@@ -367,6 +441,11 @@ class ArthasConnection:
         self.java_pid = self.agent_mgr._pid
         log.info("Agent ready: %s", agent_msg)
 
+        initial_identity = self._jvm_identity()
+        if not initial_identity:
+            self._notify_state_change(ConnectionState.FAILED, "无法核实目标 JVM")
+            return False, _generic_error("无法核实 Pod UID、JVM PID 或进程启动时间")
+
         # Step 2: 建立 port-forward
         self._notify_state_change(ConnectionState.PORT_FORWARD, "Setting up kubectl port-forward")
         ok, pf_msg = self._start_port_forward()
@@ -379,12 +458,18 @@ class ArthasConnection:
         self._notify_state_change(ConnectionState.PING_HTTP, "Pinging Arthas HTTP API")
         from .arthas_client import ArthasHttpClient
         client = ArthasHttpClient(self.local_port)
-        if client.ping(retries=8, delay=2.0):
+        if client.ping(retries=8, delay=2.0) and self._pf_proc.poll() is None:
+            version = client.fetch_version()
+            if self._jvm_identity() != initial_identity or self._pf_proc.poll() is not None:
+                self._drop_transport()
+                self._notify_state_change(ConnectionState.FAILED, "转发期间目标 JVM 已变化")
+                return False, _generic_error("转发期间目标 JVM 已变化或连接中断，请重新选择目标")
+            self._bound_jvm = initial_identity
             self.client = client
             self.http_client = client  # 兼容
             self.arthas_address = f"http://127.0.0.1:{self.local_port}"
             # Step 4: 获取 Arthas 版本信息
-            self.arthas_version = client.fetch_version()
+            self.arthas_version = version
             version_suffix = f"  Arthas {self.arthas_version}" if self.arthas_version else ""
 
             self._arthas_ready = True
@@ -429,17 +514,26 @@ class ArthasConnection:
         return self.connect_arthas(timeout=timeout - 10)
 
     def is_alive(self) -> bool:
+        with self._transport_lock:
+            if self._transport_ready():
+                return True
+            return self.ensure_jvm_transport() if self._bound_jvm else False
+
+    def _transport_ready(self) -> bool:
         """检查 Arthas 连接是否存活"""
         if not self._arthas_ready:
             return False
         if not self.client:
             return False
         # ✅ 关键修复: 验证 port-forward 进程存活
-        if self._pf_proc and self._pf_proc.poll() is not None:
+        if not self._pf_proc or self._pf_proc.poll() is not None:
             log.warning("is_alive: port-forward process exited")
             self._arthas_ready = False
             return False
-        return self.client.ping(retries=1, delay=0)
+        try:
+            return self.client.ping(retries=1, delay=0) and self._pf_proc.poll() is None
+        except Exception:
+            return False
     
     def is_pod_alive(self) -> bool:
         """检查 Pod 连接是否存活"""
@@ -451,13 +545,7 @@ class ArthasConnection:
 
     def disconnect(self):
         """断开连接（同时断开 Pod 和 Arthas）"""
-        # 断开 Arthas
-        if self.local_port:
-            self._release_port(self.local_port)
-        self._stop_port_forward()
-        self.client = None
-        self.local_port = 0
-        self._arthas_ready = False
+        self.disconnect_arthas()
         
         # 断开 Pod
         self.pod_conn.disconnect()
@@ -465,12 +553,10 @@ class ArthasConnection:
     
     def disconnect_arthas(self):
         """仅断开 Arthas，保持 Pod 连接"""
-        if self.local_port:
-            self._release_port(self.local_port)
-        self._stop_port_forward()
-        self.client = None
-        self.local_port = 0
-        self._arthas_ready = False
+        with self._transport_lock:
+            self._drop_transport()
+            self._bound_jvm = None
+            self.java_pid = None
         log.info("Arthas disconnected, Pod connection kept alive")
     
     # ── 属性代理（向后兼容）────────────────────────────────────────

@@ -779,8 +779,8 @@ DEFAULT_ALERT_RULES = (
 )
 
 
-SCHEMA_VERSION = "phase65-3"
-INSTALLER_VERSION = "phase65"
+SCHEMA_VERSION = "3"
+INSTALLER_VERSION = "release"
 
 
 @dataclass(frozen=True)
@@ -1101,7 +1101,7 @@ class SchemaInstaller:
 
 def install_schema(connection: sqlite3.Connection) -> None:
     """Install a brand-new schema for compatibility with installer unit tests."""
-    password = os.environ.get("ADMIN_PASSWORD", "phase65-test-admin-password")
+    password = os.environ.get("ADMIN_PASSWORD", "test-admin-password")
     SchemaInstaller().install_fresh(connection, BootstrapConfig(password))
 
 

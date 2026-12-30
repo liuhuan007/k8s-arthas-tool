@@ -1,6 +1,6 @@
 # HolmesGPT 集成参考（外部 Agent 接入）
 
-对应任务书（`docs/plans/2026-11-22-proactive-diagnosis-architecture-and-tasks.md`）§2.2 的
+对应任务书（[`docs/plans/2026-11-22-proactive-diagnosis-architecture-and-tasks.md`](../plans/2026-11-22-proactive-diagnosis-architecture-and-tasks.md)）[§2.2](../plans/2026-11-22-proactive-diagnosis-architecture-and-tasks.md#22-agent-间通信与-mcp-上下文开放架构内置-agent-外部-agent-共用底座) 的
 「外部 Agent 领单分析 → 统一 Feedback 契约回传」路径。平台侧事实已在代码中核实
 （2026-11-24）；2026-11-26 又用 HolmesGPT 0.47.0（MCP 1.30.0）自身加载器和
 `RemoteMCPTool._invoke_async` 完成原生工具调用闭环，未调用 LLM、未使用模型密钥。
@@ -8,7 +8,7 @@
 ## 结论
 
 可行。HolmesGPT 支持把任意 MCP Server 作为 toolset，本平台的 `arthas-diagnosis`
-MCP Server（`services/mcp_server.py`，21 个工具，含 4 个为外部 Agent 设计的
+MCP Server（[`services/mcp_server.py`](../../services/mcp_server.py)，21 个工具，含 4 个为外部 Agent 设计的
 `diagnosis_*` 工具）可直接被其消费。工具发现与参数传递无需为 HolmesGPT 新增适配代码；
 分析回传已补齐到平台版本化报告的桥接。
 
@@ -65,7 +65,7 @@ mcp_servers:
       不要绕过证据包直接对生产 Pod 发起采样。
 ```
 
-运行前提：该环境装的是 **`mcp>=1.0,<2`**（`requirements.txt` 已钉住——`create_mcp_server`
+运行前提：该环境装的是 **`mcp>=1.0,<2`**（[`requirements.txt`](../../requirements.txt) 已钉住——`create_mcp_server`
 用的是 1.x 的 `Server` 装饰器 API，2.x 移除了该 API，启动即崩；移植 2.x 属框架大版本决策），
 且 `DB_FILE` 指向合规数据库（平台对漂移库 fail-closed，见 P0-02）。stdio 面已在本机用
 MCP 官方客户端完成端到端握手验证（2026-11-24）：`initialize` → `tools/list`（21 工具） →
@@ -103,7 +103,7 @@ Windows 自定义 toolset 文件可用 `CUSTOM_TOOLSET_LOCATION` 指定，值必
 
 ## 回传闭环（Feedback 契约）
 
-`diagnosis_submit_analysis` 字段与平台校验（`services/agent_harness/evidence_hub.py`）：
+`diagnosis_submit_analysis` 字段与平台校验（[`services/agent_harness/evidence_hub.py`](../../services/agent_harness/evidence_hub.py)）：
 `session_id` + `agent_name`（外部 Agent 标识）+ `summary` / `root_cause` /
 `hypotheses` / `inferences` / `recommendations` + `supporting_evidence_ids`
 （平台按会话内真实 Evidence 校验：命中的进 `verified_evidence_ids`，**伪造/过期的
@@ -112,7 +112,7 @@ Windows 自定义 toolset 文件可用 `CUSTOM_TOOLSET_LOCATION` 指定，值必
 `params` 含 command/sql 等危险键会被整条丢弃；落库时强制
 `requires_human_confirmation=true`，人工确认后才执行）。
 
-等价 REST：`POST /api/agent/sessions/<session_id>/feedback`（`api/agent.py`，登录态）。
+等价 REST：`POST /api/agent/sessions/<session_id>/feedback`（[`api/agent.py`](../../api/agent.py)，登录态）。
 
 回传事件持久化后，若会话已有报告，`EvidenceHub` 会调用 `ReportWriter.regenerate()` 生成新版本；
 尚无报告时返回 `report_status=not_generated`，不会创建残缺报告。外部文本只投影到 `inferences`，
@@ -140,7 +140,7 @@ Windows 自定义 toolset 文件可用 `CUSTOM_TOOLSET_LOCATION` 指定，值必
 4. 集群/服务名含中文时平台侧 scope 匹配依赖 437dab6 的修复（UTF-8 字节比较），
    升级到该提交之后的版本再接入；计划阶段的 memory 目录段校验同样依赖 5504ae5。
 5. REST shim 已分离稳定作用域校验与实时目标解析：工具发现、`diagnosis_*` 和受治理 `profiler_cpu` 不依赖 Pod；其他采集类工具在目标缺失/解析失败时返回 409 + `mcp_scope_target_unavailable`，越权为 403 + `mcp_scope_forbidden`，无效稳定作用域为 409 + `mcp_scope_invalid`，不会降级或回传 500。
-6. **CPU 采样治理已收口，线程 dump 尚未接入**：MCP `profiler_cpu` 只接受持久化 `session_id` / `action_id` 与确认位；用户和 registration 身份由认证传输层注入，ActionExecutor 在锁内匹配 `registration_id:tool_name`，随后复用 SafetyGate、Task Center `run_id`、Evidence 和幂等重放。Task Center 内部 CPU 适配器仅允许进程内受信 Agent 执行上下文和完整持久化动作引用，通用 `mcp_tool` 请求不能伪造该边界。`thread_dump` 尚无 Task Center 适配器，返回 `execution_adapter_missing`。其他 MCP 采集分支仍未统一接入该链；HolmesGPT 当前应只使用四个 `diagnosis_*` 工具取证和回传。
+6. **CPU 采样与线程转储均需治理确认**：MCP `profiler_cpu` 和 `thread_dump` 只接受持久化 `session_id` / `action_id` 与确认位；用户和 registration 身份由认证传输层注入，ActionExecutor 在锁内匹配 `registration_id:tool_name`，随后复用 SafetyGate、Task Center `run_id`、Evidence 和幂等重放。Task Center 内部采样适配器仅允许进程内受信 Agent 执行上下文和完整持久化动作引用，通用 `mcp_tool` 请求不能伪造该边界。线程转储限定 `thread-concurrency-role` 角色。其他 MCP 采集分支仍未统一接入该链；HolmesGPT 当前应只使用四个 `diagnosis_*` 工具取证和回传。
 
 ## 未就绪项
 

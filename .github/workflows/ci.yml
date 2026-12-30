@@ -26,9 +26,9 @@ jobs:
     runs-on: ubuntu-latest
     env:
       FLASK_ENV: testing
-      DB_FILE: /tmp/phase65-builtin.db
-      SECRET_KEY: phase65-ci-secret-key
-      ADMIN_PASSWORD: phase65-ci-admin-password
+      DB_FILE: /tmp/builtin.db
+      SECRET_KEY: ci-secret-key
+      ADMIN_PASSWORD: ci-admin-password
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -48,9 +48,9 @@ jobs:
     runs-on: ubuntu-latest
     env:
       FLASK_ENV: testing
-      DB_FILE: /tmp/phase65-agentscope.db
-      SECRET_KEY: phase65-ci-secret-key
-      ADMIN_PASSWORD: phase65-ci-admin-password
+      DB_FILE: /tmp/agentscope.db
+      SECRET_KEY: ci-secret-key
+      ADMIN_PASSWORD: ci-admin-password
       AGENT_ROLE_RUNTIME: agentscope
       CI_REQUIRE_AGENTSCOPE_RUNTIME: '1'
     steps:
@@ -87,10 +87,10 @@ jobs:
     needs: [test-builtin]
     env:
       FLASK_ENV: testing
-      DB_FILE: /tmp/phase65-coverage.db
-      OUTPUT_DIR: /tmp/phase65-coverage-profiler
-      SECRET_KEY: phase65-ci-secret-key
-      ADMIN_PASSWORD: phase65-ci-admin-password
+      DB_FILE: /tmp/coverage.db
+      OUTPUT_DIR: /tmp/coverage-profiler
+      SECRET_KEY: ci-secret-key
+      ADMIN_PASSWORD: ci-admin-password
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -109,12 +109,12 @@ jobs:
     needs: [test-builtin]
     env:
       FLASK_ENV: testing
-      DB_FILE: /tmp/phase65-browser-e2e.db
-      OUTPUT_DIR: /tmp/phase65-browser-e2e-profiler
-      SECRET_KEY: phase65-ci-secret-key
-      ADMIN_PASSWORD: phase65-ci-admin-password
+      DB_FILE: /tmp/browser-e2e.db
+      OUTPUT_DIR: /tmp/browser-e2e-profiler
+      SECRET_KEY: ci-secret-key
+      ADMIN_PASSWORD: ci-admin-password
       TEST_USER: admin
-      TEST_PASS: phase65-ci-admin-password
+      TEST_PASS: ci-admin-password
       BASE_URL: http://127.0.0.1:5005
     steps:
       - uses: actions/checkout@v4
@@ -159,29 +159,29 @@ jobs:
         with:
           python-version: '3.11'
       - name: Build and smoke builtin image
-        run: make docker-smoke-builtin IMAGE=k8s-arthas-tool:phase65 DOCKER_PORT=5005
+        run: make docker-smoke-builtin IMAGE=k8s-arthas-tool:latest DOCKER_PORT=5005
       - name: Export image to an archive
         # syft and trivy resolve images via stereoscope, which prefers containerd
         # on current ubuntu runners and fails with "permission denied" on its
         # socket; scanning an exported archive sidesteps the daemon entirely.
-        run: docker save k8s-arthas-tool:phase65-builtin -o /tmp/k8s-arthas-tool-phase65-builtin.tar
+        run: docker save k8s-arthas-tool:builtin -o /tmp/k8s-arthas-tool-builtin.tar
       - name: Prepare SBOM output directory
         run: mkdir -p sbom
       - name: Generate SBOM (SPDX)
         uses: anchore/sbom-action@v0
         with:
-          image: docker-archive:/tmp/k8s-arthas-tool-phase65-builtin.tar
+          image: docker-archive:/tmp/k8s-arthas-tool-builtin.tar
           format: spdx-json
-          output-file: sbom/k8s-arthas-tool-phase65.spdx.json
+          output-file: sbom/k8s-arthas-tool.spdx.json
           upload-artifact: false
           upload-release-assets: false
       - name: Scan image for fixable CRITICAL vulnerabilities
         run: |
-          trivy image --exit-code 1 --severity CRITICAL --ignore-unfixed --input /tmp/k8s-arthas-tool-phase65-builtin.tar \
+          trivy image --exit-code 1 --severity CRITICAL --ignore-unfixed --input /tmp/k8s-arthas-tool-builtin.tar \
             --output trivy-report.json --format json \
-            || { echo "::error::trivy found fixable CRITICAL vulnerabilities"; trivy image --severity CRITICAL --ignore-unfixed --input /tmp/k8s-arthas-tool-phase65-builtin.tar; exit 1; }
+            || { echo "::error::trivy found fixable CRITICAL vulnerabilities"; trivy image --severity CRITICAL --ignore-unfixed --input /tmp/k8s-arthas-tool-builtin.tar; exit 1; }
       - name: Validate Kubernetes manifest (client dry-run, no cluster)
-        run: kubectl apply --dry-run=client -f deploy/k8s/phase65-single-instance.yaml
+        run: kubectl apply --dry-run=client -f deploy/k8s/single-instance.yaml
       - name: Upload SBOM and scan report
         if: always()
         uses: actions/upload-artifact@v4
@@ -193,10 +193,10 @@ jobs:
           if-no-files-found: warn
       - name: Print sanitized builtin container logs on failure
         if: failure()
-        run: docker logs arthas-phase65-builtin-smoke 2>&1 | sed -E 's/(password|secret|token|authorization|cookie|connection_id)[^[:space:]]*/[REDACTED]/Ig' || true
+        run: docker logs arthas-builtin-smoke 2>&1 | sed -E 's/(password|secret|token|authorization|cookie|connection_id)[^[:space:]]*/[REDACTED]/Ig' || true
       - name: Clean builtin smoke container
         if: always()
-        run: docker rm -f arthas-phase65-builtin-smoke || true
+        run: docker rm -f arthas-builtin-smoke || true
 
   docker-agentscope:
     runs-on: ubuntu-latest
@@ -207,10 +207,10 @@ jobs:
         with:
           python-version: '3.11'
       - name: Build and smoke AgentScope image
-        run: make docker-smoke-agentscope IMAGE=k8s-arthas-tool:phase65 DOCKER_PORT=5005
+        run: make docker-smoke-agentscope IMAGE=k8s-arthas-tool:latest DOCKER_PORT=5005
       - name: Print sanitized AgentScope container logs on failure
         if: failure()
-        run: docker logs arthas-phase65-agentscope-smoke 2>&1 | sed -E 's/(password|secret|token|authorization|cookie|connection_id)[^[:space:]]*/[REDACTED]/Ig' || true
+        run: docker logs arthas-agentscope-smoke 2>&1 | sed -E 's/(password|secret|token|authorization|cookie|connection_id)[^[:space:]]*/[REDACTED]/Ig' || true
       - name: Clean AgentScope smoke container
         if: always()
-        run: docker rm -f arthas-phase65-agentscope-smoke || true
+        run: docker rm -f arthas-agentscope-smoke || true

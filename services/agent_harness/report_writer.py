@@ -10,7 +10,7 @@ import tempfile
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Mapping
 
 from models.db import db
 from services.model_config_compat import load_default_model_config
@@ -557,6 +557,8 @@ def _context_fingerprint(context: ReportContext) -> str:
         "external_analyses": list(context.external_analyses),
         "correlation": context.correlation.to_dict(),
     }
+    if any(_sparse_cpu_issue(issue) for issue in context.correlation.unresolved_items):
+        payload["cpu_sample_policy"] = "sparse-report-v1"
     return hashlib.sha256(_json(payload).encode("utf-8")).hexdigest()
 
 
@@ -606,9 +608,37 @@ def _cpu_missing_evidence(context: ReportContext) -> list[dict[str, str]]:
     ]
 
 
-# The model only sees the correlation payload. Left to translate `code` values itself, a real model
-# flipped between an accurate summary and "no thread stacks or CPU profiles were collected" for the
-# same facts, so each unresolved item is handed over as an explicit instruction instead.
+def _sparse_cpu_issue(issue: Mapping[str, Any]) -> bool:
+    return issue.get("code") == "claim_not_observed" and issue.get("field") == "headline_total_samples"
+
+
+def _apply_cpu_sample_limit(sections, context, unresolved, *, model):
+    anchors = {key for issue in unresolved if _sparse_cpu_issue(issue) for key in issue.get("evidence_ids", [])}
+    if not anchors:
+        return sections
+    counts = [item.attributes.get("headline_total_samples") for item in context.evidence
+              if item.evidence_type == "cpu_profile" and item.evidence_id in anchors]
+    if len(counts) == 1 and type(counts[0]) is int and counts[0] >= 0:
+        summary = f"本次 CPU 采样仅有 {counts[0]} 个样本。"
+    else:
+        summary = "相关 CPU 采样的样本量不足或总数未知。"
+    reason = "方法占比仅供参考，不能据此确认或排除热点。"
+    if context.correlation.supported_hypotheses:
+        # Other observations, e.g. top threads, may independently support a hypothesis.
+        return {**sections, "summary": _bounded_text(summary + reason + sections["summary"])}
+    return {
+        "summary": summary + reason,
+        "root_cause": "现有证据不能确认根因。",
+        "confidence": 0,
+        "inferences": [reason],
+        "recommendations": ["先核对告警时间、目标实例与采样窗口是否一致，避免据此调整服务配置。"],
+        "next_actions": (sections["next_actions"] if model else []) or [
+            "对照同一时段的请求量、进程 CPU 和线程栈，检查采样是否覆盖异常。"
+        ],
+    }
+
+
+# Give the model explicit instructions so already collected evidence is not called missing.
 def _unresolved_explanations(unresolved_items: list[dict[str, Any]]) -> list[str]:
     explanations: list[str] = []
     for item in unresolved_items:
@@ -616,7 +646,13 @@ def _unresolved_explanations(unresolved_items: list[dict[str, Any]]) -> list[str
         evidence_types = [str(value) for value in (item.get("required_evidence") or [])]
         subject = ", ".join(evidence_types) if evidence_types else "the required evidence"
         has_ids = bool(item.get("evidence_ids"))
-        if code == "claim_not_observed":
+        if _sparse_cpu_issue(item):
+            explanations.append(
+                f"{subject} was collected, but the sample count is too small or unavailable. "
+                "Describe the observed shares as preliminary. Do not infer a hotspot or rule one out. "
+                "Do not request automatic resampling."
+            )
+        elif code == "claim_not_observed":
             explanations.append(
                 f"{subject} was collected successfully but did not show the claimed condition; "
                 f"it is evidence that does not support the hypothesis, not missing data - describe it that "
@@ -763,6 +799,9 @@ def _evidence_authority_sections(
     for inference in inferences:
         supporting_ids = list(inference.get("supporting_evidence_ids") or [])
         contradicting_ids = list(inference.get("contradicting_evidence_ids") or [])
+        if supporting_ids and contradicting_ids:
+            # Keep both sides in correlation_inferences, never split a conflict into two conclusions.
+            continue
         if supporting_ids and all(status_by_id.get(evidence_id) == "success" for evidence_id in supporting_ids):
             root = dict(inference)
             root["evidence_ids"] = supporting_ids
@@ -1121,6 +1160,7 @@ class ReportWriter:
             )
             generation_mode = "deterministic_fallback"
             model_config_id = None
+        sections = _apply_cpu_sample_limit(sections, context, unresolved, model=bool(config))
         confidence = max(0, min(100, int(sections["confidence"])))
         if any(item["evidence_type"] == "cpu_profile" for item in missing_evidence):
             confidence = min(confidence, 70)
@@ -1258,6 +1298,10 @@ class ReportWriter:
             f"- Scope: `{report['scope_key']}`",
             f"- Plan ID: `{report['plan_id']}`",
             "",
+            "## Summary",
+            "",
+            report.get("summary", ""),
+            "",
             "## Facts",
             "",
         ]
@@ -1269,7 +1313,10 @@ class ReportWriter:
         if not report.get("inferences"):
             lines.append("- No additional inference was generated.")
         lines.extend(["", "## Unresolved items", ""])
-        lines.extend(f"- `{_json(item)}`" for item in report.get("unresolved_items", []))
+        for item in report.get("unresolved_items", []):
+            if _sparse_cpu_issue(item):
+                lines.append("- CPU 样本量不足或总数未知，方法占比仅供参考，无法据此确认或排除热点。")
+            lines.append(f"- `{_json(item)}`")
         if not report.get("unresolved_items"):
             lines.append("- None recorded.")
         lines.extend(["", "## Missing evidence", ""])

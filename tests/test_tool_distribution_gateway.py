@@ -25,6 +25,8 @@ class _FakeRunner:
 
     def exec_pod(self, ns, pod, container, cmd, timeout=30):
         self.calls.append(('exec', ns, pod, cmd))
+        if 'uname -m' in cmd:
+            return 0, 'x86_64\n---\nglibc 2.31\n---\n/dev/sda1 100000 90 99910 1% /tmp\n', ''
         # 校验步骤返回带 sha256 的输出；分发前该 Pod 上尚无文件。
         if 'sha256sum' in cmd:
             if pod not in self._copied:
@@ -151,6 +153,58 @@ def test_inspect_distributed_when_sha_matches():
     gw_mod.db = __import__('models.db', fromlist=['db']).db
 
 
+@pytest.mark.parametrize("digest,attempts", [("b" * 64, 4), ("z" * 64, 1), ("", 1)])
+def test_bad_copy_never_published_or_prepared(tool_row, monkeypatch, digest, attempts):
+    from unittest.mock import Mock
+    gateway = ToolDistributionGateway()
+    runner = _FakeRunner()
+    runner._expect_sha = digest
+    monkeypatch.setattr(gateway, '_runner', lambda _: runner)
+    record = Mock(return_value=42)
+    monkeypatch.setattr(gateway, '_record', record)
+    result = gateway.ensure_single(tool_row=tool_row, cluster='c1', namespace='ns', pod='p1',
+                                   artifact_id=0, strategy='manual', install_path='/tmp/demo.bin')
+    assert result['status'] == 'failed' and result['sha256_match'] is not True
+    assert record.call_args.args[8] == 'failed'
+    copies = [c for c in runner.calls if c[0] == 'cp']
+    assert len(copies) == attempts and all('.part-' in c[-1] for c in copies)
+    assert not any('mv -f' in c[-1] or 'chmod' in c[-1] for c in runner.calls)
+    assert 'rm -f' in runner.calls[-1][-1]
+
+
+def test_tampered_local_artifact_never_copied(tool_row, artifact_file, monkeypatch):
+    gateway = ToolDistributionGateway()
+    artifact_file.write_bytes(b'changed after upload')
+    monkeypatch.setattr(gateway, '_record', lambda *a: 1)
+    runner = _FakeRunner()
+    monkeypatch.setattr(gateway, '_runner', lambda _: runner)
+    result = gateway.ensure_single(tool_row=tool_row, cluster='c1', namespace='ns', pod='p1',
+                                   artifact_id=0, strategy='manual')
+    assert result['status'] == 'failed' and 'SHA256' in result['error_message']
+    assert not any(c[0] == 'cp' for c in runner.calls)
+
+
+def test_pinned_arm_artifact_is_not_copied_to_x86(tool_row, monkeypatch):
+    gateway = ToolDistributionGateway()
+    runner = _FakeRunner()
+    monkeypatch.setattr(gateway, '_runner', lambda _: runner)
+    result = gateway.ensure_single(tool_row=tool_row, cluster='c1', namespace='ns', pod='p1',
+                                   artifact_id=1, strategy='manual')
+    assert result['pod_check_status'] == 'artifact_system_mismatch'
+    assert not any(c[0] == 'cp' for c in runner.calls)
+
+
+def test_live_check_error_never_uses_old_success(tool_row, monkeypatch):
+    from unittest.mock import Mock
+    gateway = ToolDistributionGateway()
+    fake_db = Mock()
+    fake_db.fetch_one.return_value = {'id': 1, 'local_sha256': 'a' * 64, 'pod_sha256': 'a' * 64}
+    monkeypatch.setattr(gw_mod, 'db', fake_db)
+    monkeypatch.setattr(gateway, '_runner', Mock(side_effect=TimeoutError()))
+    result = gateway.inspect(42, 0, 'c1', 'ns', 'p1', '', '/tmp/demo.bin', 'a' * 64, verify_live=True)
+    assert result['status'] == 'verification_failed'
+
+
 def test_ensure_single_success_records_artifact_id(tool_row, artifact_file, fake_user, monkeypatch):
     g = ToolDistributionGateway()
     runner = _FakeRunner()
@@ -184,7 +238,10 @@ def test_ensure_single_success_records_artifact_id(tool_row, artifact_file, fake
 def test_ensure_single_idempotent_skip(tool_row, artifact_file, fake_user, monkeypatch):
     g = ToolDistributionGateway()
     sha = _sha_of(artifact_file)
-    monkeypatch.setattr('backend.KubectlExecutor', lambda **kw: _raise_if_called())
+    runner = _FakeRunner()
+    runner._expect_sha = sha
+    runner._copied.add('p1')
+    monkeypatch.setattr(g, '_runner', lambda cluster: runner)
     monkeypatch.setattr(
         gw_mod.AuthorizationService, 'require_namespace_access',
         staticmethod(lambda u, c, ns: (None, 0)),
@@ -202,10 +259,7 @@ def test_ensure_single_idempotent_skip(tool_row, artifact_file, fake_user, monke
     )
     assert result['status'] == 'skipped'
     assert result['distribution_id'] == 5
-
-
-def _raise_if_called():
-    raise AssertionError('KubectlExecutor should not be called on idempotent skip')
+    assert not any(c[0] == 'cp' for c in runner.calls)
 
 
 def test_expand_targets_pods(monkeypatch):

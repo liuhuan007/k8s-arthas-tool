@@ -49,6 +49,9 @@ _redirect_tempfile_to_scratch()
 
 
 def pytest_configure(config):
+    # Keep the unique scratch root, but avoid MAX_PATH on nested profiler outputs.
+    if sys.platform == "win32" and _SESSION_SCRATCH and not config.option.basetemp:
+        config.option.basetemp = str(_SESSION_SCRATCH / "t")
     config.addinivalue_line(
         "markers",
         "agentscope_runtime: requires the authenticated optional AgentScope runtime",
@@ -81,7 +84,7 @@ def pytest_collection_modifyitems(config, items):
 
 
 @pytest.fixture(scope="session", autouse=True)
-def phase65_test_constants():
+def test_constants():
     """Constant test secrets, available to class-scoped setup.
 
     ``setUpClass`` runs outside function-scoped fixtures, so DB bootstraps
@@ -89,8 +92,8 @@ def phase65_test_constants():
     """
     keys = ("SECRET_KEY", "ADMIN_PASSWORD")
     values = {
-        "SECRET_KEY": "phase65-test-secret-key",
-        "ADMIN_PASSWORD": "phase65-test-admin-password",
+        "SECRET_KEY": "test-secret-key",
+        "ADMIN_PASSWORD": "test-admin-password",
     }
     previous = {key: os.environ.get(key) for key in keys}
     os.environ.update(values)
@@ -103,11 +106,11 @@ def phase65_test_constants():
 
 
 @pytest.fixture(autouse=True)
-def phase65_test_environment(monkeypatch, tmp_path):
+def test_environment(monkeypatch, tmp_path):
     """Keep release secrets and DB/output paths isolated from the workspace."""
-    monkeypatch.setenv("SECRET_KEY", "phase65-test-secret-key")
-    monkeypatch.setenv("ADMIN_PASSWORD", "phase65-test-admin-password")
-    monkeypatch.setenv("DB_FILE", str(tmp_path / "phase65-test.db"))
+    monkeypatch.setenv("SECRET_KEY", "test-secret-key")
+    monkeypatch.setenv("ADMIN_PASSWORD", "test-admin-password")
+    monkeypatch.setenv("DB_FILE", str(tmp_path / "test.db"))
     monkeypatch.setenv("OUTPUT_DIR", str(tmp_path / "profiler"))
 
 

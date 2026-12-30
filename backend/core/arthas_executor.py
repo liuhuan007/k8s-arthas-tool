@@ -284,10 +284,11 @@ class ArthasCommandExecutor:
         start_time = time.time()
         log.info("[ArthasExecutor] ▶ 执行命令: %s (timeout=%dms)", command, timeout_ms)
         try:
-            client = connection.http_client
+            client = _verified_client(connection)
             if not client:
                 raise ValueError("http_client is None")
-            result = client.exec_once(command, timeout_ms=timeout_ms)
+            from backend.core.arthas_client import command_result
+            result = command_result(client.exec_once(command, timeout_ms=timeout_ms))
             
             duration_ms = int((time.time() - start_time) * 1000)
             result['duration_ms'] = duration_ms
@@ -661,15 +662,13 @@ class ArthasCommandExecutor:
         )
         _store_execution(record)
 
-        # 3. 获取 HTTP 客户端
-        client = getattr(connection, 'http_client', None)
-        if not client:
-            record.mark_failed("http_client is None，连接可能未就绪")
-            return exec_id
-
-        # 4. 在后台线程执行（初始化 session + async_exec）
+        # 在后台线程复核目标，再初始化 session。已发出的命令不重试。
         def _run_async():
             try:
+                client = _verified_client(connection)
+                if not client:
+                    record.mark_failed("http_client is None，连接可能未就绪")
+                    return
                 # 初始化 session
                 session_resp = client.init_session()
                 session_id = session_resp.get('sessionId', '')
@@ -734,7 +733,8 @@ class ArthasCommandExecutor:
             try:
                 client = getattr(connection, 'http_client', None)
                 if client:
-                    pull_resp = client.pull_results(record.session_id, record.consumer_id)
+                    from backend.core.arthas_client import command_result
+                    pull_resp = command_result(client.pull_results(record.session_id, record.consumer_id))
 
                     # 检查是否有新结果
                     state = pull_resp.get('state', '')
@@ -756,6 +756,7 @@ class ArthasCommandExecutor:
                     elif state in ('FAILED', 'failed'):
                         result = {
                             'state': 'FAILED',
+                            'body': pull_resp.get('body', {}),
                             'message': pull_resp.get('message', '命令执行失败'),
                         }
                         record.mark_failed(pull_resp.get('message', '命令执行失败'), result)
@@ -865,6 +866,12 @@ class ArthasCommandExecutor:
 # ═══════════════════════════════════════════════════════════════════════════════
 # 执行记录存储辅助函数
 # ═══════════════════════════════════════════════════════════════════════════════
+
+def _verified_client(connection):
+    if hasattr(type(connection), "ensure_jvm_transport") and not connection.ensure_jvm_transport():
+        raise RuntimeError("无法核实 Arthas 连接的 JVM 身份")
+    return getattr(connection, "http_client", None)
+
 
 def _store_execution(record: ExecutionRecord):
     """存储执行记录"""

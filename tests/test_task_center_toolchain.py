@@ -221,7 +221,14 @@ def test_task_center_execute_binds_unchanged_authoritative_content_once(
         return
 
     monkeypatch.setattr(task_center, '_prepare_task_for_execution', lambda task, user_id: task)
-    monkeypatch.setattr(task_center, '_preflight_task_definition', lambda task, user_id: {'can_run': True})
+    monkeypatch.setattr(task_center, '_preflight_task_definition', lambda task, user_id: {
+        'can_run': True, 'tool_package_id': 2, 'install_path': '/tmp/package',
+        'target': {'cluster_name': 'test', 'namespace': 'orders', 'pod_name': 'p1'},
+        'distribution': {'expected_sha256': 'package-sha-v1', 'distribution': {'artifact_id': 0}},
+    })
+    monkeypatch.setattr(task_center.tool_distribution_gateway, 'inspect', lambda *args, **kwargs: {
+        'status': 'distributed', 'pod_sha256': 'package-sha-v1',
+    })
     monkeypatch.setattr(task_center, '_create_run_record', lambda *args, **kwargs: 'run-revision')
     monkeypatch.setattr(
         task_center,
@@ -763,10 +770,10 @@ def test_distribution_history_returns_correct_structure():
 
 def test_distribute_records_history_on_success_and_failure():
     """测试：分发成功和失败时都记录历史。"""
-    # 检查 distribute_tool_package 中有两次 _record_distribution 调用（成功和失败）
-    import re
-    count = len(re.findall(r'_record_distribution\(', TASK_CENTER))
-    assert count >= 3  # 至少 3 次调用：创建目录失败、复制失败、成功
+    # 旧接口与批量分发共用网关，由网关统一校验并记录。
+    route = TASK_CENTER.split('def distribute_tool_package(')[1].split('def _record_distribution(')[0]
+    assert 'tool_distribution_gateway.ensure_single(' in route
+    assert 'cp_to_pod(' not in route
 
 
 def test_task_center_tool_options_contract_exists():
@@ -1917,6 +1924,27 @@ def test_tool_package_task_requires_distribution_before_pod_execution():
     assert '_latest_tool_package_distribution(' in TASK_CENTER
     assert '_resolve_service_pod_target(' in TASK_CENTER
     assert '_prepare_task_for_execution(task, user_id)' in TASK_CENTER
+
+
+@pytest.mark.parametrize("actual", ["a" * 64, "b" * 64, ""])
+def test_execution_checks_live_pod_digest_before_run(monkeypatch, actual):
+    expected = "a" * 64
+    preflight = dict(can_run=True, tool_package_id=3, install_path="/tmp/bin",
+                     target=dict(cluster_name="c", namespace="ns", pod_name="p"),
+                     distribution=dict(expected_sha256=expected, distribution=dict(artifact_id=0)))
+    monkeypatch.setattr(task_center, "_preflight_task_definition", lambda *args: preflight)
+
+    def inspect(*args, **kw):
+        assert args == (3, 0, "c", "ns", "p", "", "/tmp/bin", expected)
+        assert kw["verify_live"] is True
+        return {"status": "distributed", "pod_sha256": actual}
+
+    monkeypatch.setattr(task_center.tool_distribution_gateway, "inspect", inspect)
+    if actual == expected:
+        task_center._ensure_tool_package_distribution_ready({}, 7)
+    else:
+        with pytest.raises(ValueError, match="SHA256"):
+            task_center._ensure_tool_package_distribution_ready({}, 7)
 
 
 def test_tool_package_distribution_status_reports_ready(monkeypatch):

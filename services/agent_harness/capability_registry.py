@@ -1308,7 +1308,7 @@ class CapabilityRegistry:
         normalized = _safe_text(tool_name).lower()
         if any(marker in normalized for marker in ("heapdump", "heap_dump", "shutdown", "redefine")):
             return "high"
-        if any(marker in normalized for marker in ("trace", "watch", "profile", "profiler")):
+        if any(marker in normalized for marker in ("trace", "watch", "profile", "profiler", "thread_dump")):
             return "medium"
         return "low"
 

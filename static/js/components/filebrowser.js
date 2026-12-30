@@ -1,174 +1,118 @@
-/**
- * 文件浏览器组件
- * 处理 Pod 内文件浏览、目录导航、文件操作
- */
+// A panel only owns requests for its current connection and selection.
+const artifactViews = new Map();
 
-// ── State ─────────────────────────────────────────────────────────────────
-// _fbSelected, _fbCurPath, _fbFiles 在 app-ui.js 中声明，使用 window 访问
-
-// 获取当前路径
-function fbGetCurPath() {
-  return window._fbCurPath || '/tmp';
-}
-
-// 设置当前路径
-function fbSetCurPath(path) {
-  window._fbCurPath = path;
-}
-
-// 获取文件列表
-function fbGetFiles() {
-  return window._fbFiles || [];
-}
-
-// 选中文件/目录
-function fbSelectEl(el) {
-  if (window._fbSelected) {
-    window._fbSelected.classList.remove('selected');
-  }
-  window._fbSelected = el;
-  el.classList.add('selected');
-}
-
-// 选中并执行操作
-function fbDblClickEl(el) {
-  const isDir = el.dataset.isDir === 'true';
-  const path = el.dataset.path;
-  
-  if (isDir) {
-    fbNavTo(path);
-  } else {
-    downloadPodFile(path);
+function resetArtifactViews(changedOnly = false) {
+  for (const [id, view] of artifactViews) {
+    if (changedOnly && view.key === collectionTarget()) continue;
+    view.controller.abort();
+    artifactViews.delete(id);
+    const root = document.getElementById(id);
+    if (!root) continue;
+    root.replaceChildren(artifactRefresh(id));
   }
 }
 
-// 获取当前连接的目标信息
-function fbGetConnTarget(conn) {
-  return {
-    cluster_name: conn.cluster_name || conn.cluster || '',
-    namespace: conn.namespace || 'default',
-    pod_name: conn.pod_name || conn.pod || '',
-    container: conn.container || ''
+function artifactRefresh(id) {
+  const button = document.createElement('button');
+  button.className = 'btn btn-g';
+  button.textContent = '刷新采样文件';
+  button.onclick = () => loadArtifacts(id);
+  return button;
+}
+
+async function loadArtifacts(id) {
+  const root = document.getElementById(id);
+  if (!root) return;
+  artifactViews.get(id)?.controller.abort();
+  const view = {key:collectionTarget(), controller:new AbortController(), selection:0};
+  artifactViews.set(id, view);
+  const current = () => artifactViews.get(id) === view && view.key === collectionTarget();
+  const target = getT();
+  const connection = _currentConnId;
+  const add = (parent, tag, cls, text) => {
+    const el = document.createElement(tag);
+    el.className = cls;
+    el.textContent = text;
+    parent.append(el);
+    return el;
   };
-}
-
-// 导航到指定路径
-async function fbNavTo(path) {
-  if (window.ConnectionGuard && !ConnectionGuard.guard('filebrowser')) return;
-  const conn = getCurrentConnection();
-  if (!conn) {
-    toast('请先选择连接', 'error');
+  root.replaceChildren();
+  const bar = add(root, 'div', 'fb-tb', '');
+  add(bar, 'strong', '', '采样文件');
+  bar.append(artifactRefresh(id));
+  const status = add(bar, 'span', '', '正在读取任务…');
+  status.setAttribute('role', 'status');
+  if (!validateSelectedNamespace()) {
+    status.textContent = '当前命名空间不可用，请重新选择连接';
     return;
   }
-  const target = fbGetConnTarget(conn);
-  if (!target.cluster_name || !target.pod_name) {
-    toast('当前连接信息不完整，无法浏览文件', 'error');
+  if (!connection || !target.pod_name) {
+    status.textContent = '请先选择 Pod 连接';
     return;
   }
-  
+  const list = add(root, 'div', 'fb-list', '');
+  list.style.overflowY = 'auto';
+  const preview = add(root, 'pre', 'fb-preview', '');
+  const options = {cache:'no-store', redirect:'error', signal:view.controller.signal};
   try {
-    const resp = await safePost('/api/pod/files', {
-      ...target,
-      path: path
-    });
-    
-    window._fbCurPath = path;
-    window._fbFiles = resp.files || [];
-    renderFileBrowser(resp.files || [], path);
-  } catch (e) {
-    toast('加载目录失败: ' + e.message, 'error');
-  }
-}
-
-// 相对路径导航
-function fbNav(relative) {
-  if (relative === '..') {
-    const parts = (window._fbCurPath || '/tmp').split('/');
-    parts.pop();
-    fbNavTo(parts.join('/') || '/');
-  } else {
-    fbNavTo((window._fbCurPath || '/tmp') + '/' + relative);
-  }
-}
-
-// 上一级目录
-function fbUp() {
-  fbNav('..');
-}
-
-// 渲染文件浏览器
-function renderFileBrowser(files, curPath) {
-  const el = document.getElementById('fbFileList');
-  if (!el) return;
-  
-  if (!files || files.length === 0) {
-    el.innerHTML = '<div class="empty-state">目录为空</div>';
-    return;
-  }
-  
-  el.innerHTML = files.map(f => `
-    <div class="fb-item ${f.is_dir ? 'dir' : 'file'}" 
-         data-path="${esc(f.path)}" 
-         data-is-dir="${f.is_dir}"
-         ondblclick="fbDblClickEl(this)">
-      <span class="fb-icon">${f.is_dir ? '📁' : getFileIcon(f.name)}</span>
-      <span class="fb-name">${esc(f.name)}</span>
-      <span class="fb-size">${f.is_dir ? '' : fmtSz(f.size)}</span>
-      <span class="fb-time">${fmtTs(f.modified)}</span>
-    </div>`).join('');
-  
-  // 更新当前路径显示
-  const pathEl = document.getElementById('fbCurPath');
-  if (pathEl) pathEl.textContent = curPath;
-}
-
-// 下载文件
-async function downloadPodFile(filePath) {
-  if (window.ConnectionGuard && !ConnectionGuard.guard('filebrowser')) return;
-  const conn = getCurrentConnection();
-  if (!conn) return;
-  const target = fbGetConnTarget(conn);
-  if (!target.cluster_name || !target.pod_name) {
-    toast('当前连接信息不完整，无法下载文件', 'error');
-    return;
-  }
-  
-  const filename = filePath.split('/').pop();
-  
-  try {
-    // 使用 POST 接口下载
-    const resp = await safePost('/api/pod/files/download', {
-      ...target,
-      path: filePath
-    });
-    
-    // 如果返回的是文件内容，创建下载
-    if (resp instanceof Blob) {
-      const url = URL.createObjectURL(resp);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = filename;
-      a.click();
-      URL.revokeObjectURL(url);
+    const response = await fetch(API + '/profile/tasks?conn_id=' + encodeURIComponent(connection), options);
+    if (!response.ok) throw new Error('读取任务失败，请检查权限后刷新');
+    const tasks = await response.json();
+    if (!current()) return;
+    const files = tasks.filter(t => t.has_file && t.status === 'completed' &&
+      t.config.cluster === target.cluster_name && t.config.namespace === target.namespace &&
+      t.config.pod === target.pod_name);
+    status.textContent = target.namespace + ' / ' + target.pod_name + ' · 最近 50 个任务中有 ' + files.length + ' 份文件';
+    if (!files.length) add(list, 'div', 'fb-item', '暂无可下载结果。请完成采样后刷新，或在任务中心查看执行记录。');
+    for (const task of files) {
+      const row = add(list, 'div', 'fb-item', '');
+      add(row, 'span', '', task.file_name).style.flex = '1';
+      add(row, 'span', '', [task.config.mode, task.created_at, task.id].join(' · '));
+      const url = API + '/profile/' + encodeURIComponent(task.id) + '/download';
+      const action = async (read, button) => {
+        if (!current()) return resetArtifactViews(true);
+        const selection = ++view.selection;
+        const active = () => current() && selection === view.selection;
+        preview.classList.remove('show');
+        preview.textContent = '';
+        button.disabled = true;
+        try {
+          const result = await fetch(url + (read ? '?preview=1' : ''), options);
+          if (!result.ok) throw new Error(result.status === 403 ? '权限已变更，请刷新' : '文件不可用，请刷新任务');
+          if (read && !result.headers.get('content-type')?.includes('application/json')) {
+            throw new Error('预览服务不可用，请核对服务版本');
+          }
+          if (!read && !result.headers.get('content-disposition')?.startsWith('attachment')) {
+            throw new Error('下载响应无效，请重新登录并刷新任务');
+          }
+          if (read) {
+            const data = await result.json();
+            if (!active()) return;
+            preview.textContent = task.file_name + (data.truncated ? ' · 前 8 KiB' : '') + '\n' + data.text;
+            preview.classList.add('show');
+          } else {
+            const blob = await result.blob();
+            if (!active()) return;
+            const link = document.createElement('a');
+            link.href = URL.createObjectURL(blob);
+            link.download = task.file_name;
+            link.click();
+            setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+          }
+        } catch (error) {
+          if (active()) status.textContent = error.message;
+        } finally {
+          button.disabled = false;
+        }
+      };
+      if (/\.(txt|log|html|collapsed|json)$/i.test(task.file_name)) {
+        const read = add(row, 'button', 'btn btn-g', '文本预览');
+        read.onclick = () => action(true, read);
+      }
+      const download = add(row, 'button', 'btn btn-dl', '下载');
+      download.onclick = () => action(false, download);
     }
-    toast('文件下载成功', 'success');
-  } catch (e) {
-    toast('下载失败: ' + e.message, 'error');
+  } catch (error) {
+    if (current()) status.textContent = error.message;
   }
-}
-
-// 导出
-if (typeof module !== 'undefined' && module.exports) {
-  module.exports = {
-    fbGetCurPath,
-    fbSetCurPath,
-    fbGetFiles,
-    fbSelectEl,
-    fbDblClickEl,
-    fbNavTo,
-    fbNav,
-    fbUp,
-    renderFileBrowser,
-    downloadPodFile
-  };
 }

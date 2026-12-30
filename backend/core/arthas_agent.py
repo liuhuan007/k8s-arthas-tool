@@ -1,9 +1,11 @@
 """
 Arthas Agent 管理 - Pod 内 Arthas 启动/检测
 """
+import json
 import logging
+import shlex
 import time
-from typing import List, Tuple, Optional
+from typing import Tuple, Optional
 
 log = logging.getLogger(__name__)
 
@@ -31,25 +33,21 @@ class ArthasAgentManager:
     # ── Java PID discovery ────────────────────────────────────────────────────
 
     def find_java_pid(self, force: bool = False) -> Optional[int]:
-        """查找 Java 进程 PID
-        
-        ✅ 关键修复: 增加 PID 验证,避免返回已失效的 PID
-        """
+        """Reuse a pinned Java PID or require exactly one unambiguous candidate."""
         if self._pid and not force:
-            # ✅ 验证 PID 是否还在运行
-            rc, _, _ = self._exec(f"kill -0 {self._pid} 2>/dev/null", timeout=3)
-            if rc == 0:
+            rc, name, _ = self._exec(f"cat /proc/{int(self._pid)}/comm", timeout=3)
+            if rc == 0 and name.strip().startswith("java"):
                 return self._pid
-            else:
-                log.warning("[PID Cache] Cached PID %d is stale, will rediscover", self._pid)
-                self._pid = None  # 清空缓存
+            log.warning("Selected Java PID %d is unavailable", self._pid)
+            return None
 
         rc, out, _ = self._exec(
-            "jps -l 2>/dev/null || ps -ef 2>/dev/null | grep java | grep -v grep")
+            "jps -l 2>/dev/null || ps -eo pid,comm 2>/dev/null | awk '$2 == \"java\"'")
         if rc != 0 or not out.strip():
             return None
 
         skip_keywords = ["arthas", "arthas-boot", "Jps", "jps"]
+        candidates = set()
         for line in out.strip().splitlines():
             parts = line.strip().split(None, 1)
             if not parts or not parts[0].isdigit():
@@ -58,96 +56,75 @@ class ArthasAgentManager:
             desc = parts[1].lower() if len(parts) > 1 else ""
             if any(k.lower() in desc for k in skip_keywords):
                 continue
-            self._pid = pid
-            return pid
-        return None
+            candidates.add(pid)
+        if len(candidates) != 1:
+            return None
+        self._pid = candidates.pop()
+        return self._pid
 
     # ── Arthas agent check / start ────────────────────────────────────────────
 
+    def http_owner_pid(self) -> Optional[int]:
+        owner = self.http_owner_identity()
+        return owner[0] if owner else None
+
+    def http_owner_identity(self) -> Optional[Tuple[int, int]]:
+        """Read listener ownership and process start ticks in the same kubectl exec."""
+        port_hex = f"{int(self.t.arthas_http_port):04X}"
+        cmd = (
+            "for inode in $(awk '$4 == \"0A\" && $2 ~ /:" + port_hex +
+            "$/ {print $10}' /proc/net/tcp /proc/net/tcp6 2>/dev/null); do "
+            "for p in /proc/[0-9]*; do "
+            "read -r name < \"$p/comm\" || continue; "
+            "case \"$name\" in java*) ;; *) continue;; esac; "
+            "if ls -l \"$p/fd\" 2>/dev/null | grep -Fq \"socket:[$inode]\"; then "
+            "cat \"$p/stat\" || exit 1; fi; "
+            "done; done; true"
+        )
+        rc, out, _ = self._exec(cmd, timeout=8)
+        if rc:
+            return None
+        owners = set()
+        for line in out.splitlines():
+            # /proc/PID/stat field 2 can contain whitespace and closing parentheses.
+            head, sep, tail = line.rpartition(")")
+            pid, opening, _ = head.partition(" (")
+            fields = tail.split()
+            if (not sep or not opening or not pid.isdigit() or int(pid) <= 0
+                    or len(fields) < 20 or not fields[19].isdigit() or int(fields[19]) <= 0):
+                return None
+            owners.add((int(pid), int(fields[19])))
+        return owners.pop() if len(owners) == 1 else None
+
     def _http_reachable(self) -> bool:
-        """Pod 内 Arthas HTTP 端口是否在响应"""
+        """Check the same version command as the port-forward client."""
+        payload = json.dumps({"action": "exec", "command": "version"})
         rc, out, _ = self._exec(
-            f"curl -sf --max-time 3 http://127.0.0.1:{self.t.arthas_http_port}/api "
-            f"-o /dev/null -w '%{{http_code}}' 2>/dev/null",
-            timeout=6,
-        )
-        return rc == 0 and out.strip() in ("200", "400", "404")
+            f"curl -sf --max-time 3 -H 'Content-Type: application/json' -d {shlex.quote(payload)} "
+            f"http://127.0.0.1:{int(self.t.arthas_http_port)}/api", timeout=6)
+        if rc:
+            return False
+        try:
+            from .arthas_client import command_result
+            return command_result(json.loads(out)).get("state") == "SUCCEEDED"
+        except (ValueError, TypeError):
+            return False
 
-    def _find_arthas_pids(self) -> List[int]:
-        """返回 Pod 内所有 arthas-boot 进程的 PID 列表"""
-        # ✅ 优化: 优先检查缓存的 PID 是否存在
-        if self._pid:
-            rc, _, _ = self._exec(f"test -d /proc/{self._pid} 2>/dev/null", timeout=3)
-            if rc == 0:
-                # 验证 cmdline 是否包含 arthas-boot
-                rc2, cmdline, _ = self._exec(f"cat /proc/{self._pid}/cmdline 2>/dev/null | tr '\\0' ' '", timeout=3)
-                if rc2 == 0 and 'arthas-boot' in cmdline:
-                    log.info("[_find_arthas_pids] 缓存 PID %d 有效", self._pid)
-                    return [self._pid]
-                else:
-                    log.warning("[_find_arthas_pids] 缓存 PID %d 不是 arthas-boot", self._pid)
-                    self._pid = None  # 清空缓存
-        
-        # ✅ 优化的 /proc 查找: 使用 find 命令,更快
-        rc, out, err = self._exec(
-            "find /proc -maxdepth 2 -name cmdline -exec sh -c "
-            "'cat \"$1\" 2>/dev/null | tr \"\\0\" \" \" | grep -q arthas-boot && "
-            "basename $(dirname \"$1\")' _ {} \\; 2>/dev/null || true",
-            timeout=8,
-        )
-        
-        log.info("[_find_arthas_pids] /proc 查找输出: rc=%s, out=%s", rc, repr(out[:200]) if out else '')
-        
-        pids = []
-        if rc == 0 and out.strip():
-            for line in out.strip().splitlines():
-                pid_str = line.strip()
-                if pid_str.isdigit():
-                    pids.append(int(pid_str))
-        
-        log.info("[_find_arthas_pids] 解析到 PID 列表: %s", pids)
-        
-        # ✅ 修复: 使用 /proc/[pid]/stat 验证进程是否真实运行
-        valid_pids = []
-        for pid in pids:
-            # 检查 /proc/[pid]/stat 是否存在(比 test -d 更可靠)
-            rc2, stat_out, _ = self._exec(f"cat /proc/{pid}/stat 2>/dev/null | head -1", timeout=3)
-            if rc2 == 0 and stat_out.strip():
-                valid_pids.append(pid)
-                log.info("[_find_arthas_pids] PID %d 验证成功: %s", pid, stat_out.strip()[:100])
-            else:
-                log.warning("[Arthas] PID %d 已不存在(cmdline残留),跳过", pid)
-        
-        log.info("[_find_arthas_pids] 有效 PID 列表: %s", valid_pids)
-        return valid_pids
-
-    def _kill_stale_arthas(self, pids: List[int]) -> str:
-        """清理残留 arthas-boot 进程"""
-        if not pids:
-            return ""
-        
-        pid_str = " ".join(str(p) for p in pids)
-        log.info("[Arthas] 清理残留进程: %s", pid_str)
-        
-        # ✅ 分阶段清理: 先 SIGTERM, 再 SIGKILL
-        self._exec(
-            f"kill {pid_str} 2>/dev/null; sleep 2; "
-            f"kill -9 {pid_str} 2>/dev/null; sleep 1; true",
-            timeout=10,
-        )
-        
-        # ✅ 验证清理结果
-        remaining = self._find_arthas_pids()
-        if remaining:
-            log.warning("[Arthas] 清理后仍有残留进程: %s", remaining)
-            return f"已清理残留进程 {pid_str}, 但仍残留 {remaining}"
-        else:
-            log.info("[Arthas] 清理成功,无残留进程")
-            return f"已清理残留进程 {pid_str}"
+    def _attach_in_progress(self) -> bool:
+        """A launcher may belong to another session. Never terminate it on a failed ping."""
+        rc, out, _ = self._exec(
+            r"""for p in /proc/[0-9]*; do
+                read -r name < "$p/comm" || continue
+                case "$name" in java*) ;; *) continue;; esac
+                if tr '\000' '\n' < "$p/cmdline" 2>/dev/null | grep -Eq '(^|/)arthas-boot(.*)\.jar$'; then
+                    echo busy; break
+                fi
+            done""", timeout=8)
+        return rc != 0 or bool(out.strip())
 
     def _resolve_jar(self) -> bool:
         """确认 JAR 路径可用；找不到时按优先级探测备选路径"""
-        rc, _, _ = self._exec(f"test -f '{self.t.arthas_jar}'", timeout=5)
+        rc, _, _ = self._exec(f"test -f {shlex.quote(self.t.arthas_jar)}", timeout=5)
         if rc == 0:
             return True
         for fallback in [
@@ -191,34 +168,19 @@ class ArthasAgentManager:
         # 所以找不到 arthas-boot PID 是正常的，不应视为 zombie。
         if self._http_reachable():
             log.info("[Agent Reuse] HTTP reachable on port %s, Arthas agent is alive", port)
-            # 尝试查找 arthas-boot 进程（可能已退出，属正常）
-            arthas_pids = self._find_arthas_pids()
-            if arthas_pids:
-                if self._pid and self._pid not in arthas_pids:
-                    log.warning("[Agent Reuse] Expected PID %d not found, updating to %d",
-                               self._pid, arthas_pids[0])
-                    self._pid = arthas_pids[0]
-                elif not self._pid:
-                    self._pid = arthas_pids[0]
-                log.info("[Agent Reuse] Arthas PID %d found, reusing agent", self._pid)
-            else:
-                # arthas-boot 已退出，agent 在 JVM 内运行 — 这是正常状态
-                log.info("[Agent Reuse] arthas-boot process exited (normal after attach), "
-                         "agent running inside JVM on port %s", port)
-            return True, f"Arthas 已在运行，直接复用 (port {port}, pid {self._pid or 'in-jvm'})"
+            owner = self.http_owner_pid()
+            if not owner or (self._pid and owner != self._pid):
+                return False, "Arthas 监听进程与所选 JVM 不一致或无法核实"
+            self._pid = owner
+            return True, f"Arthas 已在运行，直接复用 (port {port}, pid {self._pid})"
 
-        # 情况 B: HTTP 不通，先清理残留进程
-        stale_pids = self._find_arthas_pids()
-        cleanup_msg = ""
-        if stale_pids:
-            cleanup_msg = self._kill_stale_arthas(stale_pids)
-            log.info(cleanup_msg)
-            time.sleep(1)
+        if self.http_owner_pid() or self._attach_in_progress():
+            return False, "检测到已有 Arthas 监听或挂载进程，请核实状态后再试"
 
         # 情况 C: 找目标 Java PID
         pid = self.find_java_pid()
         if not pid:
-            return False, "未找到 Java 进程，请确认 JVM 已启动"
+            return False, "未找到唯一 Java 进程，请确认 JVM 已启动并明确选择 PID"
 
         # 情况 D: 确认 JAR
         if not self._resolve_jar():
@@ -240,27 +202,27 @@ class ArthasAgentManager:
             f" -Darthas.telnetPort={self.t.arthas_telnet_port}"
             f" -Darthas.ip=127.0.0.1"
             f"{mcp_config}"
-            f" -jar {self.t.arthas_jar}"
+            f" -jar {shlex.quote(self.t.arthas_jar)}"
             f" {pid}"
             f" > /tmp/arthas_start.log 2>&1 </dev/null &"
             f" echo started_pid=$!"
         )
         log.info("[Arthas Start] 执行启动命令: %s", start_cmd)
         rc_s, out_s, err_s = self._exec(start_cmd, timeout=15)
-        log.info("[Arthas Start] 执行结果: rc=%d, pid=%d, jar=%s, out=%s, err=%s, cleanup=%s",
-                 rc_s, pid, self.t.arthas_jar, out_s.strip(), err_s.strip(), cleanup_msg)
+        if rc_s:
+            return False, f"Arthas 启动命令失败 (rc={rc_s})"
 
         # 轮询等待 HTTP 就绪（max 40s）
         log.info("[Arthas Start] 开始轮询 HTTP 就绪...")
         for i in range(40):
             time.sleep(1)
             if self._http_reachable():
+                if self.http_owner_pid() != pid:
+                    return False, "无法确认监听进程属于所选 JVM"
                 log.info("[Arthas Start] HTTP 就绪,耗时 %ds", i+1)
                 # ✅ 关键修复: 保存 java_pid
                 self._pid = pid
                 msg = f"Arthas 启动成功 (target PID={pid}, 耗时 {i+1}s)"
-                if cleanup_msg:
-                    msg += f"  [{cleanup_msg}]"
                 return True, msg
             if (i + 1) % 10 == 0:
                 log.info("[Arthas Start] 等待中... %ds/40s", i+1)

@@ -48,6 +48,43 @@ def _write_source(service, task, name, content):
     return source
 
 
+@pytest.mark.parametrize("name,content", [("empty.collapsed", ""), ("report.unknown", "invalid")])
+def test_bound_profile_rejects_unusable_files(service, name, content):
+    task = _task()
+    source = _write_source(service, task, name, content)
+    with pytest.raises(ValueError):
+        service._normalize_bound_artifact(task, {"local_file": str(source)})
+
+
+@pytest.mark.parametrize("name", ["", "missing.html", "empty.html", "wrong.jfr", "../outside.html"])
+def test_recovery_does_not_publish_missing_or_invalid_artifacts(tmp_path, monkeypatch, name):
+    from api import task_center
+    monkeypatch.setattr(task_center, "_PROFILER_OUTPUT_ROOT", tmp_path)
+    monkeypatch.setattr(task_center, "_RUN_LOG_ROOT", tmp_path / "logs")
+    run_dir = tmp_path / RUN_ID
+    run_dir.mkdir()
+    (run_dir / "empty.html").touch()
+    (run_dir / "wrong.jfr").write_bytes(b"abc")
+    (tmp_path / "outside.html").write_bytes(b"abc")
+    result = task_center._profiler_recovery_result({
+        "run_id": RUN_ID, "status": "completed", "format": "html",
+        "output_path": f"data/profiler/{RUN_ID}/{name}" if name else "",
+    })
+    assert result["status"] == "failed" and result["exit_code"] == 1 and result["artifacts"] == []
+
+
+def test_reject_changed_artifact_before_publishing(tmp_path, monkeypatch):
+    from api import task_center
+    monkeypatch.setattr(task_center, "_PROFILER_OUTPUT_ROOT", tmp_path)
+    source = tmp_path / RUN_ID / "report.html"
+    source.parent.mkdir()
+    source.write_text("changed", encoding="utf-8")
+    ref = dict(artifact_type="profiler_artifact", format="html",
+               path=f"data/profiler/{RUN_ID}/report.html", sha256="0" * 64)
+    with pytest.raises(ValueError, match="SHA256"):
+        task_center._validated_profiler_artifact_refs(RUN_ID, [ref])
+
+
 def test_collapsed_artifact_keeps_its_own_format(service):
     task = _task()
     source = _write_source(service, task, "in.collapsed", COLLAPSED)
@@ -209,9 +246,17 @@ def test_thread_facts_sidecar_becomes_a_registered_artifact(service, tmp_path):
 
     task = _task()
     run_dir = service._task_output_dir(task)
-    source = service.output_root / "threaddump-orders-1-20261117.json"
-    source.write_text(_json.dumps({"threads": [], "facts": THREAD_FACTS}), encoding="utf-8")
-    result = {"threads_json_file": str(source), "thread_facts": THREAD_FACTS}
+    source = run_dir / "threaddump-orders-1-20261117.json"
+    from services.evidence_parsers import analyze_thread_dump
+
+    threads = [
+        dict(id=1, name="a", state="BLOCKED", lockName="java.lang.Object@1a2b", lockOwnerId=2),
+        dict(id=2, name="b", state="BLOCKED", lockName="java.lang.Object@2a2b", lockOwnerId=1),
+        dict(id=3, name="h", state="RUNNABLE"),
+    ]
+    facts = analyze_thread_dump(threads).to_dict()
+    source.write_text(_json.dumps({"threads": threads, "facts": facts}), encoding="utf-8")
+    result = {"threads_json_file": str(source), "thread_facts": facts}
 
     artifacts = service._thread_facts_artifact(task, result)
 
@@ -225,7 +270,7 @@ def test_thread_facts_sidecar_becomes_a_registered_artifact(service, tmp_path):
     assert entry["headline_top_blocked_lock"] == "java.lang.Object@1a2b"
     # 原始 sidecar 被移入 run 目录，避免成为孤儿文件
     assert not source.exists()
-    assert (run_dir / "threaddump-orders-1-20261117.json").is_file()
+    assert (run_dir / "threads.json").is_file()
 
 
 def test_thread_facts_artifact_is_absent_without_facts(service):
@@ -233,3 +278,13 @@ def test_thread_facts_artifact_is_absent_without_facts(service):
 
     assert service._thread_facts_artifact(task, {"threads_json_file": "", "thread_facts": None}) == []
     assert service._thread_facts_artifact(task, {}) == []
+
+
+def test_thread_snapshot_rejects_foreign_files_and_forged_facts(service, tmp_path):
+    task = _task()
+    for root in (tmp_path, service._task_output_dir(task)):
+        source = root / "forged.json"
+        source.write_text(json.dumps({"threads": [], "facts": THREAD_FACTS}), encoding="utf-8")
+        with pytest.raises(ValueError):
+            service._thread_facts_artifact(task, {"threads_json_file": str(source), "thread_facts": THREAD_FACTS})
+        assert source.exists()

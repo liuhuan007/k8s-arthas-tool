@@ -1,11 +1,11 @@
-# Phase 6.5 Evidence Bundle Schema
+# [Phase 6.5](../specs/release-baseline.md) Evidence Bundle Schema
 
 ## 1. 目标
 
-Evidence bundle 为一次 Phase 6.5 真实发布验收提供可复算、可脱敏、可反查的证据索引。权威实现为 `tools/collect_release_evidence.py`，schema 标识固定为：
+Evidence bundle 为一次 [Phase 6.5](../specs/release-baseline.md) 真实发布验收提供可复算、可脱敏、可反查的证据索引。权威实现为 [`tools/collect_release_evidence.py`](../../tools/collect_release_evidence.py)，schema 标识固定为：
 
 ```json
-{"schema": "phase65-evidence-v1"}
+{"schema": "evidence-v1"}
 ```
 
 bundle 证明测试和真实外部执行的事实，不存储凭据，不替代产品数据库或审计日志。
@@ -15,7 +15,7 @@ bundle 证明测试和真实外部执行的事实，不存储凭据，不替代�
 推荐结构：
 
 ```text
-phase65-evidence/
+evidence/
   <YYYYMMDDTHHMMSSZ>/
     kubernetes/
       pod-snapshot.json
@@ -38,7 +38,7 @@ phase65-evidence/
 
 | 字段 | 类型 | 必需 | 说明 |
 |---|---|---:|---|
-| `schema` | string | 是 | 固定 `phase65-evidence-v1` |
+| `schema` | string | 是 | 固定 `evidence-v1` |
 | `created_at` | string | 是 | ISO 8601 UTC |
 | `status` | string | 是 | `PASS`、`FAIL` 或 `BLOCKED` |
 | `reason_code` | string | 是 | 稳定、无敏感信息的结果码 |
@@ -123,7 +123,7 @@ Profiler HTML 只能保存公共 API 返回的、经过环境保证不含 secret
 from pathlib import Path
 from tools.collect_release_evidence import verify_manifest
 
-assert verify_manifest(Path("phase65-evidence/<timestamp>/manifest.json"))
+assert verify_manifest(Path("evidence/<timestamp>/manifest.json"))
 ```
 
 审计步骤：

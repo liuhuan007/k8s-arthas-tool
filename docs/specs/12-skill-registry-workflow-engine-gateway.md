@@ -13,7 +13,7 @@
 
 本文只负责 Skill 导入/校验/发布、Workflow/DSL 执行、能力注册、MCP/平台工具暴露、授权与可用性过滤、SafetyGate 集成、审计和 **Task Center 执行交接**。
 
-本文不负责产品级 Agent 会话、诊断角色协调、问题理解、诊断报告或记忆；这些以 `15-intelligent-diagnosis-agent-platform.md` 为权威。诊断中心如何提供人工场景执行与诊断角色工具回退，以 `03-diagnosis-center.md` 为权威。
+本文不负责产品级 Agent 会话、诊断角色协调、问题理解、诊断报告或记忆；这些以 [`15-intelligent-diagnosis-agent-platform.md`](15-intelligent-diagnosis-agent-platform.md) 为权威。诊断中心如何提供人工场景执行与诊断角色工具回退，以 [`03-diagnosis-center.md`](03-diagnosis-center.md) 为权威。
 
 > 兼容历史名称 `Agent Tool Gateway` 仅用于说明既有接口来源；平台级权威边界统一称为 `Capability Gateway`。
 
@@ -48,7 +48,7 @@
 | GitHub 开源 | async-profiler、社区 Arthas 诊断脚本与 Playbook、开源巡检/采集工具 | 作为 `tool_package` 或 `diagnosis_capability` 导入，固定版本与 `sha256` |
 | 团队自研 | 内部诊断经验沉淀的 Skill / Workflow DSL / 脚本模板 | 在 Skill Registry 登记、校验、发布，不可变版本 |
 
-MVP 不交付完整 Skill 包市场、自动发布流水线或社区评分/检索；来源治理的权威约束见 `MVP_ARCHITECTURE.md` §2.2 与本文各章节。
+MVP 不交付完整 Skill 包市场、自动发布流水线或社区评分/检索；来源治理的权威约束见 [`MVP_ARCHITECTURE.md`](../MVP_ARCHITECTURE.md) [§2.2](12-skill-registry-workflow-engine-gateway.md#22-skill来源) 与本文各章节。
 
 ---
 
@@ -427,7 +427,7 @@ authorization → availability → SafetyGate → one Task Center run
 返回 run status、Evidence refs 和 artifacts
 ```
 
-假设选择、下一动作决策、结论和报告均由 `15-intelligent-diagnosis-agent-platform.md` 的 Diagnosis Agent Harness 负责；本文只定义能力资产如何被治理和执行。
+假设选择、下一动作决策、结论和报告均由 [`15-intelligent-diagnosis-agent-platform.md`](15-intelligent-diagnosis-agent-platform.md) 的 Diagnosis Agent Harness 负责；本文只定义能力资产如何被治理和执行。
 
 #### 3.3.2 Capability Gateway 实现
 

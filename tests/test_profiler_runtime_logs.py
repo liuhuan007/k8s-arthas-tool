@@ -100,7 +100,8 @@ class TestProfilerRuntimeLogs(unittest.TestCase):
         class FakeDatabase:
             @staticmethod
             def fetch_one(query, params):
-                return {"id": "prof-test", "run_id": "run-test", "status": "stopped"}
+                return {"id": "prof-test", "run_id": None, "status": "stopped",
+                        "cluster_name": "test", "namespace": "ns", "pod_name": "retry"}
 
             @staticmethod
             def update(table, values, where, params):
@@ -110,10 +111,15 @@ class TestProfilerRuntimeLogs(unittest.TestCase):
         service.db = FakeDatabase()
         service._state_lock = threading.RLock()
         service._running_threads = {}
+        import tempfile
+        service.output_root = tempfile.gettempdir()
         service._sampling_started_at = {"prof-test": "2026-07-25 09:00:00"}
 
-        with patch("services.profiler_service.threading.Thread") as thread_class:
-            result = service.start_task("prof-test")
+        with patch("services.profiler_service.reserve_attempt", return_value=None) as reserve, \
+                patch("services.profiler_service.threading.Thread") as thread_class:
+            result = service.start_task("prof-test", object())
+            reserve.assert_called_once()
+            service._release_slot(service._active_tasks["prof-test"])
 
         assert result["success"] is True
         assert "prof-test" not in service._sampling_started_at

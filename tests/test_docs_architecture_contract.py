@@ -123,8 +123,8 @@ def test_authority_documents_have_explicit_non_overlapping_ownership():
         assert POSITIONING in content
 
     assert '平台定位、目标用户、总体架构、产品与模块边界、菜单/工作台关系、阶段范围和非功能通信策略' in overview
-    assert 'Agent Harness 与诊断域契约以 `15-intelligent-diagnosis-agent-platform.md` 为权威' in overview
-    assert '能力治理以 `12-skill-registry-workflow-engine-gateway.md` 为权威' in overview
+    assert 'Agent Harness 与诊断域契约以 [`15-intelligent-diagnosis-agent-platform.md`](15-intelligent-diagnosis-agent-platform.md) 为权威' in overview
+    assert '能力治理以 [`12-skill-registry-workflow-engine-gateway.md`](12-skill-registry-workflow-engine-gateway.md) 为权威' in overview
     assert '不定义 `DiagnosisScope`、诊断角色路由、Evidence Schema、报告版本或 Skill DSL' in overview
 
     assert '高级人工诊断工作台与 Agent 失败回退入口' in diagnosis_center
@@ -343,8 +343,8 @@ def test_api_plan_and_compression_follow_the_scope_centered_authority():
         '## 3. 当前建议保留的 active 文档',
         '## 4. 可删除或归档候选',
     )
-    assert '`docs/specs/03-diagnosis-center.md`' in active_keep
-    assert '`docs/specs/12-skill-registry-workflow-engine-gateway.md`' in active_keep
+    assert '[`docs/specs/03-diagnosis-center.md`](specs/03-diagnosis-center.md)' in active_keep
+    assert '[`docs/specs/12-skill-registry-workflow-engine-gateway.md`](specs/12-skill-registry-workflow-engine-gateway.md)' in active_keep
     assert '03-diagnosis-center.md' not in archive_candidates
     assert '12-skill-registry-workflow-engine-gateway.md' not in archive_candidates
     assert '### 4.1 可以优先从 active 目录删除的重复文件' in compression
@@ -699,7 +699,7 @@ def test_diagnosis_role_authority_uses_target_terminology_and_runtime_contract()
         'docs/references/agentscope-2.0.4.post1-runtime-contract.md'
     )
     release_baseline = read_document(
-        'docs/specs/phase65-release-baseline.md'
+        'docs/specs/release-baseline.md'
     )
 
     for required in (

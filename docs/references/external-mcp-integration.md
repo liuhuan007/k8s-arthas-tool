@@ -5,13 +5,13 @@
 
 **文档版本**: v1.0
 **创建日期**: 2026-07-25
-**状态**: 设计（预留接入点，Phase 6.5 不默认启用 live MCP）
+**状态**: 设计（预留接入点，[Phase 6.5](../specs/release-baseline.md) 不默认启用 live MCP）
 
 **权威关联**：
-- 能力治理与白名单：`specs/12-skill-registry-workflow-engine-gateway.md`
-- Agent 主线/上下文组装：`specs/15-intelligent-diagnosis-agent-platform.md`
-- AgentScope 契约：`references/agentscope-2.0.4.post1-runtime-contract.md`
-- MVP 总入口与范围：`MVP_ARCHITECTURE.md`
+- 能力治理与白名单：[`specs/12-skill-registry-workflow-engine-gateway.md`](../specs/12-skill-registry-workflow-engine-gateway.md)
+- Agent 主线/上下文组装：[`specs/15-intelligent-diagnosis-agent-platform.md`](../specs/15-intelligent-diagnosis-agent-platform.md)
+- AgentScope 契约：[`references/agentscope-2.0.4.post1-runtime-contract.md`](agentscope-2.0.4.post1-runtime-contract.md)
+- MVP 总入口与范围：[`MVP_ARCHITECTURE.md`](../MVP_ARCHITECTURE.md)
 
 ---
 
@@ -23,7 +23,7 @@
 | 统一契约 | 外部 MCP 工具与内置 Arthas/K8s 工具走同一 `DiagnosisAction` / capability view 契约 |
 | fail closed | 未注册、未授权、白名单外的 MCP 工具一律不可见、不可调用 |
 | 证据可追溯 | MCP 返回数据必须形成 `Evidence`，引用 `task_logs.id`（对外 `run_id`） |
-| 不默认启用 | Phase 6.5 **不默认启用 live MCP**；仅预留接入点与配置骨架 |
+| 不默认启用 | [Phase 6.5](../specs/release-baseline.md) **不默认启用 live MCP**；仅预留接入点与配置骨架 |
 
 ---
 
@@ -74,7 +74,7 @@
 | `tool_allowlist` | 该 Server 允许暴露的工具白名单 |
 | `scope_types` / `diagnosis_domains` | 适用诊断域（如 `service` / `pod` / 监控） |
 | `risk_level` | 整体风险（外部只读查询通常 `low`/`medium`） |
-| `enabled` | 开关；Phase 6.5 默认 `false` |
+| `enabled` | 开关；[Phase 6.5](../specs/release-baseline.md) 默认 `false` |
 | `direction` | `southbound` 或 `northbound`；同一注册不能双向复用凭据 |
 | `transport` | `stdio` / `streamable_http` / 平台已验证的其他 transport |
 | `protocol_version` | 已验证的 MCP 协议版本；协商失败必须 fail closed |
@@ -198,7 +198,7 @@ Agent 生成 DiagnosisPlan（含 mcp 来源 Action）
 
 | 约束 | 说明 |
 |---|---|
-| 凭证管理 | MCP Server 凭证由 KMS / 密钥分级提供，不落库明文；轮换策略同 `09-security-audit.md` |
+| 凭证管理 | MCP Server 凭证由 KMS / 密钥分级提供，不落库明文；轮换策略同 [`09-security-audit.md`](../specs/09-security-audit.md) |
 | 网络隔离 | MCP Server 仅平台控制面可访问；不与 Pod / Agent 直连 |
 | 白名单强制 | 未在 `tool_allowlist` 的工具不可见、不可调用 |
 | 只读优先 | 默认只开放只读查询；写操作需显式授权与高风险确认 |
@@ -211,11 +211,11 @@ Agent 生成 DiagnosisPlan（含 mcp 来源 Action）
 
 ---
 
-## 5. Phase 6.5 落地状态
+## 5. [Phase 6.5](../specs/release-baseline.md) 落地状态
 
 - [x] 接入架构与统一契约已定义（本文）
 - [x] 与 `12` 号文档 capability view、`15` 号文档上下文组装的接口已对齐
 - [ ] 配置骨架（mcp_servers 注册表、开关、凭证来源）预留但未默认启用
 - [ ] Grafana MCP 真实联调留待 live MCP 纳入实施阶段（P1+）
 
-> Phase 6.5 非目标含“live MCP 默认启用”；本文为后续接入提供确定性与治理一致的起点。
+> [Phase 6.5](../specs/release-baseline.md) 非目标含“live MCP 默认启用”；本文为后续接入提供确定性与治理一致的起点。

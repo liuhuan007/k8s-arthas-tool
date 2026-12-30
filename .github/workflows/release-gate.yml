@@ -4,19 +4,19 @@ on:
   workflow_dispatch:
 
 env:
-  E2E_EVIDENCE_DIR: phase65-evidence
+  E2E_EVIDENCE_DIR: evidence
 
 jobs:
   local-gates:
     runs-on: ubuntu-latest
     env:
       FLASK_ENV: testing
-      DB_FILE: /tmp/phase65-release-gate.db
-      OUTPUT_DIR: /tmp/phase65-release-gate-profiler
-      SECRET_KEY: phase65-ci-secret-key
-      ADMIN_PASSWORD: phase65-ci-admin-password
+      DB_FILE: /tmp/release-gate.db
+      OUTPUT_DIR: /tmp/release-gate-profiler
+      SECRET_KEY: ci-secret-key
+      ADMIN_PASSWORD: ci-admin-password
       TEST_USER: admin
-      TEST_PASS: phase65-ci-admin-password
+      TEST_PASS: ci-admin-password
       BASE_URL: http://127.0.0.1:5005
     steps:
       - uses: actions/checkout@v4
@@ -50,7 +50,7 @@ jobs:
   cpu-real-e2e:
     runs-on: ubuntu-latest
     needs: [local-gates]
-    environment: phase65-release
+    environment: release
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -64,6 +64,7 @@ jobs:
           E2E_USERNAME: ${{ secrets.E2E_USERNAME }}
           E2E_PASSWORD: ${{ secrets.E2E_PASSWORD }}
           E2E_KUBE_CONTEXT: ${{ secrets.E2E_KUBE_CONTEXT }}
+          CPU_E2E_WORKLOAD_IMAGE: ${{ vars.CPU_E2E_WORKLOAD_IMAGE }}
           E2E_CLUSTER_NAME: ${{ vars.E2E_CLUSTER_NAME }}
           E2E_NAMESPACE: ${{ vars.E2E_NAMESPACE }}
           E2E_SERVICE_NAME: ${{ vars.E2E_SERVICE_NAME }}
@@ -78,10 +79,10 @@ jobs:
           set -e
           test "$code" -eq 0
       - name: Require PASS manifest
-        run: python -c "import json, pathlib; manifests=list(pathlib.Path('phase65-evidence').glob('*/manifest.json')); assert manifests; assert json.loads(manifests[-1].read_text())['status']=='PASS'"
+        run: python -c "import json, pathlib; manifests=list(pathlib.Path('evidence').glob('*/manifest.json')); assert manifests; assert json.loads(manifests[-1].read_text())['status']=='PASS'"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: phase65-release-evidence
-          path: phase65-evidence
+          name: release-evidence
+          path: evidence
           if-no-files-found: error

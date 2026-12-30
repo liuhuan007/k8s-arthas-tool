@@ -1,8 +1,8 @@
-# Phase 6.5 发布运行手册
+# [Phase 6.5](../specs/release-baseline.md) 发布运行手册
 
 ## 1. 支持边界
 
-Phase 6.5 的正式发布基线为 Python 3.11+、Flask、SQLite、单实例。默认角色运行时为 `builtin`；`agentscope` 仅是同进程、显式选择的单诊断角色分析运行时，版本必须精确为 `agentscope==2.0.4.post1`。
+[Phase 6.5](../specs/release-baseline.md) 的正式发布基线为 Python 3.11+、Flask、SQLite、单实例。默认角色运行时为 `builtin`；`agentscope` 仅是同进程、显式选择的单诊断角色分析运行时，版本必须精确为 `agentscope==2.0.4.post1`。
 
 本版本只支持空库重建，不支持旧库迁移、原位升级、启动期 `ALTER TABLE`、reconcile 或 backfill。部署只支持一个应用进程/Pod，不支持 HA、多副本、共享 SQLite、HPA、多 worker、AgentScope Team 或隔离 Worker。
 
@@ -28,7 +28,7 @@ CapabilityRegistry
 - `CONFIG_DIR`：默认 `/app/data/config`。
 - `AGENT_ROLE_RUNTIME`：`builtin` 或 `agentscope`，默认 `builtin`。
 
-Kubernetes 权威清单位于 `deploy/k8s/phase65-single-instance.yaml`。部署前必须预先创建 `k8s-arthas-phase65-secrets`，其键为 `SECRET_KEY` 和 `ADMIN_PASSWORD`。仓库不提交 Secret 对象或占位 secret 值。
+Kubernetes 权威清单位于 [`deploy/k8s/single-instance.yaml`](../../deploy/k8s/single-instance.yaml)。部署前必须预先创建 `k8s-arthas-secrets`，其键为 `SECRET_KEY` 和 `ADMIN_PASSWORD`。仓库不提交 Secret 对象或占位 secret 值。
 
 ## 3. G0–G6 发布门禁
 
@@ -88,7 +88,7 @@ pytest tests/test_agent_cpu_auto_execution.py \
 
 ### G5：真实 CPU E2E
 
-按 `phase65-cpu-e2e-runbook.md` 在 protected release environment 中运行：
+按 [`cpu-e2e-runbook.md`](cpu-e2e-runbook.md) 在 protected release environment 中运行：
 
 ```bash
 make e2e-cpu-real
@@ -120,7 +120,7 @@ fresh install 在单个 `BEGIN IMMEDIATE` 事务内创建表、索引和 seed，
 
 正常重启时，当前库必须同时满足：
 
-- `schema_metadata.schema_version == phase65-1`；
+- `schema_metadata.schema_version == 1`；
 - marker fingerprint 等于当前 canonical fingerprint；
 - 实际 PRAGMA contract 完全一致。
 
@@ -152,21 +152,24 @@ python tools/reset_database.py --dry-run
 
 1. 创建外部 Secret。
 2. 校验清单固定 `replicas: 1`、`strategy.type: Recreate`、一个应用容器、无 HPA/多 worker。
-3. 应用 PVC、Service、Deployment 清单。
-4. 等待 readiness `/api/health` 返回 `200`、`status=ready`。
-5. 执行 G5，并归档 evidence bundle。
+3. 将初始化容器和应用容器固定到同一镜像摘要。镜像使用 UID 和 GID 10001，Pod 设置 `fsGroup: 10001` 和 `OnRootMismatch`。挂载已有卷前先备份并确认存储驱动的属组处理方式，检查该身份对卷根目录、配置、数据库及采样目录有写权限。卷根属组合规时，子目录权限仍可能不正确。
+4. 应用 PVC、Service、Deployment 清单。初始化容器只在对应条目缺失时复制默认 `config/agents` 目录和 `config/external_links.json`。已有角色目录按整体保留，缺少新角色时需先比对配置。集群凭据和 LDAP 私有配置由部署方独立提供。
+5. 等待 readiness `/api/health` 返回 `200`、`status=ready`。
+6. 执行 G5，并归档 evidence bundle。
 
 回滚：
 
-- 回滚应用镜像时仍保持单实例 `Recreate`。
+- 同步回滚初始化容器和应用镜像，保持单实例 `Recreate`，核对已持久化的角色配置与卷权限。镜像回滚不会恢复已有配置。
 - 数据库不可向旧 schema 原位降级；必须停止服务、保留原库备份，并使用与回滚版本匹配的已验证空库重新初始化。
 - 发布失败期间不得运行第二副本规避单实例约束。
 
-## 7. readiness 判定
+## 7. 存活与就绪判定
+
+Kubernetes 存活探针使用 `GET /api/live`，仅确认 HTTP 进程可响应。数据库忙或采样目录不可写时，检查就绪详情和在途任务，避免重启打断采样。
 
 `GET /api/health`：
 
 - `READY`：HTTP 200，包含 `ok=true`、`status=ready`、runtime 和 database state。
-- `NOT_STARTED` / `INITIALIZING` / `FAILED`：HTTP 503。
+- 未启动、初始化中、启动失败或运行降级时返回 HTTP 503。通过 `GET /api/health?details=1` 查看问题及最近正常时间。
 
 health payload 不得包含数据库路径、SQL、provider 原始异常、token、connection id 或 secret。

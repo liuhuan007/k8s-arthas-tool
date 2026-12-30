@@ -1,8 +1,8 @@
-# Phase 6.5 可交付基线收口 — 增量 PRD
+# [Phase 6.5](release-baseline.md) 可交付基线收口 — 增量 PRD
 
 **文档状态**：待实施 / 发布门禁权威  
 **目标发布日期**：2026-08-01  
-**Project Name**：`k8s_arthas_phase65_release_baseline`  
+**Project Name**：`k8s_arthas_release_baseline`<br>
 **Language**：中文  
 **Programming Language / Stack**：Python 3.11+、Flask、SQLite、原生 JavaScript、Kubernetes、Arthas；可选 `agentscope==2.0.4.post1`  
 
@@ -32,8 +32,8 @@ CapabilityRegistry
 
 截至本文编写时，当前仓库状态表明核心纵向能力已具备，但尚不满足正式发布门禁：
 
-- `Dockerfile` 已使用 `python:3.11`，并通过 `INSTALL_AGENTSCOPE=true` 可选安装 `requirements-agentscope.txt`。
-- `requirements-agentscope.txt` 已精确锁定 `agentscope==2.0.4.post1`；默认镜像不强制安装 AgentScope。
+- `Dockerfile` 已使用 `python:3.11`，并通过 `INSTALL_AGENTSCOPE=true` 可选安装 [`requirements-agentscope.txt`](../../requirements-agentscope.txt)。
+- [`requirements-agentscope.txt`](../../requirements-agentscope.txt) 已精确锁定 `agentscope==2.0.4.post1`；默认镜像不强制安装 AgentScope。
 - builtin 核心、CPU 自动执行、真实 MCP/Task Center 纵向与主链收敛测试抽样结果为 **14 passed**；存在 `asyncio_mode` 未识别警告，测试环境依赖仍需收口。
 - 当前文档完整性扫描结果为 **74 documents、0 exact duplicate、0 broken relative link、0 old filename reference**。
 - 架构契约聚合抽样为 **30 passed / 6 failed**；失败集中于压缩后文档路径和归档引用仍被旧测试断言，不属于业务执行链失败，但仍阻断发布。
@@ -122,7 +122,7 @@ Phase 6.5 不重做页面，沿用 Session-backed Agent Workbench，重点补齐
 
 - 主测试矩阵必须在 Python 3.11+ 上 **0 failed**。
 - 当前 6 个文档架构契约失败必须修复或按当前归档事实更新测试，不能忽略。
-- `pytest.ini` 的 `asyncio_mode` 警告必须通过安装匹配插件或移除无效配置消除。
+- [`pytest.ini`](../../pytest.ini) 的 `asyncio_mode` 警告必须通过安装匹配插件或移除无效配置消除。
 - builtin lane：不安装 AgentScope，核心测试全绿；AgentScope 专属测试仅可因“可选依赖未安装”而明确 skip。
 - AgentScope lane：安装精确 pin 后，版本契约、真实单角色 `Agent.reply()`、超时容量恢复、严格输出归一化测试不得 skip 且必须通过。
 
@@ -142,11 +142,11 @@ Phase 6.5 不重做页面，沿用 Session-backed Agent Workbench，重点补齐
 
 ### G5 — 真实 CPU 纵向门禁
 
-按第 8 节完成一次无 mock 的可复核验收；缺少真实 Kubernetes Java Pod、Arthas、Task Center run 或真实 Profiler 产物时不得通过。
+按[第 8 节](#8-cpu-高真实纵向验收)完成一次无 mock 的可复核验收；缺少真实 Kubernetes Java Pod、Arthas、Task Center run 或真实 Profiler 产物时不得通过。
 
 ### G6 — 文档与仓库门禁
 
-- `tools/check_docs_integrity.py`：0 broken relative link、0 active/archive exact duplicate。
+- [`tools/check_docs_integrity.py`](../../tools/check_docs_integrity.py)：0 broken relative link、0 active/archive exact duplicate。
 - 权威文档、路线图、运行时 pin、Docker/CI 与发布说明口径一致。
 - `git diff --check` 退出 0。
 - 发布候选提交不得包含临时数据库、密钥、运行日志、Profiler 私有产物或无关工作区改动。
@@ -173,7 +173,7 @@ Phase 6.5 不重做页面，沿用 Session-backed Agent Workbench，重点补齐
 4. 前四步自动执行，每步均创建唯一 `task_logs.id/run_id` 和成功或失败 Evidence，不以模拟返回替代。
 5. `profiler_cpu` 停在 `needs_confirmation`，页面展示实际 Pod/容器、30 秒、CPU event、风险和预期产物。
 6. 用户确认后，服务端只凭 persisted `action_id` 重新校验 scope、capability revision、权限与参数，再执行真实 Profiler。
-7. 生成可下载的真实 HTML 火焰图产物，并由 Task Center 结果与 Evidence 引用；公共响应不包含敏感原始输出。
+7. 生成可下载的真实 collapsed 折叠栈产物，由 Task Center 结果与 Evidence 引用。公共响应不包含敏感原始输出。
 8. 生成不可变版本化报告，至少包含：
    - JVM/CPU 概览事实；
    - Top CPU 线程；
@@ -233,9 +233,9 @@ Phase 6.5 仅在以下条件全部满足时可标记发布：
 - [ ] 可选 AgentScope 精确为 `2.0.4.post1`，同进程单角色、纯数据边界、显式失败关闭通过。
 - [ ] CI 全量测试 0 failed、无无效 pytest 配置警告；当前文档架构契约失败已清零。
 - [ ] 默认镜像与 AgentScope 可选镜像均完成 blocking build 和 smoke test。
-- [ ] CPU 高真实纵向验收满足第 8 节全部通过标准。
+- [ ] CPU 高真实纵向验收满足[第 8 节](#8-cpu-高真实纵向验收)全部通过标准。
 - [ ] session/plan/action/run/Evidence/report 链路可回放，`task_logs.id == run_id`。
-- [ ] 进程重启、Pod 变化、步骤失败、重复确认、过期确认和运行时失败恢复符合第 9 节。
+- [ ] 进程重启、Pod 变化、步骤失败、重复确认、过期确认和运行时失败恢复符合[第 9 节](#9-失败恢复场景)。
 - [ ] facts、inferences、unresolved_items 分层正确，模型输出不作为独立 Evidence。
 - [ ] 公共 API、事件、Evidence、报告和日志通过敏感信息泄漏测试。
 - [ ] 文档完整性扫描、架构契约测试和 `git diff --check` 全绿。

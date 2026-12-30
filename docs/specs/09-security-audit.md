@@ -344,7 +344,7 @@ P0 不创建 `capability_user_groups`，也不在诊断能力表预留 group 可
 
 ## 8. 密钥与凭证管理（分级 / 轮换 / MCP Token / 模型 Key）
 
-> 本节约来自历史设计归档（`docs/archive/output/安全设计.md` §6），经评审后并入当前安全权威。仅记录目标 schema 与红线，厂商/实例/版本以实际落地为准。
+> 本节约来自历史设计归档（`docs/archive/output/安全设计.md` [§6](09-security-audit.md#6-外部链接安全)），经评审后并入当前安全权威。仅记录目标 schema 与红线，厂商/实例/版本以实际落地为准。
 
 ### 8.1 KMS/Vault 私网接入与职责
 

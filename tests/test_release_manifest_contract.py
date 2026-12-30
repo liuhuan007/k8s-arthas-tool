@@ -8,7 +8,7 @@ from backend.core.arthas_agent import ARTHAS_DEFAULT_JAR
 
 
 ROOT = Path(__file__).resolve().parents[1]
-MANIFEST = ROOT / "deploy" / "k8s" / "phase65-single-instance.yaml"
+MANIFEST = ROOT / "deploy" / "k8s" / "single-instance.yaml"
 CPU_WORKLOAD_MANIFEST = ROOT / "e2e" / "release" / "cpu-hotspot" / "deployment.yaml"
 CPU_WORKLOAD_DOCKERFILE = ROOT / "e2e" / "release" / "cpu-hotspot" / "Dockerfile"
 CPU_WORKLOAD_SOURCE = ROOT / "e2e" / "release" / "cpu-hotspot" / "HotCpuApplication.java"
@@ -18,7 +18,7 @@ def _documents():
     return [document for document in yaml.safe_load_all(MANIFEST.read_text("utf-8")) if document]
 
 
-def test_phase65_manifest_is_single_instance_recreate_only():
+def test_manifest_is_single_instance_recreate_only():
     documents = _documents()
     deployments = [item for item in documents if item.get("kind") == "Deployment"]
     assert len(deployments) == 1
@@ -28,14 +28,14 @@ def test_phase65_manifest_is_single_instance_recreate_only():
     assert not [item for item in documents if item.get("kind") == "HorizontalPodAutoscaler"]
 
 
-def test_phase65_manifest_persists_database_and_profiler_output_and_has_probes():
+def test_manifest_persists_database_and_profiler_output_and_has_probes():
     deployment = next(item for item in _documents() if item.get("kind") == "Deployment")
     containers = deployment["spec"]["template"]["spec"]["containers"]
     assert len(containers) == 1
     container = containers[0]
     assert container["name"] == "application"
     assert container["readinessProbe"]["httpGet"]["path"] == "/api/health"
-    assert container["livenessProbe"]["httpGet"]["path"] == "/api/health"
+    assert container["livenessProbe"]["httpGet"]["path"] == "/api/live"
     assert {item["mountPath"] for item in container["volumeMounts"]} == {"/app/data"}
     env = {item["name"]: item for item in container["env"]}
     assert env["DB_FILE"]["value"] == "/app/data/db/arthas.db"
@@ -45,7 +45,49 @@ def test_phase65_manifest_persists_database_and_profiler_output_and_has_probes()
     assert "secretKeyRef" in env["ADMIN_PASSWORD"]["valueFrom"]
 
 
-def test_phase65_manifest_uses_secret_references_without_placeholder_secret_values():
+def test_image_and_pod_keep_default_roles_available_on_empty_volume():
+    docker = (ROOT / "Dockerfile").read_text("utf-8")
+    assert re.search(r"^COPY .*llms\.txt .*", docker, re.M)
+    assert "COPY data/config ./data/config" in docker
+    rules = (ROOT / ".dockerignore").read_text("utf-8").splitlines()
+    assert rules.index("**") < rules.index("!llms.txt")
+    assert rules.index("data/*") < rules.index("!data/config") < rules.index("data/config/*")
+    assert [rule for rule in rules if rule.startswith("!data/config/")] == [
+        "!data/config/agents",
+        "!data/config/agents/**",
+        "!data/config/external_links.json",
+        "!data/config/ldap.example.json",
+    ]
+    assert rules.index("data/config/*") < rules.index("!data/config/agents")
+    deployment = next(item for item in _documents() if item.get("kind") == "Deployment")
+    spec = deployment["spec"]["template"]["spec"]
+    uid, gid = map(int, re.search(r"^USER (\d+):(\d+)$", docker, re.M).groups())
+    assert uid > 0 and gid == spec["securityContext"]["fsGroup"] > 0
+    init, = spec["initContainers"]
+    assert init["image"] == spec["containers"][0]["image"]
+    assert init["command"] == ["python", "tools/initialize_pod_config.py"]
+    assert init["volumeMounts"] == [{"name": "data", "mountPath": "/volume"}]
+
+
+def test_seed_pod_config_never_overwrites_or_copies_site_credentials(tmp_path):
+    from tools.initialize_pod_config import initialize
+
+    source = tmp_path / "defaults"
+    target = tmp_path / "volume"
+    target.mkdir()
+    (source / "agents").mkdir(parents=True)
+    (source / "agents" / "role.yaml").write_text("default")
+    (source / "ldap.json").write_text("private")
+    initialize(source, target)
+    role = target / "config" / "agents" / "role.yaml"
+    assert role.read_text() == "default"
+    assert not (target / "config" / "ldap.json").exists()
+    role.write_text("custom")
+    initialize(source, target)
+    assert role.read_text() == "custom"
+
+
+def test_manifest_uses_secret_references_without_placeholder_secret_values():
     documents = _documents()
     assert not [item for item in documents if item.get("kind") == "Secret"]
     deployment = next(item for item in documents if item.get("kind") == "Deployment")
@@ -56,11 +98,11 @@ def test_phase65_manifest_uses_secret_references_without_placeholder_secret_valu
     for secret_name in ("SECRET_KEY", "ADMIN_PASSWORD"):
         assert "value" not in env[secret_name]
         reference = env[secret_name]["valueFrom"]["secretKeyRef"]
-        assert reference["name"] == "k8s-arthas-phase65-secrets"
+        assert reference["name"] == "k8s-arthas-secrets"
         assert reference["key"] == secret_name
 
 
-def test_phase65_manifest_does_not_configure_multiple_workers():
+def test_manifest_does_not_configure_multiple_workers():
     content = MANIFEST.read_text("utf-8").lower()
     for forbidden in ("gunicorn", "--workers", "web_concurrency", "horizontalpodautoscaler"):
         assert forbidden not in content
@@ -83,8 +125,8 @@ def test_cpu_hotspot_workload_is_single_replica_recreate_and_secret_free():
     assert container["name"] == "cpu-hotspot"
     # readiness probe 用 grep 防自匹配惯用法 '[c]om...'，归一化后再断言
     probe_command = container["readinessProbe"]["exec"]["command"][-1]
-    assert "com.example.phase65.HotCpuApplication" in probe_command.replace("[c]", "c")
-    assert service["spec"]["selector"] == {"app": "phase65-cpu-hotspot"}
+    assert "com.example.HotCpuApplication" in probe_command.replace("[c]", "c")
+    assert service["spec"]["selector"] == {"app": "cpu-hotspot"}
     serialized = CPU_WORKLOAD_MANIFEST.read_text(encoding="utf-8").lower()
     assert not any(marker in serialized for marker in ("secretkeyref", "password", "token="))
 
@@ -92,7 +134,7 @@ def test_cpu_hotspot_workload_is_single_replica_recreate_and_secret_free():
 def test_cpu_hotspot_image_has_predictable_method_and_non_root_runtime():
     source = CPU_WORKLOAD_SOURCE.read_text(encoding="utf-8")
     dockerfile = CPU_WORKLOAD_DOCKERFILE.read_text(encoding="utf-8")
-    assert "package com.example.phase65;" in source
+    assert "package com.example;" in source
     assert "public static long spinCpu" in source
     assert "USER" in dockerfile
     assert "HotCpuApplication" in dockerfile
@@ -129,9 +171,43 @@ def test_readiness_probe_matches_the_actual_container_command_line():
     """探针 grep 的是主类名；`java -jar` 不会把主类写进 argv，Pod 将永远 NotReady。"""
     _, container = _cpu_container()
     argv = _entrypoint_argv()
+    assert container["securityContext"]["runAsNonRoot"] is True
+    assert re.search(r"^USER [1-9][0-9]*:[1-9][0-9]*$", CPU_WORKLOAD_DOCKERFILE.read_text(), re.M)
+    assert "!" + CPU_WORKLOAD_SOURCE.relative_to(ROOT).as_posix() in (
+        ROOT / ".dockerignore"
+    ).read_text().splitlines()
     assert _probe_regex(container).search(argv), (
         f"readiness probe cannot match ENTRYPOINT argv: {argv!r}"
     )
+
+
+def test_release_probe_checks_only_the_workload_jvm(tmp_path):
+    import os
+    import shutil
+    import subprocess
+    from tools.run_cpu_release_e2e import _HOTSPOT_PROBE
+
+    shell = Path(shutil.which("git")).parents[1] / "bin" / "sh.exe" if os.name == "nt" else "/bin/sh"
+    probe = _HOTSPOT_PROBE.replace("/proc/", "./proc/")
+    proc = tmp_path / "proc" / "11"
+    proc.mkdir(parents=True)
+    (proc / "comm").write_bytes(b"java\n")
+    (proc / "stat").write_bytes(b"11 (java) S " + b"0 " * 18 + b"2906890263\n")
+
+    def check(argv):
+        (proc / "cmdline").write_bytes(b"\0".join(arg.encode() for arg in argv) + b"\0")
+        result = subprocess.run([shell, "-c", probe], cwd=tmp_path, capture_output=True, timeout=10, check=True)
+        assert not result.stderr
+        return result.stdout.strip()
+
+    argv = _entrypoint_argv().split()
+    assert check(argv) == b"11 2906890263"
+    assert check(["java", "-jar", "unrelated.jar", argv[-1]]) == b"hotspot_class_mismatch"
+    assert check(["java", "-Dtoken=private", "-jar", "unrelated.jar"]) == b"hotspot_class_mismatch"
+    other = tmp_path / "proc" / "12"
+    other.mkdir()
+    (other / "comm").write_bytes(b"java\n")
+    assert check(argv) == b"java_process_not_unique"
 
 
 def test_image_bundles_arthas_launcher_at_a_detection_path():

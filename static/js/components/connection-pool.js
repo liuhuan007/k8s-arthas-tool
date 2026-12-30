@@ -7,6 +7,26 @@
 const ConnectionPool = (function() {
   'use strict';
   let addViewOpen = false;
+  let clusterRequest = 0, namespaceRequest = 0, podRequest = 0;
+  function resetPodPicker(message) {
+    ++podRequest;
+    document.getElementById('poolSelPod').replaceChildren(new Option(message, ''));
+    document.getElementById('addConnPreview').textContent = message;
+    updateContainers();
+  }
+
+  function updateContainers() {
+    const opt = document.getElementById('poolSelPod').selectedOptions[0];
+    const names = (opt?.dataset.containers || '').split(',').filter(Boolean);
+    const select = document.getElementById('poolSelContainer');
+    document.getElementById('poolContainerField').hidden = !names.length;
+    select.replaceChildren(...names.map(name => new Option(name, name)));
+    if (names.length > 1) {
+      select.prepend(new Option('请选择目标容器', ''));
+      select.value = '';
+    }
+    document.getElementById('poolAddConfirm').disabled = !opt?.value || names.length > 1;
+  }
 
   function init() {
     render();
@@ -25,16 +45,21 @@ const ConnectionPool = (function() {
     const clusterSel = document.getElementById('poolSelCluster');
     if (clusterSel) clusterSel.addEventListener('change', async () => {
       const cluster = clusterSel.value;
+      const request = ++namespaceRequest;
+      resetPodPicker('选择命名空间后加载 Pod');
       document.getElementById('poolSelNs').innerHTML = '<option value="">加载中...</option>';
       document.getElementById('poolSelPod').innerHTML = '<option value="">选择 Pod...</option>';
       if (!cluster) { document.getElementById('poolSelNs').innerHTML = '<option value="">选择命名空间...</option>'; return; }
       try {
         const r = await fetch(`${API}/clusters/${encodeURIComponent(cluster)}/namespaces`, { credentials: 'include' });
         const d = await r.json();
+        if (request !== namespaceRequest) return;
+        if (!r.ok) throw new Error('namespace');
         const ns = d.namespaces || d || [];
         document.getElementById('poolSelNs').innerHTML = '<option value="">选择命名空间...</option>' +
           ns.map(n => `<option value="${n}">${n}</option>`).join('');
       } catch (e) {
+        if (request !== namespaceRequest) return;
         document.getElementById('poolSelNs').innerHTML = '<option value="">加载失败</option>';
       }
     });
@@ -45,7 +70,11 @@ const ConnectionPool = (function() {
 
     // Pod 选择变化 → 更新预览
     const podSel = document.getElementById('poolSelPod');
-    if (podSel) podSel.addEventListener('change', () => updatePodPreview());
+    if (podSel) podSel.addEventListener('change', () => { updateContainers(); updatePodPreview(); });
+    document.getElementById('poolSelContainer').addEventListener('change', e => {
+      document.getElementById('poolAddConfirm').disabled = !e.target.value;
+      updatePodPreview();
+    });
 
     // 初始加载集群列表
     loadClusters();
@@ -86,6 +115,10 @@ const ConnectionPool = (function() {
   }
 
   async function loadClusters() {
+    const request = ++clusterRequest;
+    ++namespaceRequest;
+    document.getElementById('poolSelNs').replaceChildren(new Option('选择命名空间...', ''));
+    resetPodPicker('请选择集群和命名空间');
     const sel = document.getElementById('poolSelCluster');
     if (!sel) return;
     sel.innerHTML = '<option value="">加载中...</option>';
@@ -93,6 +126,8 @@ const ConnectionPool = (function() {
       const r = await fetch(`${API}/clusters`, { credentials: 'include' });
       if (r.status === 401) { toast('请先登录', 'warn'); return; }
       const d = await r.json();
+      if (request !== clusterRequest) return;
+      if (!r.ok) throw new Error('clusters');
       const clusters = d.clusters || d || [];
       if (clusters.length) {
         sel.innerHTML = '<option value="">选择集群...</option>' +
@@ -101,6 +136,7 @@ const ConnectionPool = (function() {
         sel.innerHTML = '<option value="">暂无集群</option>';
       }
     } catch (e) {
+      if (request !== clusterRequest) return;
       console.warn('[Pool] loadClusters failed:', e);
       sel.innerHTML = '<option value="">加载失败</option>';
     }
@@ -111,20 +147,27 @@ const ConnectionPool = (function() {
     const ns = document.getElementById('poolSelNs')?.value;
     const podSelect = document.getElementById('poolSelPod');
     const preview = document.getElementById('addConnPreview');
-    if (!podSelect || !cluster || !ns) return;
-    podSelect.innerHTML = '<option value="">加载中...</option>';
-    if (preview) preview.innerHTML = '<div style="color:var(--tx3)">加载中...</div>';
+    resetPodPicker(ns ? '加载中...' : '请选择命名空间');
+    if (!cluster || !ns) return;
+    const request = podRequest;
     try {
-      const r = await fetch(`${API}/clusters/${encodeURIComponent(cluster)}/pods?namespace=${encodeURIComponent(ns)}`, { credentials: 'include' });
+      const r = await fetch(API + '/clusters/' + encodeURIComponent(cluster) + '/pods?namespace=' + encodeURIComponent(ns), {credentials:'include'});
+      if (request !== podRequest) return;
+      if (r.status === 403) return resetPodPicker('无权查看命名空间 ' + ns + '，请切换或申请权限');
+      if (!r.ok) throw new Error('pods');
       const d = await r.json();
-      if (d.pods) {
-        podSelect.innerHTML = '<option value="">选择 Pod...</option>' +
-          d.pods.map(p => `<option value="${p.name}" data-containers="${(p.containers||[]).join(',')}">[${p.phase}] ${p.name}</option>`).join('');
-        if (preview) preview.innerHTML = `<div style="font-size:12px;color:var(--tx3)">共 ${d.pods.length} 个 Pod，请从左侧选择</div>`;
+      if (request !== podRequest) return;
+      if (!Array.isArray(d.pods)) throw new Error('pods');
+      if (!d.pods.length) return resetPodPicker('当前命名空间暂无 Pod');
+      podSelect.replaceChildren(new Option('选择 Pod...', ''));
+      for (const p of d.pods) {
+        const option = new Option('[' + p.phase + '] ' + p.name, p.name);
+        option.dataset.containers = (p.containers || []).join(',');
+        podSelect.add(option);
       }
+      preview.textContent = '共 ' + d.pods.length + ' 个 Pod，请选择';
     } catch (e) {
-      podSelect.innerHTML = '<option value="">加载失败</option>';
-      if (preview) preview.innerHTML = '<div style="color:var(--a5)">Pod 列表加载失败</div>';
+      if (request === podRequest) resetPodPicker('Pod 列表加载失败，请重新选择命名空间');
     }
   }
 
@@ -157,7 +200,7 @@ const ConnectionPool = (function() {
       ${containers.length ? `
       <div style="margin-bottom:10px">
         <div style="font-size:10px;color:var(--tx3);margin-bottom:2px;text-transform:uppercase">容器</div>
-        <div style="font-size:12px;color:var(--tx)">${containers.join(', ')}</div>
+        <div style="font-size:12px;color:var(--tx)">${escapeHtml(document.getElementById('poolSelContainer').value || '请选择目标容器')}</div>
       </div>` : ''}
       <div style="padding:8px;background:var(--bg2);border-radius:4px;font-size:11px;color:var(--tx3);margin-top:8px">
         点击"连接"按钮建立 Pod 连接
@@ -265,7 +308,7 @@ const ConnectionPool = (function() {
       el.innerHTML = `<div class="pool-empty">
         <div class="pool-empty-icon">🔌</div>
         <div class="pool-empty-title">暂无连接</div>
-        <div class="pool-empty-desc">点击右侧"+ 新连接"开始</div>
+        <div class="pool-empty-desc">点击上方“+ 连接 Pod”开始</div>
       </div>`;
       return;
     }
@@ -311,7 +354,7 @@ const ConnectionPool = (function() {
       ${c.state === 'disconnected' || c.state === 'dead' ? `<button class="pool-card-reconnect-btn" onclick="event.stopPropagation();ConnectionPool.reconnect('${idArg}')">⚡ 重连</button>` : ''}
       ${c.state === 'connected' && c.level !== 'arthas' ? `<button class="pool-card-upgrade-btn" onclick="event.stopPropagation();ConnectionPool.upgradeArthas('${idArg}')">🚀 启动 Arthas</button>` : ''}
       <div class="pool-card-meta">
-        <span>${escapeHtml(c.cluster)}/${escapeHtml(c.namespace)}</span>
+        <span>${escapeHtml(c.cluster)}/${escapeHtml(c.namespace)}${c.container ? ' · ' + escapeHtml(c.container) : ''}</span>
         <span title="${escapeHtml(c.runtimeType)}">${escapeHtml(c.runtimeDisplayType)}</span>
       </div>
       <div class="pool-card-detail${expanded ? ' show' : ''}">
@@ -436,13 +479,19 @@ const ConnectionPool = (function() {
     const namespace = document.getElementById('poolSelNs')?.value;
     const podSel = document.getElementById('poolSelPod');
     const pod = podSel?.value;
-    const container = podSel?.selectedOptions?.[0]?.dataset?.containers?.split(',')[0] || '';
+    const container = document.getElementById('poolSelContainer').value;
+    const names = (podSel?.selectedOptions[0]?.dataset.containers || '').split(',').filter(Boolean);
+    if (names.length && !names.includes(container)) { toast('请选择目标容器', 'warn'); return; }
     if (!cluster || !namespace || !pod) { toast('请选择完整的连接信息', 'warn'); return; }
 
     const id = `${cluster}/${namespace}/${pod}`;
     const existing = ConnectionStore.getConnection(id);
     if (existing) {
       const vm = normalizeConnection(existing);
+      if (container && vm.container !== container) {
+        toast('该 Pod 已连接其他容器，请先移除原连接再切换容器', 'warn');
+        return;
+      }
       if (vm.state === 'disconnected' || vm.state === 'dead') {
         toast('连接已存在，正在尝试重连...', 'info');
         await reconnect(id);

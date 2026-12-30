@@ -217,6 +217,37 @@ class Database:
         """Return the configured path without creating it."""
         return Path(self._db_file)
 
+    def probe_runtime(self) -> str | None:
+        """Check metadata and write-lock availability without installing or repairing."""
+        try:
+            uri = self.path.resolve().as_uri() + "?mode=rw"
+            conn = sqlite3.connect(uri, uri=True, timeout=0.1)
+            try:
+                conn.execute("BEGIN IMMEDIATE")
+                row = conn.execute(
+                    "SELECT schema_version, schema_fingerprint FROM schema_metadata WHERE singleton_id=1"
+                ).fetchone()
+                if not row or row[0] != CURRENT_SCHEMA_CONTRACT.version or (
+                    os.environ.get("SCHEMA_TOLERANT", "").strip() != "1"
+                    and row[1] != CURRENT_SCHEMA_CONTRACT.fingerprint
+                ):
+                    return "database_incompatible"
+                conn.execute("SELECT 1 FROM users LIMIT 1").fetchone()
+            finally:
+                conn.close()  # Rolls back the empty transaction even on failure.
+        except sqlite3.Error as exc:
+            code = getattr(exc, "sqlite_errorcode", 0) & 255
+            if code in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+                return "database_busy"
+            if code == sqlite3.SQLITE_READONLY:
+                return "database_readonly"
+            if code == sqlite3.SQLITE_FULL:
+                return "database_disk_low"
+            return "database_unreadable"
+        except OSError:
+            return "database_unreadable"
+        return None
+
     def inspect_state(self) -> DatabaseInspection:
         """Inspect configured database state without modifying it."""
         return DatabaseInspector(self.path).inspect_without_creation()
@@ -280,13 +311,13 @@ class Database:
         if inspection.state != DatabaseState.CURRENT:
             raise DatabaseContractError(inspection)
         conn = sqlite3.connect(self._db_file, timeout=10)
-        conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA journal_mode = WAL;")
-        conn.execute("PRAGMA busy_timeout = 5000;")
-        conn.execute("PRAGMA foreign_keys = ON;")
-        conn.execute("PRAGMA synchronous = NORMAL;")
-        conn.execute("PRAGMA cache_size = -64000;")
         try:
+            conn.row_factory = sqlite3.Row
+            conn.execute("PRAGMA busy_timeout = 5000;")
+            conn.execute("PRAGMA journal_mode = WAL;")
+            conn.execute("PRAGMA foreign_keys = ON;")
+            conn.execute("PRAGMA synchronous = NORMAL;")
+            conn.execute("PRAGMA cache_size = -64000;")
             yield conn
             conn.commit()
         except Exception:
