@@ -2,12 +2,16 @@
 
 > 面向 Kubernetes 的全链路智能诊断与运维分析平台，通过 Diagnosis Agent Harness、Diagnosis Role Framework、Model Gateway、诊断 Skill、MCP 与受控平台工具，完成从问题描述、上下文解析、诊断计划、安全执行、Evidence 归集到版本化报告和知识候选的闭环；Java/JVM 与 Arthas 是平台的差异化核心能力，但不是唯一诊断域。
 
-**文档版本**: v4.0
-**创建日期**: 2026-05-24
-**状态**: 当前权威
-**优先级**: **P0**
+## 从工具到可执行能力
 
----
+| 使用者 | 先确认 | 操作与失败处理 |
+|---|---|---|
+| Skill 维护者 | 来源、版本、包内容与参数约束 | 导入后先校验，再发布。修改脚本或资源也要重新核对包摘要 |
+| 接入管理员 | 目标 MCP 服务、认证方式、可见工具和允许范围 | 先验证连接与目录，再核对当前用户权限。禁止将令牌写入日志或示例 |
+| 任务执行人 | 已发布版本、目标和风险 | 查看预检与确认要求。拒绝或缺依赖时修正原因，不重放已提交任务 |
+| 审计人员 | 能力版本、操作者、目标与运行编号 | 从[任务中心](04-task-center.md)查实际记录，模型文本不能证明工具执行过 |
+
+[注册表路由](../../api/skills.py)给出现有接口，[外部 MCP](../references/external-mcp-integration.md)区分设计与启用条件。下文工作流、界面草图和分期计划描述设计范围，运行时能力以注册和授权结果为准。
 
 ## 权威边界
 
@@ -49,20 +53,6 @@
 | 团队自研 | 内部诊断经验沉淀的 Skill / Workflow DSL / 脚本模板 | 在 Skill Registry 登记、校验、发布，不可变版本 |
 
 MVP 不交付完整 Skill 包市场、自动发布流水线或社区评分/检索；来源治理的权威约束见 [`MVP_ARCHITECTURE.md`](../MVP_ARCHITECTURE.md) [§2.2](12-skill-registry-workflow-engine-gateway.md#22-skill来源) 与本文各章节。
-
----
-
-## 目录
-
-1. [核心抽象概述](#1-核心抽象概述)
-2. [Skill管理中心](#2-skill管理中心)
-3. [Skill Registry（技能注册中心）](#3-skill-registry技能注册中心)
-4. [Workflow Engine（工作流引擎）](#4-workflow-engine工作流引擎)
-5. [Capability Gateway（能力网关）](#5-capability-gateway能力网关)
-6. [三者协作关系](#6-三者协作关系)
-7. [数据模型](#7-数据模型)
-8. [API设计](#8-api设计)
-9. [实施计划](#9-实施计划)
 
 ---
 

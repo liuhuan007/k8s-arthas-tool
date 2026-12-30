@@ -1,4 +1,4 @@
-name: Phase 6.5 Release Gate
+name: 可交付基线发布检查
 
 on:
   workflow_dispatch:

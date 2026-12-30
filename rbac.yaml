@@ -2,7 +2,7 @@
 # Arthas K8s 诊断台 — kubectl 最小权限 RBAC
 #
 # 部署说明:
-#   kubectl apply -f deploy/rbac.yaml
+#   kubectl apply -f rbac.yaml
 #
 # 按需修改:
 #   - namespace: 改为实际的目标 namespace

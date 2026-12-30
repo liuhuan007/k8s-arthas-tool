@@ -1,23 +1,17 @@
-# [Phase 6.5](release-baseline.md) 可交付基线收口 — 增量 PRD
+# 单实例发布要求与门禁
 
-**文档状态**：待实施 / 发布门禁权威  
-**目标发布日期**：2026-08-01  
-**Project Name**：`k8s_arthas_release_baseline`<br>
-**Language**：中文  
-**Programming Language / Stack**：Python 3.11+、Flask、SQLite、原生 JavaScript、Kubernetes、Arthas；可选 `agentscope==2.0.4.post1`  
+适用环境为 Python 3.11+、Flask、SQLite、原生 JavaScript、Kubernetes 和 Arthas。默认使用 `builtin`，可选 `agentscope==2.0.4.post1`。
 
-## 1. 原始需求与已锁定决策
+按[发布手册](../release/release-runbook.md)执行，在[验收记录](../plans/2026-12-28-arthas-reliability-verification.md)查证据。每项门禁需要独立通过。真实 CPU 路径未完成时不能放行。
 
-Phase 6.5 不扩展新的诊断域，目标是把现有 Diagnosis Agent Harness、Diagnosis Role Framework、Capability Gateway、SafetyGate、Task Center、Evidence 与版本化报告能力收口为可安装、可验证、可失败恢复的单实例发布基线。
-
-以下决策为本阶段不可变更约束：
+## 1. 交付边界
 
 1. **数据库仅支持空库重建**：不承诺、不测试、不提供旧库原位升级或数据迁移。
 2. **仅支持单实例交付**：不支持多副本、HA、跨实例调度或共享 SQLite。
 3. **运行时默认 builtin**：`AGENT_ROLE_RUNTIME=builtin` 为默认生产路径。
 4. **AgentScope 为同进程可选项**：显式启用时使用受信任、精确锁版的单诊断角色 adapter；本阶段不建设隔离 Worker。
 5. **正式运行基线**：Python 3.11+，AgentScope 精确版本为 `agentscope==2.0.4.post1`。
-6. 所有真实动作仍唯一经过：
+6. Agent 发起的真实动作统一经过以下执行链。
 
 ```text
 CapabilityRegistry
@@ -28,79 +22,16 @@ CapabilityRegistry
   -> Evidence
 ```
 
-## 2. 当前基线与主要差距
+## 2. 阅读顺序
 
-截至本文编写时，当前仓库状态表明核心纵向能力已具备，但尚不满足正式发布门禁：
+| 目的 | 入口 |
+|---|---|
+| 核对部署与运行时 | [当前架构](../MVP_ARCHITECTURE.md) · [部署指南](../references/deployment-guide.md) |
+| 确认功能优先级与退出条件 | [生产试点计划](../plans/2026-12-28-arthas-production-pilot.md) |
+| 验证操作路径 | [前端交互](08-frontend-design.md) · [执行检查](../references/diagnostic-execution-checks.md) |
+| 准备放行材料 | [证据包结构](../release/evidence-bundle-schema.md) · [CPU 验收运行手册](../release/cpu-e2e-runbook.md) |
 
-- `Dockerfile` 已使用 `python:3.11`，并通过 `INSTALL_AGENTSCOPE=true` 可选安装 [`requirements-agentscope.txt`](../../requirements-agentscope.txt)。
-- [`requirements-agentscope.txt`](../../requirements-agentscope.txt) 已精确锁定 `agentscope==2.0.4.post1`；默认镜像不强制安装 AgentScope。
-- builtin 核心、CPU 自动执行、真实 MCP/Task Center 纵向与主链收敛测试抽样结果为 **14 passed**；存在 `asyncio_mode` 未识别警告，测试环境依赖仍需收口。
-- 当前文档完整性扫描结果为 **74 documents、0 exact duplicate、0 broken relative link、0 old filename reference**。
-- 架构契约聚合抽样为 **30 passed / 6 failed**；失败集中于压缩后文档路径和归档引用仍被旧测试断言，不属于业务执行链失败，但仍阻断发布。
-- CI 工作流仍使用 Python 3.10，与 Python 3.11+ 正式基线冲突；Docker job 仍为 non-blocking，不能作为发布证明。
-- 当前 Schema 安装逻辑仍包含旧库缺列补齐和原位 `ALTER TABLE` reconcile 语义，与“只支持空库重建”决策冲突，必须在发布前收口为明确的空库契约。
-
-## 3. 产品目标
-
-1. **形成可重复交付基线**：在全新环境、空 SQLite 数据库和单实例部署条件下，安装、启动、健康检查与核心诊断流程可重复通过。
-2. **证明真实诊断闭环**：以 Java 服务 CPU 高为纵向验收场景，真实完成问题理解、计划、低风险执行、Profiler 确认、Evidence、报告和候选记忆链路。
-3. **确保失败可控且可恢复**：进程重启、目标 Pod 变化、步骤失败、重复请求、AgentScope 不可用等情况下，不重复执行危险动作、不产生伪 Evidence，并向用户提供明确恢复路径。
-
-## 4. 用户故事
-
-1. **As a SRE, I want** 在全新单实例环境中用空库启动平台，**so that** 我可以获得可预测、无需历史迁移的部署结果。
-2. **As a Java developer, I want** 用自然语言发起 CPU 高诊断并自动完成低风险采集，**so that** 我能快速得到热点线程、堆栈和 JVM 上下文。
-3. **As an operator, I want** 在 CPU Profiler 执行前看到风险、目标和时长并显式确认，**so that** 中风险采样不会被 Agent 自主执行。
-4. **As an auditor, I want** 每个真实动作都有唯一 `run_id`、目标快照、Evidence 和报告引用，**so that** 诊断结论可追溯、可复核。
-5. **As an administrator, I want** builtin 默认可用且 AgentScope 可选启用、失败关闭，**so that** 可选运行时故障不会改变默认部署语义或绕过安全边界。
-
-## 5. 需求池
-
-### 5.1 P0 — Must Have
-
-| ID | 需求 | 可度量要求 |
-|---|---|---|
-| P0-01 | Python 正式基线统一 | 本地校验、CI、Docker 和发布说明均使用 Python 3.11+；不得再以 Python 3.10 作为通过证据。 |
-| P0-02 | 空库重建契约 | 数据库文件不存在或确认为空时可一次性建表和 seed；检测到旧库/非空非当前库时必须 fail closed，并返回备份、删除旧库、重建的操作说明；不得执行或宣称支持原位升级。 |
-| P0-03 | 单实例部署契约 | 发布清单只启动 1 个应用实例；SQLite、任务调度、确认令牌和事件消费均按单实例承诺；健康检查通过后才可对外服务。 |
-| P0-04 | builtin 默认运行时 | 未配置 `AGENT_ROLE_RUNTIME` 时必须选择 builtin；默认镜像不依赖 AgentScope 即可启动并完成 CPU 主链。 |
-| P0-05 | AgentScope 可选同进程运行时 | 仅服务端可信配置可选择 AgentScope；必须精确校验 `2.0.4.post1`，使用 Python 3.11+；缺失、错版、超时或输出不合规时 fail closed，显式选择时不得静默回退 builtin。 |
-| P0-06 | AgentScope 权限边界 | AgentScope 只接收清洗后的纯数据、角色定义与 capability descriptors/proposals；不得获得 live MCP client、Skill handler、shell/kubectl/Arthas executor、Task Center runner、凭据、数据库或 Evidence writer。 |
-| P0-07 | CPU 高确定性计划 | `cpu_high` 必须形成固定顺序：`jvm_dashboard -> thread_top -> thread_stack -> jvm_info -> profiler_cpu`；前四步为低风险自动执行，Profiler 为中风险且必须确认。 |
-| P0-08 | 真实执行与 Evidence | 每个已执行步骤必须创建真实 `task_logs.id`，API 对外以同值作为 `run_id`；Evidence 必须记录 session、plan、action、scope/target snapshot、状态和 source reference。 |
-| P0-09 | 报告事实分层 | 报告必须区分 `facts`、`inferences`、`unresolved_items`；模型或角色文本只能作为 inference，不能独立成为事实。 |
-| P0-10 | 幂等与重复提交保护 | 同一 persisted `action_id` 的并发、重复确认或页面重试最多创建一个真实 run；已完成请求重放返回原终态，不再次执行。 |
-| P0-11 | 安全与隐私 | 公共 API、AgentEvent、Evidence 和报告不得泄露 MCP token、模型密钥、`connection_id`、原始敏感命令输出或 provider 错误详情。 |
-| P0-12 | 发布测试收口 | 全量自动化测试、文档契约、文档完整性、Docker build/smoke、CPU 真实纵向验收和 `git diff --check` 全部通过；不得以“历史失败”方式放行未登记失败。 |
-
-### 5.2 P1 — Should Have
-
-| ID | 需求 | 可度量要求 |
-|---|---|---|
-| P1-01 | 发布前置检查命令 | 提供单一 preflight 输出 Python、数据库状态、运行时选择、AgentScope 精确版本、kubectl、配置目录和写权限，任一 P0 条件不满足时退出非 0。 |
-| P1-02 | 诊断恢复操作 | 工作台对 `partial / failed / need_action / needs_confirmation / running` 提供明确的“继续安全步骤、重新解析目标、重新生成计划、转人工诊断”动作。 |
-| P1-03 | 发布证据包 | 保存测试摘要、镜像 digest、配置摘要、CPU 验收的 session/plan/run/report/artifact 标识及脱敏日志，便于复核。 |
-| P1-04 | 报告降级 | Profiler 被拒绝或不可用时仍可生成部分报告，但必须标记 `cpu_profile` 缺失、降低置信度并列出下一步。 |
-
-### 5.3 P2 — Nice to Have / 后续阶段
-
-- 自动生成发布检查报告页面。
-- 更完善的跨 scope 故障回放和诊断效果指标。
-- AgentScope 团队 API、多诊断角色并行协作。
-- 完整 Skill 包、SkillViewer、LocalWorkspace 与全目录 digest 集成。
-- 隔离 Worker、真实 MCP 直连或第三方运行时隔离。
-
-## 6. UI Design Draft
-
-Phase 6.5 不重做页面，沿用 Session-backed Agent Workbench，重点补齐状态可见性：
-
-1. **Scope Context Bar**：展示稳定 scope、当前实际 Pod/容器快照、能力就绪状态；不得公开内部 connection id。
-2. **Diagnosis Timeline**：按“问题分析 → 角色分析 → 计划 → 自动执行 → 待确认 → Evidence → 报告”排序。
-3. **Profiler 确认卡**：必须显示 `action_id` 对应的能力名称、目标 Pod/容器、`duration=30`、`event=cpu`、风险说明和预期产物（`collapsed` 采样文件及其结构化事实 sidecar）；客户端只提交确认，不得改写参数或目标。MCP `profiler_cpu` 复用同一受治理链且只接受 collapsed，不能以 `output_format=html` 覆盖；可视化火焰图仍走既有诊断/任务中心路径。
-4. **失败恢复卡**：显示失败步骤、已完成 Evidence、未执行步骤、原因码和允许的恢复动作；禁止用普通“重试”按钮无条件重复真实动作。
-5. **报告区域**：展示报告版本、事实、推理、未决项、缺失证据、run 引用和产物下载入口。
-
-## 7. 发布门禁
+## 3. 发布门禁
 
 所有 P0 门禁均为阻断项。
 
@@ -142,7 +73,7 @@ Phase 6.5 不重做页面，沿用 Session-backed Agent Workbench，重点补齐
 
 ### G5 — 真实 CPU 纵向门禁
 
-按[第 8 节](#8-cpu-高真实纵向验收)完成一次无 mock 的可复核验收；缺少真实 Kubernetes Java Pod、Arthas、Task Center run 或真实 Profiler 产物时不得通过。
+按[第 4 节](#4-cpu-高真实纵向验收)完成一次无 mock 的可复核验收；缺少真实 Kubernetes Java Pod、Arthas、Task Center run 或真实 Profiler 产物时不得通过。
 
 ### G6 — 文档与仓库门禁
 
@@ -151,16 +82,16 @@ Phase 6.5 不重做页面，沿用 Session-backed Agent Workbench，重点补齐
 - `git diff --check` 退出 0。
 - 发布候选提交不得包含临时数据库、密钥、运行日志、Profiler 私有产物或无关工作区改动。
 
-## 8. CPU 高真实纵向验收
+## 4. CPU 高真实纵向验收
 
-### 8.1 验收环境
+### 4.1 验收环境
 
-- 1 个 Phase 6.5 平台实例，使用全新空 SQLite 库。
+- 1 个 本版本 平台实例，使用全新空 SQLite 库。
 - 1 个可访问的 Kubernetes 集群。
 - 1 个单副本 Java 测试 workload，容器内存在可持续制造 CPU 热点的方法，并可建立真实 Arthas 连接。
 - 默认先用 builtin runtime 完成强制验收；若交付 AgentScope 可选镜像，再用 AgentScope lane 复跑“分析与计划”阶段，真实执行链保持不变。
 
-### 8.2 验收步骤
+### 4.2 验收步骤
 
 1. 用户在 Agent Workbench 选择/解析目标 service scope，输入“该服务 CPU 持续过高，请定位热点线程和方法”。
 2. 系统识别 `symptom=cpu_high`，创建真实 session、analysis、角色结果和持久化 plan。
@@ -183,7 +114,7 @@ Phase 6.5 不重做页面，沿用 Session-backed Agent Workbench，重点补齐
    - 根因推理、置信度、未决项和建议。
 9. 若 scope 有稳定 `service_name`，生成待审核 memory candidate；不得自动写入 confirmed memory。
 
-### 8.3 通过标准
+### 4.3 通过标准
 
 - 五步顺序、风险策略和参数符合固定契约。
 - 至少四个低风险动作产生真实 run；Profiler 确认后产生独立真实 run 和 collapsed 产物。
@@ -192,7 +123,7 @@ Phase 6.5 不重做页面，沿用 Session-backed Agent Workbench，重点补齐
 - 重复刷新页面或重复提交确认不会产生第二个 Profiler run。
 - 全链公共数据不泄露 token、secret、connection id 或原始敏感日志。
 
-## 9. 失败恢复场景
+## 5. 失败恢复场景
 
 | 场景 | 必须行为 | 禁止行为 | 验收点 |
 |---|---|---|---|
@@ -208,9 +139,9 @@ Phase 6.5 不重做页面，沿用 Session-backed Agent Workbench，重点补齐
 | 数据库不是空库或初始化中断 | 启动失败并提示备份、清理、空库重建；中断后再次以空库重建 | 原位补列、半成品继续服务 | 健康检查不通过，数据库无静默修改 |
 | Profiler 产物缺失或损坏 | Evidence 标记 artifact unavailable，报告列入 unresolved item | 返回可下载成功或伪造路径 | API 不提供失效下载链接 |
 
-## 10. 非目标
+## 6. 非目标
 
-Phase 6.5 明确不包含：
+本版本 明确不包含：
 
 - 旧数据库升级、迁移脚本、数据兼容或回滚迁移。
 - 多实例、HA、多副本 Web 服务、共享 SQLite、分布式锁或跨实例任务接管。
@@ -222,9 +153,9 @@ Phase 6.5 明确不包含：
 - 新诊断域、大规模 UI 重构、WebSocket 改造、能力市场或拖拽编排。
 - 自动把候选记忆提升为 confirmed memory。
 
-## 11. 总体验收标准
+## 7. 总体验收标准
 
-Phase 6.5 仅在以下条件全部满足时可标记发布：
+本版本 仅在以下条件全部满足时可标记发布：
 
 - [ ] 空数据库可重复初始化并成功启动；非空旧库被明确拒绝，未执行原位升级。
 - [ ] 单实例部署和重启恢复通过；发布材料未暗示 HA 或多副本支持。
@@ -233,14 +164,10 @@ Phase 6.5 仅在以下条件全部满足时可标记发布：
 - [ ] 可选 AgentScope 精确为 `2.0.4.post1`，同进程单角色、纯数据边界、显式失败关闭通过。
 - [ ] CI 全量测试 0 failed、无无效 pytest 配置警告；当前文档架构契约失败已清零。
 - [ ] 默认镜像与 AgentScope 可选镜像均完成 blocking build 和 smoke test。
-- [ ] CPU 高真实纵向验收满足[第 8 节](#8-cpu-高真实纵向验收)全部通过标准。
+- [ ] CPU 高真实纵向验收满足[第 4 节](#4-cpu-高真实纵向验收)全部通过标准。
 - [ ] session/plan/action/run/Evidence/report 链路可回放，`task_logs.id == run_id`。
-- [ ] 进程重启、Pod 变化、步骤失败、重复确认、过期确认和运行时失败恢复符合[第 9 节](#9-失败恢复场景)。
+- [ ] 进程重启、Pod 变化、步骤失败、重复确认、过期确认和运行时失败恢复符合[第 5 节](#5-失败恢复场景)。
 - [ ] facts、inferences、unresolved_items 分层正确，模型输出不作为独立 Evidence。
 - [ ] 公共 API、事件、Evidence、报告和日志通过敏感信息泄漏测试。
 - [ ] 文档完整性扫描、架构契约测试和 `git diff --check` 全绿。
 - [ ] 发布证据能够定位到镜像、配置、测试结果和真实 CPU 验收 run/artifact/report。
-
-## 12. 待确认事项
-
-无。当前发布边界、数据库策略、部署形态、运行时选择、Python/AgentScope 版本和 CPU 纵向验收口径均已明确。

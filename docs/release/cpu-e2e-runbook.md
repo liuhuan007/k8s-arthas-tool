@@ -1,8 +1,8 @@
-# [Phase 6.5](../specs/release-baseline.md) 真实 CPU E2E 运行手册
+# [可交付基线](../specs/release-baseline.md) 真实 CPU E2E 运行手册
 
 ## 1. 目的与证据等级
 
-本手册用于执行 [Phase 6.5](../specs/release-baseline.md) 的真实 G5：外部 Kubernetes 上运行可预测 Java CPU 热点，通过已部署平台的公共 HTTP API 完成 session、analyze、固定五步 plan、四个低风险 run、Profiler 确认、Evidence、报告和 collapsed 产物验证。
+本手册用于执行 [可交付基线](../specs/release-baseline.md) 的真实 G5：外部 Kubernetes 上运行可预测 Java CPU 热点，通过已部署平台的公共 HTTP API 完成 session、analyze、固定五步 plan、四个低风险 run、Profiler 确认、Evidence、报告和 collapsed 产物验证。
 
 [`tests/test_cpu_release_e2e_contract.py`](../../tests/test_cpu_release_e2e_contract.py) 使用 fake transport，只验证 harness 状态机、退出码、脱敏和 manifest 校验，不能作为 G5 PASS 证据。进程内 Task Center integration 也不能冒充外部 Kubernetes/Arthas 验收。
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Collect redacted Phase 6.5 release evidence and write a hash manifest."""
+"""Collect redacted release evidence and write a hash manifest."""
 
 from __future__ import annotations
 

@@ -1,5 +1,7 @@
 # 从 JVM 诊断工具到生产可用的 AIOps 故障闭环
 
+> 历史记录，保留当时的判断和验收依据。当前功能见[文档导航](../README.md)，最新实测见[验收记录](../plans/2026-12-28-arthas-reliability-verification.md)。
+
 **架构评审与产品路线建议 · 2026-12-27 · 代码基线 `ca074dc`**
 
 > **首批实施进展**。[第 2 节](#2-从信号到结案的代码核查)与附录记录评审时的基线。当前工作树已修复 top 解析、Pod 限额换算、规则取值、采样时效和通用证据判断。参考[采样至规则测试](../../tests/test_monitor_alert_pipeline.py)、[落库与去重测试](../../tests/test_anomaly_detection.py)和[关联判断测试](../../tests/test_correlation_analyzer.py)。本地监控仅覆盖已启动轮询的目标，JVM 指标仍需上游提供。第二批已提供[Alertmanager 接收和单 Pod 人工接手接口](../references/alertmanager-integration.md)，默认不开启。第三批提供[历史指标对比、建议反馈与单 Pod 复测](../references/incident-review.md)。服务级恢复验证、跨会话采样互斥和真实集群验收仍待完成。
@@ -8,7 +10,7 @@
 
 > **第五批实施进展**。[服务级根因定位与自动恢复验证](../references/service-review.md)支持健康副本对照、版本与发布时间关联、服务入口指标复测、复发通知和个人根因案例。按环境配置启用，服务归属与入口指标需在目标集群验收。
 
-供项目负责人、Java 研发和 SRE 共同评审。本文把需求中的“生成可用”理解为“生产可用”，以有人值守的 Kubernetes Java 服务为首批对象。以下为评审建议，现行范围仍以 [MVP 架构](../MVP_ARCHITECTURE.md) 和 [Phase 6.5 发布基线](../specs/release-baseline.md) 为准。[第 1 节](#1-给项目负责人的建议)可直接用于汇报，[第 2 节](#2-从信号到结案的代码核查)供研发核查，[第 6 节](#6-90-天实施顺序)用于排期和验收。
+供项目负责人、Java 研发和 SRE 共同评审。本文把需求中的“生成可用”理解为“生产可用”，以有人值守的 Kubernetes Java 服务为首批对象。以下为评审建议，现行范围仍以 [MVP 架构](../MVP_ARCHITECTURE.md) 和 [可交付基线 发布基线](../specs/release-baseline.md) 为准。[第 1 节](#1-给项目负责人的建议)可直接用于汇报，[第 2 节](#2-从信号到结案的代码核查)供研发核查，[第 6 节](#6-90-天实施顺序)用于排期和验收。
 
 ## 1. 给项目负责人的建议
 

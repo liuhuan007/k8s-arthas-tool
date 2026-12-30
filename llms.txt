@@ -220,7 +220,7 @@ jvm_dashboard → thread_top → thread_stack → jvm_info → profiler_cpu
 
 | 顺序 | 文档 | 唯一权威范围 |
 |---:|---|---|
-| 0 | `[repo] docs/MVP_ARCHITECTURE.md` | **当前阶段（Phase 6.5 MVP）总入口与决策权威**：核心闭环、单/多智能体决策、最小范围、暂不实施能力 |
+| 0 | `[repo] docs/MVP_ARCHITECTURE.md` | **当前阶段（可交付基线 MVP）总入口与决策权威**：核心闭环、单/多智能体决策、最小范围、暂不实施能力 |
 | — | `[repo] docs/specs/release-baseline.md` | 交付门禁与真实验收的唯一权威基线 |
 | 1 | `[repo] docs/README.md` | 文档索引、阅读顺序、权威关系与冲突处理 |
 | 2 | `[repo] docs/specs/01-system-overview.md` | 平台定位、目标用户、总体架构、模块边界、阶段范围 |
@@ -247,7 +247,7 @@ Agent 在本系统上工作时必须遵守：
 5. **不要假设支持多实例或旧库升级**。这两项是明确的非目标，不是待修的缺陷。
 6. **方向性架构决策须先问人**：框架大版本、Python 最低版本、同进程 vs 隔离部署、数据库权威、兼容与迁移策略。见 `[repo] AGENTS.md` 的门禁章节。
 
-### 当前明确的非目标（Phase 6.5）
+### 当前明确的非目标（可交付基线）
 
 多智能体并行委派与协作组、RAG / 向量检索知识库、完整 Skill 包市场与自动发布流水线、旧库原位升级、多实例 / 多 worker 控制面 / 分布式锁、live 外部 MCP 默认启用、Model Gateway 多模型路由与自动降级、记忆自动晋升后台任务。
 

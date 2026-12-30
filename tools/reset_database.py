@@ -48,7 +48,7 @@ def reset_database(
         "state_after": None,
         "guidance": (
             "Stop the service, back up the database, remove the old SQLite file and "
-            "sidecars, then rebuild a fresh empty Phase 6.5 database."
+            "sidecars, then rebuild a fresh empty database."
         ),
     }
     if not confirm:

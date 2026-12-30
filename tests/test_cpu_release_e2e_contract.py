@@ -1,4 +1,4 @@
-"""Contract tests for the Phase 6.5 CPU release harness.
+"""Contract tests for the CPU release harness.
 
 These tests use fake transports only to validate the harness state machine and
 bundle handling. They are not evidence that the protected real G5 gate passed.

@@ -1,5 +1,7 @@
 # K8s 远程操作能力增强 — 增量架构设计与任务分解（实施计划）
 
+> 历史记录，保留当时的判断和验收依据。当前功能见[文档导航](../README.md)，最新实测见[验收记录](../plans/2026-12-28-arthas-reliability-verification.md)。
+
 **文档状态**：可直接交付工程师实施（基于已定稿增量 PRD，[§8](../specs/k8s-remote-operations-enhancement.md#8-门禁决策记录已全量收口无阻断级待确认项) 门禁全量收口）
 **日期**：2026-11-07
 **上游权威**：[`docs/specs/k8s-remote-operations-enhancement.md`](../specs/k8s-remote-operations-enhancement.md)（下称「PRD」，已完整读取 [§1](../specs/k8s-remote-operations-enhancement.md#1-产品目标与非目标)–[§9.3](../specs/k8s-remote-operations-enhancement.md#93-验证用例与结果逐项标注验证结论-待回填)）
@@ -16,7 +18,7 @@
 | **一句话设计** | 以「**新增文件为主、既有文件最小增量**」的方式，在既有真实动作链路 `CapabilityRegistry→SafetyGate→ActionExecutor→Task Center→task_logs.id(run_id)→Evidence` 的**服务层**补一个 `BatchOrchestrator` 胶水层；底层 kubectl / 目标展开 / 工具分发 / 结果标准化 / 审计 / 脱敏 / 进度组件**全部复用**。 |
 | **数据层（Q-01 已定）** | **方案 B 零改 Schema**：`fingerprint` 不变、零 DDL、零迁移、零数据丢失。批次语义以**独立命名空间键 `batch`** 编码进 `task_logs` 现有 `target_json`/`params_json`/`result_json`（[`models/schema.py:417-419`](../../models/schema.py#L417-L419)）；双维聚合走**新增应用层服务**。A（新增表+空库重建）、C（sidecar SQLite）**未采纳**，本文任何章节均不引入新表/列/DDL。 |
 | **API 承载体（硬约束）** | 三条既有「批量」路径（MCP `execute_batch` 400、`/api/tasks/batch-distribute` 响应 `summary` 不落库、`/api/diagnosis/batch-execute` 单连接多命令）**一律不复用、不放开**；走**新增 `/api/tasks/*` 独立端点 + 新建独立蓝图文件 [`api/task_batch.py`](../../api/task_batch.py)**。 |
-| **为什么新建独立蓝图而不是改 `task_center.py`** | [`api/task_center.py`](../../api/task_center.py) 已 7160+ 行且处于在途 [Phase 6.5](../specs/release-baseline.md) 改动（+332 行）；[`api/__init__.py:90-136`](../../api/__init__.py#L90-L136) 的 `register_blueprints(app)` 是集中注册点，**新增蓝图只需加 2 行**（1 行 import + 1 行 `app.register_blueprint`），`task_center.py` **一行不改** → 与在途改动零冲突（[§3.2](2026-11-07-k8s-remote-operations-implementation-plan.md#32-决策新建独立蓝图不在-taskcenterpy-内新增端点倾向后者-采纳前者)）。 |
+| **为什么新建独立蓝图而不是改 `task_center.py`** | [`api/task_center.py`](../../api/task_center.py) 已 7160+ 行且处于在途 [可交付基线](../specs/release-baseline.md) 改动（+332 行）；[`api/__init__.py:90-136`](../../api/__init__.py#L90-L136) 的 `register_blueprints(app)` 是集中注册点，**新增蓝图只需加 2 行**（1 行 import + 1 行 `app.register_blueprint`），`task_center.py` **一行不改** → 与在途改动零冲突（[§3.2](2026-11-07-k8s-remote-operations-implementation-plan.md#32-决策新建独立蓝图不在-taskcenterpy-内新增端点倾向后者-采纳前者)）。 |
 | **并发（Q-02 已定）** | 并发度 **8**，唯一闸门是 [`backend/core/kubectl.py:13-14`](../../backend/core/kubectl.py#L13-L14) 的 `_kubectl_semaphore = threading.BoundedSemaphore(8)`（值来自环境变量 `K8S_ARTHAS_KUBECTL_MAX_PARALLEL`，默认 8）。编排器**只提供线程载体，不自建任何 Semaphore / 独立配额 / 限流闸门**（[§6.1](2026-11-07-k8s-remote-operations-implementation-plan.md#61-并发度-8共享全局信号量杜绝第二套并发控制q-02h-07a13)）。 |
 | **唯一被授权的破坏性变更（Q-06）** | `GET /api/clusters`（[`api/clusters.py:72-95`](../../api/clusters.py#L72-L95)）对 `kubeconfig` 字段脱敏/裁剪；**保留字段名、替换值**（兼容前端），并必须同步处理 `query_cache`（`:78-94`，TTL 300s）旧缓存（[§7.1](2026-11-07-k8s-remote-operations-implementation-plan.md#71-c1-响应体变更的最小改法q-06唯一被授权破坏性变更)）。C2–C9 八条契约零破坏。 |
 | **node 双语义（Q-08）** | ① 筛选条件：本次实现（新增 `BatchTargetResolver` 包装 `expand_targets`，从 `spec.nodeName` 补齐 node 归属）；② 执行目标类型 `resource_type='node'`：**仅预留枚举/字段，返回 `failure_code=unsupported` + `retryable=false` + 明确提示，绝不静默降级为筛选**（[§5.2](2026-11-07-k8s-remote-operations-implementation-plan.md#52-mermaid-类图关键类与关系)、[§6.5](2026-11-07-k8s-remote-operations-implementation-plan.md#65-异常分类码复用-纯映射不引入第三套p0-07-b4-h-04)）。 |
@@ -222,7 +224,7 @@ flowchart TB
 
 | 评估维度 | 在 [`api/task_center.py`](../../api/task_center.py) 内新增端点 | **新建 [`api/task_batch.py`](../../api/task_batch.py) + 注册（采纳）** |
 |---|---|---|
-| 与在途改动冲突 | **高**：该文件 7160+ 行且 [Phase 6.5](../specs/release-baseline.md) 在途 +332 行，追加端点极易与在途 hunk 冲突 | **零**：新文件 + [`api/__init__.py`](../../api/__init__.py) 2 行 |
+| 与在途改动冲突 | **高**：该文件 7160+ 行且 [可交付基线](../specs/release-baseline.md) 在途 +332 行，追加端点极易与在途 hunk 冲突 | **零**：新文件 + [`api/__init__.py`](../../api/__init__.py) 2 行 |
 | C4/C5 契约风险 | 高：与 `batch-distribute`/`runs` 端点同文件，误改风险大 | **零**：物理隔离，C4 `summary` 与 C5 分页结构完全不触碰 |
 | 注册可行性 | 无需注册 | [`api/__init__.py:90-136`](../../api/__init__.py#L90-L136) 集中注册，加 `from api.task_batch import batch_bp` + `app.register_blueprint(batch_bp)` 即可（[`server.py:281`](../../server.py#L281) 会调用） |
 | Flask 前缀冲突 | — | **可行**：`Blueprint('task_batch', ...)` 与既有 `Blueprint('task_center', ...)`（`:52`）**名称不同**即可共享 `url_prefix='/api/tasks'`；只要新增路由路径（`/batches*`、`/targets/preview`、`/aggregations*`）不与既有（`/capabilities`、`/overview`、`/runs`、`/batch-distribute`）重名 |
@@ -261,7 +263,7 @@ flowchart TB
 | [`docs/README.md`](../README.md) | **不改** | Q-09 最小化评估结论「不登记」（[§12](2026-11-07-k8s-remote-operations-implementation-plan.md#12-待明确事项仅实现细节级不影响开工无方向性门禁问题)） | — | CH-12 | — | **零** |
 | [`docs/release/release-runbook.md`](../release/release-runbook.md) | **不改（可选）** | 仅当发布阶段需索引时由 QA/发布负责人追加 1 行，非本迭代必需 | — | CH-12 | — | **零** |
 
-### 3.5 与在途 [Phase 6.5](../specs/release-baseline.md) 改动（88 files / +7668−6631）冲突汇总（Q-09：不回滚、不覆盖、增量叠加）
+### 3.5 与在途 [可交付基线](../specs/release-baseline.md) 改动（88 files / +7668−6631）冲突汇总（Q-09：不回滚、不覆盖、增量叠加）
 
 | 风险等级 | 文件 | 说明与缓解 |
 |---|---|---|
@@ -1278,7 +1280,7 @@ PRD [§9.3](../specs/k8s-remote-operations-enhancement.md#93-验证用例与结�
 | 6 | **node 执行目标是否仅为预留** | ✅ 是 | [§5.1](2026-11-07-k8s-remote-operations-implementation-plan.md#51-新增-apitasks-端点清单全部在-apitaskbatchpyurlprefixapitasks) E-01/E-02 `resource_type='node'` → 400 `unsupported` + `retryable=false` + 明确提示；[§3.3](2026-11-07-k8s-remote-operations-implementation-plan.md#33-决策node-维度用包装器而非改-expandtargetsf-05) 只把 node 作为**筛选维度**从 `spec.nodeName` 补齐；[§6.5](2026-11-07-k8s-remote-operations-implementation-plan.md#65-异常分类码复用-纯映射不引入第三套p0-07-b4-h-04) 分类码含 `unsupported`；[§11](2026-11-07-k8s-remote-operations-implementation-plan.md#11-共享知识跨文件约定避免工程师各自发明) 共享知识明确「绝不降级」；N14 无 SSH/特权 DaemonSet/主机网络通道 |
 | 7 | **C1 是否为唯一被授权破坏性变更且配套前端回归** | ✅ 是 | [§7.1](2026-11-07-k8s-remote-operations-implementation-plan.md#71-c1-响应体变更的最小改法q-06唯一被授权破坏性变更) 结论（保留字段名替换值 + 白名单投影 + cache key 升级）；[§8.3](2026-11-07-k8s-remote-operations-implementation-plan.md#83-集群管理页-c1-变更后的兼容改造点tc-23-s12-a14) + T03/T04 验收含 TC-22/TC-23 |
 | 8 | **并发 / 超时 / 轮询 / 权限 / MCP 是否按 Q-02~Q-07 默认值** | ✅ 是 | [§6.1](2026-11-07-k8s-remote-operations-implementation-plan.md#61-并发度-8共享全局信号量杜绝第二套并发控制q-02h-07a13)（8 复用全局信号量）、[§6.2](2026-11-07-k8s-remote-operations-implementation-plan.md#62-进程内任务队列超时预算与取消传播)（60s + 可配批次总超时）、[§7.5](2026-11-07-k8s-remote-operations-implementation-plan.md#75-进度-2-秒轮询的端点与状态形状q-04-n7-p0-08)（2 秒轮询、无 WebSocket）、[§1.3](2026-11-07-k8s-remote-operations-implementation-plan.md#13-分层-集成边界-flowchart复用点-vs-新增点)/[§2](2026-11-07-k8s-remote-operations-implementation-plan.md#2-复用点映射表r-01-r-10) R-08（集群+ns 两级）、[§2.1](2026-11-07-k8s-remote-operations-implementation-plan.md#21-明确排除清单不得作为复用组件或承载体)（MCP 400 不变） |
-| 9 | **是否与在途改动冲突可控** | ✅ 是 | [§3.5](2026-11-07-k8s-remote-operations-implementation-plan.md#35-与在途-phase-65-改动88-files-76686631冲突汇总q-09不回滚不覆盖增量叠加)：仅 5 个既有文件需改，其中 2 个「中」风险（C1 / `app-ui.js`）给出 rebase 缓解；`task_center.py` 等热区**刻意冻结一行不改**；~95% 逻辑在新增文件 |
+| 9 | **是否与在途改动冲突可控** | ✅ 是 | [§3.5](2026-11-07-k8s-remote-operations-implementation-plan.md#35-与在途-可交付基线-改动88-files-76686631冲突汇总q-09不回滚不覆盖增量叠加)：仅 5 个既有文件需改，其中 2 个「中」风险（C1 / `app-ui.js`）给出 rebase 缓解；`task_center.py` 等热区**刻意冻结一行不改**；~95% 逻辑在新增文件 |
 | 10 | **Q-09 是否给出明确结论** | ✅ 是 | [§12.1](2026-11-07-k8s-remote-operations-implementation-plan.md#121-q-09-评估结论docsreadmemd-是否登记本篇-不登记)「不登记 [`docs/README.md`](../README.md)」+ 4 条依据 |
 | 11 | **B-1/B-2/B-3 三条代价硬约束是否落地** | ✅ 是 | B-1 [§4.4](2026-11-07-k8s-remote-operations-implementation-plan.md#44-b-1-限流查询策略无专用索引下的关键设计)（`run_ids[]` 主键 IN + 时间窗 + 扫描上限）；B-2 [§4.5](2026-11-07-k8s-remote-operations-implementation-plan.md#45-b-2-json-契约测试点teststestbatchjsoncontractpy)（C-01~C-10 契约测试）；B-3 [§4.6](2026-11-07-k8s-remote-operations-implementation-plan.md#46-b-3-聚合重算幂等算法)（纯函数重算 + `aggregation_input_hash` 短路、不新增 run、不改终态） |
 | 12 | **16 条 P0 是否全部覆盖** | ✅ 是 | 见 [§13.2](2026-11-07-k8s-remote-operations-implementation-plan.md#132-16-条-p0-覆盖矩阵) 覆盖矩阵 |
@@ -1450,4 +1452,3 @@ PRD [§9.3](../specs/k8s-remote-operations-enhancement.md#93-验证用例与结�
    不属于本次增量，按 Q-09 不回滚、不覆盖、不修复，如实登记交由主理人/QA 处理。
 5. **`update_cluster` 的 `context` 分支**：沿用既有 `if context is not None` 语义未改
    （避免 C1 之外扩大改动面），若后续需要「留空不修改 context」可另行评估。
-

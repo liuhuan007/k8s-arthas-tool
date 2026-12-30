@@ -1,5 +1,7 @@
 # docs 文档压缩、删除证明与最终处置
 
+> 历史记录，保留当时的判断和验收依据。当前功能见[文档导航](README.md)，最新实测见[验收记录](plans/2026-12-28-arthas-reliability-verification.md)。
+
 本文记录文档整理结论：把当前理念收敛到少数权威文档，保留历史内容可追溯，登记已完成处置，并列出仍需未来决策的候选。
 
 ---
@@ -7,7 +9,7 @@
 ## 0. 2026-08-02 归档清空处置（最终）
 
 - **动作**：删除整个 `docs/archive/`（原 61 篇：output G0–G5 设计流 10、plans 31、specs 10、references 5、review 5）。`docs/` 现仅剩 **29 篇 active** Markdown。
-- **内容保障**：归档每篇主题均已有对应 active 权威承载；唯 3 处独有证据已抢救并入 [`docs/specs/09-security-audit.md`](specs/09-security-audit.md) [§8](specs/09-security-audit.md#8-密钥与凭证管理分级-轮换-mcp-token-模型-key)（密钥分级/轮换/MCP Token 迁移轮换回滚/模型 Key 轮换/密钥红线）与 [`docs/references/deployment-guide.md`](references/deployment-guide.md) [§11](references/deployment-guide.md#11-附录cicd-流水线凭证清单与容量成本)（CI/CD 八阶段、凭证与密钥清单 CRED-01~08、容量与成本规划）。
+- **内容保障**：归档每篇主题均已有对应 active 权威承载；唯 3 处独有证据已抢救并入 [`docs/specs/09-security-audit.md`](specs/09-security-audit.md) [§8](specs/09-security-audit.md#8-密钥与凭证管理分级-轮换-mcp-token-模型-key)（密钥分级/轮换/MCP Token 迁移轮换回滚/模型 Key 轮换/密钥红线）与 [`docs/references/deployment-guide.md`](references/deployment-guide.md) [§5](references/deployment-guide.md#5-附录cicd-流水线凭证清单与容量成本)（CI/CD 八阶段、凭证与密钥清单 CRED-01~08、容量与成本规划）。
 - **可逆性**：46 篇原已 git 跟踪（经 git history 可恢复）；15 篇未跟踪文件已先打包为仓库根 `_docs_archive_backup_20260802.tar.gz`（约 523 KiB，不计入 docs 审查）。删除前完整性扫描：active 29 篇之间 0 exact duplicate、0 near-duplicate（≥0.30）。
 - 此处置经用户确认（条件：删除前确保相关内容在 docs 其他地方有承载）。
 
@@ -55,7 +57,7 @@
 | [`docs/specs/13-maintainability-design.md`](specs/13-maintainability-design.md) | 可维护性约束。 |
 | [`docs/specs/14-performance-design.md`](specs/14-performance-design.md) | 性能与非功能约束。 |
 | （已清空）`docs/archive/plans/*`、`docs/archive/{output,specs,references,review}/*` | 已于 2026-08-02 整体清空，内容由 active 29 篇承载；备份见仓库根 `_docs_archive_backup_20260802.tar.gz`。 |
-| [`docs/MVP_ARCHITECTURE.md`](MVP_ARCHITECTURE.md) | （新增）[Phase 6.5](specs/release-baseline.md) MVP 阶段总入口与决策权威。 |
+| [`docs/MVP_ARCHITECTURE.md`](MVP_ARCHITECTURE.md) | （新增）[可交付基线](specs/release-baseline.md) MVP 阶段总入口与决策权威。 |
 | [`docs/references/external-mcp-integration.md`](references/external-mcp-integration.md) | （新增）外部 MCP 接入设计（Grafana 等），MVP 设计预留、不默认启用 live。 |
 | [`docs/references/database-schema.md`](references/database-schema.md) | 当前数据库结构参考。 |
 | [`docs/references/database-migration-guide.md`](references/database-migration-guide.md) | 数据库迁移规范。 |
@@ -198,7 +200,7 @@ Task 12 已完成以下 8 组物理处置；保留本标题是为了维持文档
 
 ## 10. 2026-07-25 MVP 文档重构记录
 
-目标：降低审核成本，使文档与 [Phase 6.5](specs/release-baseline.md) MVP 阶段一致，聚焦五步核心闭环（问题识别 → 意图识别 → 任务分发 → 诊断执行 → 结果汇总）。
+目标：降低审核成本，使文档与 [可交付基线](specs/release-baseline.md) MVP 阶段一致，聚焦五步核心闭环（问题识别 → 意图识别 → 任务分发 → 诊断执行 → 结果汇总）。
 
 ### 10.1 执行动作
 

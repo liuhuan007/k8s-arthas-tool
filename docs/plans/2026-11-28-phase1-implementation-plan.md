@@ -1,5 +1,7 @@
 # Phase 1 治理型证据采集实施计划
 
+> 历史记录，保留当时的判断和验收依据。当前功能见[文档导航](../README.md)，最新实测见[验收记录](../plans/2026-12-28-arthas-reliability-verification.md)。
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** 落地 D6 系统账户与共享可见性、D5 Workload 合并、D1/D2 双信号证据，并补齐普通 Task Center 执行自动入库与热更新确认治理。

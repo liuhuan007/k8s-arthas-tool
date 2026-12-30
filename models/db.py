@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Fail-closed SQLite database authority for the Phase 6.5 release baseline."""
+"""Fail-closed SQLite database authority for the release baseline."""
 
 from __future__ import annotations
 

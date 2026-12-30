@@ -1,4 +1,4 @@
-"""Application startup state and Phase 6.5 release preflight checks."""
+"""Application startup state and release preflight checks."""
 
 from __future__ import annotations
 

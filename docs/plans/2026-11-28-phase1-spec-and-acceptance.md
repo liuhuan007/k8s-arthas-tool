@@ -1,5 +1,7 @@
 # Phase 1 治理型证据采集规格与验收
 
+> 历史记录，保留当时的判断和验收依据。当前功能见[文档导航](../README.md)，最新实测见[验收记录](../plans/2026-12-28-arthas-reliability-verification.md)。
+
 ## 1. 文档定位与冻结边界
 
 本文冻结方向 B「治理型证据采集与诊断动作入口」Phase 1 的范围、依赖顺序、接口语义与验收标准。上位依据为 [`docs/plans/2026-11-22-proactive-diagnosis-architecture-and-tasks.md`](2026-11-22-proactive-diagnosis-architecture-and-tasks.md) 与 [`docs/plans/2026-11-23-proactive-diagnosis-status-and-delta.md`](2026-11-23-proactive-diagnosis-status-and-delta.md)。本文批准前不编写实现代码和测试代码。

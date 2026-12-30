@@ -1,8 +1,8 @@
-# [Phase 6.5](../specs/release-baseline.md) Evidence Bundle Schema
+# [可交付基线](../specs/release-baseline.md) Evidence Bundle Schema
 
 ## 1. 目标
 
-Evidence bundle 为一次 [Phase 6.5](../specs/release-baseline.md) 真实发布验收提供可复算、可脱敏、可反查的证据索引。权威实现为 [`tools/collect_release_evidence.py`](../../tools/collect_release_evidence.py)，schema 标识固定为：
+Evidence bundle 为一次 [可交付基线](../specs/release-baseline.md) 真实发布验收提供可复算、可脱敏、可反查的证据索引。权威实现为 [`tools/collect_release_evidence.py`](../../tools/collect_release_evidence.py)，schema 标识固定为：
 
 ```json
 {"schema": "evidence-v1"}
