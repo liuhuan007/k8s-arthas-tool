@@ -13,7 +13,8 @@ jobs:
       FLASK_ENV: testing
       DB_FILE: /tmp/release-gate.db
       OUTPUT_DIR: /tmp/release-gate-profiler
-      SECRET_KEY: ci-secret-key
+      # Test-only fixture for the isolated loopback server (minimum 16 characters).
+      SECRET_KEY: ci-release-browser-secret-key
       ADMIN_PASSWORD: ci-admin-password
       TEST_USER: admin
       TEST_PASS: ci-admin-password

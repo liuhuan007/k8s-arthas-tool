@@ -78,7 +78,15 @@ def test_sbom_is_uploaded_as_an_artifact():
 
 
 def test_k8s_manifest_is_validated_without_a_cluster_in_ci():
-    steps = _jobs()["docker-builtin"]["steps"]
+    jobs = _jobs()
+    job = jobs["k8s-manifest"]
+    # Scanner/build failures must never prevent the independent schema gate.
+    assert not job.get("needs")
+    assert not job.get("if")
+    assert not job.get("continue-on-error")
+    steps = job["steps"]
+    assert not any(step.get("if") or step.get("continue-on-error") for step in steps)
+    assert not any("kubeconform" in step.get("run", "") for step in jobs["docker-builtin"]["steps"])
     install_index = next(i for i, step in enumerate(steps)
                          if step.get("name") == "Install pinned Kubeconform")
     check_index = next(i for i, step in enumerate(steps)

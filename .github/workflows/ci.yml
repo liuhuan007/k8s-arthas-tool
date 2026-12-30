@@ -111,7 +111,8 @@ jobs:
       FLASK_ENV: testing
       DB_FILE: /tmp/browser-e2e.db
       OUTPUT_DIR: /tmp/browser-e2e-profiler
-      SECRET_KEY: ci-secret-key
+      # Test-only fixture for the isolated loopback server (minimum 16 characters).
+      SECRET_KEY: ci-browser-e2e-secret-key
       ADMIN_PASSWORD: ci-admin-password
       TEST_USER: admin
       TEST_PASS: ci-admin-password
@@ -206,6 +207,27 @@ jobs:
               exit "$scan_status"
               ;;
           esac
+      - name: Upload SBOM and scan report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: supply-chain-builtin
+          path: |
+            sbom/
+            trivy-report.json
+          if-no-files-found: warn
+      - name: Print sanitized builtin container logs on failure
+        if: failure()
+        run: docker logs arthas-builtin-smoke 2>&1 | sed -E 's/(password|secret|token|authorization|cookie|connection_id)[^[:space:]]*/[REDACTED]/Ig' || true
+      - name: Clean builtin smoke container
+        if: always()
+        run: docker rm -f arthas-builtin-smoke || true
+
+  # Schema validation must run even if Docker build or vulnerability scanning fails.
+  k8s-manifest:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
       - name: Install pinned Kubeconform
         shell: bash
         run: |
@@ -223,21 +245,6 @@ jobs:
           kubeconform -strict -summary -kubernetes-version 1.36.3 \
             -schema-location 'https://raw.githubusercontent.com/yannh/kubernetes-json-schema/d1c4696e4196b30341bd6831f1eaead0585ce936/{{.NormalizedKubernetesVersion}}-standalone{{.StrictSuffix}}/{{.ResourceKind}}{{.KindSuffix}}.json' \
             deploy/k8s/single-instance.yaml
-      - name: Upload SBOM and scan report
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: supply-chain-builtin
-          path: |
-            sbom/
-            trivy-report.json
-          if-no-files-found: warn
-      - name: Print sanitized builtin container logs on failure
-        if: failure()
-        run: docker logs arthas-builtin-smoke 2>&1 | sed -E 's/(password|secret|token|authorization|cookie|connection_id)[^[:space:]]*/[REDACTED]/Ig' || true
-      - name: Clean builtin smoke container
-        if: always()
-        run: docker rm -f arthas-builtin-smoke || true
 
   docker-agentscope:
     runs-on: ubuntu-latest
