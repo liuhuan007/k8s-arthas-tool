@@ -92,6 +92,35 @@ def test_report_status_is_whitelisted_before_class_and_text_rendering():
         const status = find(agent, node => String(node.className).includes('diagnosis-agent-status'));
         if (!status || !String(status.className).includes('diagnosis-agent-status-unknown') || status.textContent !== '报告状态未知') throw new Error('agent report did not use the unknown status whitelist entry');
         if (String(status.className).includes('onclick') || status.textContent.includes(injected)) throw new Error('agent status leaked untrusted status data');
+
+        const prior = {session_id:'s',plan_id:'p',report_id:'r1',version:1,status:'generated',
+          missing_evidence:['cpu_profile','thread_stacks','gc_summary'],
+          evidence_refs:[{evidence_type:'thread_stacks',status:'success',evidence_id:'old'}]};
+        const current = {...prior,report_id:'r4',version:4,missing_evidence:['jvm_overview'],
+          evidence_refs:[...prior.evidence_refs,{evidence_type:'cpu_profile',status:'failed',evidence_id:'bad'},
+            {evidence_type:'gc_summary',status:'success',evidence_id:'gc'}]};
+        let selected;
+        window.renderAgentReport(agent,current,[current,{...prior,version:3,plan_id:'other',missing_evidence:[]},
+          {...prior,version:2,session_id:'other',missing_evidence:[]},prior],{onEvidenceSelect:id=>selected=id});
+        for (const expected of ['版本 1 → 4','待核对 · CPU 采样','待核对 · 线程栈','新增缺口 · JVM 概览']) {
+          if (!agent.textContent.includes(expected)) throw new Error(agent.textContent);
+        }
+        find(agent,node=>node.tagName==='BUTTON' && node.textContent.includes('已补齐 · GC 摘要')).handlers.click();
+        if (selected !== 'gc') throw new Error('incorrect evidence link');
+
+        const gaps = {...current, missing_evidence:['cpu_profile','gc_summary','gc_summary','thread_stacks']};
+        window.renderAgentReport(agent,gaps,[gaps],{gapGuide:(_,type)=>({
+          description:type,priority:{cpu_profile:100,thread_stacks:1,gc_summary:null}[type],
+          reason:'check ' + type,inspect:type==='gc_summary'?()=>{ selected='existing'; }:null,locate:()=>{}
+        })});
+        const sorted = find(agent,node=>node.className.includes('diagnosis-agent-report-missing'));
+        const rows = sorted.children.filter(node=>node.className==='diagnosis-agent-gap');
+        if (rows.length!==3 || !rows[0].textContent.includes('优先核对 · check thread_stacks') ||
+            !rows[1].textContent.includes('CPU 采样')) throw new Error(sorted.textContent);
+        find(rows[2],node=>node.tagName==='BUTTON' && node.textContent.includes('查看已有证据')).handlers.click();
+        if (selected !== 'existing' || rows[2].textContent.includes('定位采集步骤')) throw new Error('duplicate collection offered');
+
+
         '''
     )
 

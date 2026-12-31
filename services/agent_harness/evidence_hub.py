@@ -27,6 +27,7 @@ from .contracts import (
     sanitize_model_analysis,
 )
 from .knowledge_context_loader import KnowledgeContextLoader
+from .recovery_verification import recovery_snapshot
 from .report_context import (
     ReportContextError,
     ReportContextLoader,
@@ -473,7 +474,18 @@ class EvidenceHub:
         owner_id = int(session.get("user_id"))
         scope_dict = session.get("scope") if isinstance(session.get("scope"), dict) else {}
         scope = DiagnosisScope.from_dict(scope_dict)
-        events = self._session_store.list_events(str(session_id), user_id=owner_id, limit=1000)
+        events = self._session_store.list_events(str(session_id), user_id=owner_id, limit=1001)
+        recovery = None
+        personal_review = False
+        if owner_id == int(user_id):
+            from services.incident_review import takeover_id
+
+            source = scope.metadata.get("source_session_id")
+            if scope.scope_type == "pod" and scope.pod_uid and isinstance(source, str) and source:
+                personal_review = takeover_id(owner_id, source, scope.pod_uid) == str(session_id)
+            recovery = ({"state": "unavailable"} if len(events) > 1000
+                        else recovery_snapshot(events, str(session_id), scope.stable_key()))
+        events = events[:1000]
 
         evidence_list = _collected_evidence_items(events)
         evidence_payloads = [_strip_sensitive_fields(ev) for ev in evidence_list]
@@ -504,6 +516,8 @@ class EvidenceHub:
             "problem": str(session.get("problem") or ""),
             "scope": stable_scope_snapshot(scope_dict),
             "scope_key": scope.stable_key(),
+            **({"recovery": recovery} if recovery else {}),
+            **({"personal_review": True} if personal_review else {}),
             "evidence_count": len(evidence_payloads),
             "evidence_ids": evidence_ids,
             "evidence_items": evidence_payloads,

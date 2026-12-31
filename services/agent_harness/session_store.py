@@ -511,6 +511,9 @@ class AgentSessionStore:
         user_id: int,
         plan_id: str,
         action_id: str,
+        *,
+        expected_sequence: Optional[int] = None,
+        collection_decision: Optional[dict] = None,
     ) -> Dict[str, Any]:
         with self._sequence_lock:
             with self._db.connection() as connection:
@@ -580,6 +583,10 @@ class AgentSessionStore:
                     ),
                     None,
                 )
+                if expected_sequence is not None and (
+                    not latest_action or latest_action.get("sequence_no") != expected_sequence
+                ):
+                    return {"status": "superseded", "event": None}
                 if latest_retry is not None and (
                     latest_action is None
                     or int(latest_action.get("sequence_no") or 0)
@@ -627,6 +634,7 @@ class AgentSessionStore:
                     "retry_of_sequence_no": int(latest_action.get("sequence_no") or 0),
                     "retry_of_run_id": str(latest_action.get("run_id") or ""),
                     "reason_code": "explicit_retry_requested",
+                    **({"collection_decision": collection_decision} if collection_decision else {}),
                 }
                 created_at = datetime.now().isoformat()
                 connection.execute(

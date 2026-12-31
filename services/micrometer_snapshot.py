@@ -142,7 +142,7 @@ def observe(reader):
             "missing": sorted(_SIGNALS.keys() - metrics.keys()), "attribution": "name_only"}
 
 
-def for_scope(scope):
+def reader_for_scope(scope):
     from backend.app_context import make_runner
 
     service = configured_service(scope.cluster_name)
@@ -152,4 +152,8 @@ def for_scope(scope):
     if not runner or error:
         raise review.MetricsUnavailable("target_changed_or_unavailable")
     labels = {"namespace": scope.namespace, "pod": scope.pod_name, "pod_uid": scope.pod_uid}
-    return observe(ServiceReader(runner, service, labels, int(time.time()) - 60))
+    return ServiceReader(runner, service, labels, int(time.time()) - 60)
+
+
+def for_scope(scope):
+    return observe(reader_for_scope(scope))

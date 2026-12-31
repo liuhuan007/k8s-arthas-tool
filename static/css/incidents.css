@@ -15,7 +15,7 @@ h1 {font-size:21px;margin-right:auto}
 h2 {font-size:16px;margin-bottom:14px}
 h3 {font-size:21px;margin:6px 0}
 small,#stamp,.muted,time {color:var(--dim);font-size:13px}
-button,input {min-height:44px;background:var(--surface);color:var(--fg);font:inherit;border:1px solid var(--line);border-radius:7px;padding:8px 14px;max-width:100%}
+button,input,select {min-height:44px;background:var(--surface);color:var(--fg);font:inherit;border:1px solid var(--line);border-radius:7px;padding:8px 14px;max-width:100%}
 button {cursor:pointer}
 button:hover, input:hover {border-color:var(--accent)}
 :focus-visible {outline:2px solid var(--accent);outline-offset:2px}
@@ -48,6 +48,18 @@ article>p+button,form,.actions {margin-top:12px}
 .line,.metric+.metric {border-top:1px solid var(--line)}
 .line {padding:14px 0;display:grid;gap:7px}
 .line:last-child {padding-bottom:0}
+.rule-draft textarea {display:block;width:100%;min-width:0;max-width:100%;box-sizing:border-box;
+  border:1px solid var(--line);border-radius:7px;background:var(--bg);color:var(--fg);padding:10px;resize:vertical}
+.rule-draft a {display:inline-flex;align-items:center;min-height:44px;color:var(--accent)}
+.change-guide {margin:6px 0;min-width:0}
+.change-guide summary {color:var(--accent);cursor:pointer;padding:10px 0}
+.change-guide dl {display:grid;grid-template-columns:auto minmax(0,1fr);gap:10px 16px;background:var(--bg);padding:14px;border-radius:7px;margin:0}
+.change-guide dt {color:var(--dim)}
+.change-guide dd {margin:0;overflow-wrap:anywhere}
+@media (max-width:560px) {
+  .change-guide dl {grid-template-columns:1fr;gap:4px}
+  .change-guide dd {margin-bottom:8px}
+}
 form input {width:155px;background:var(--bg)}
 ol {list-style:none;padding:0 0 0 7px;margin:0}
 li {position:relative;padding:0 0 20px 18px;border-left:1px solid var(--line);font-size:14px}

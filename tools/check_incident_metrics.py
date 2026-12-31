@@ -9,30 +9,7 @@ import time
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from services import incident_review as review, micrometer_snapshot as snapshot
-
-
-# Raw source counts help troubleshoot missing recording rules. They are not SLIs.
-SOURCES = (
-    "up", "process_start_time_seconds", "process_cpu_time_ns_total", "process_cpu_usage",
-    "jvm_threads_states_threads", "jvm_gc_pause_seconds_count", "jvm_memory_used_bytes",
-    "http_server_requests_seconds_count", "http_server_requests_seconds_bucket",
-    "http_server_requests_seconds_max", "http_server_requests_seconds_sum",
-)
-
-
-def _counts(body):
-    data = body.get("data", {})
-    if (body.get("status") != "success" or body.get("warnings")
-            or data.get("resultType") != "vector" or not isinstance(data.get("result"), list)):
-        raise review.MetricsUnavailable("metrics_incomplete")
-    counts = {}
-    for row in data["result"]:
-        name = row["metric"]["__name__"]
-        count = int(row["value"][1])
-        if name not in SOURCES or name in counts or count < 0:
-            raise review.MetricsUnavailable("metrics_incomplete")
-        counts[name] = count
-    return counts
+from services.incident_sources import inspect_sources
 
 
 def check_service(executor, service, labels, end):
@@ -43,11 +20,10 @@ def check_service(executor, service, labels, end):
                    lambda body: review.samples(body, labels))
     report = review.coverage_from_samples(values, end)
     if report["missing_business"]:
-        sources = {}
-        for ns_key, pod_key in (("namespace", "pod"), ("kubernetes_namespace", "kubernetes_pod_name")):
-            selector = review.selector({ns_key: labels["namespace"], pod_key: labels["pod"]}, SOURCES)
-            sources[ns_key] = query(f"count by (__name__) ({selector})", _counts)
-        report["source_series_by_name_only"] = sources
+        sources = inspect_sources(reader)
+        report["source_series_by_name_only"] = {key: value["counts"] for key, value in sources.items()}
+        report["source_identity"] = {key: {k: v for k, v in value.items() if k != "counts"}
+                                     for key, value in sources.items()}
     reader.check_target()
     return report
 

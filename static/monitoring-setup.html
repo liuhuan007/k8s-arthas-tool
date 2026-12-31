@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>监控接入 · K8s Arthas</title>
+  <link rel="stylesheet" href="/css/incidents.css?v=20261231c">
+  <link rel="stylesheet" href="/css/monitoring-setup.css?v=20261231a">
+  <script src="/js/components/diagnosis-metrics.js?v=20261231c" defer></script>
+  <script src="/js/components/monitoring-sources.js?v=20261231a" defer></script>
+  <script src="/js/components/monitoring-setup.js?v=20261231b" defer></script>
+</head>
+<body>
+<header>
+  <a href="/index.html">← 诊断台</a><h1>监控接入</h1><a href="/incidents">故障调查</a>
+</header>
+<main>
+  <aside>
+    <form id="target">
+      <h2>选择验证实例</h2>
+      <label>集群<select id="cluster" required></select></label>
+      <label>命名空间<select id="namespace" required></select></label>
+      <label>Pod<select id="pod" required></select></label>
+      <small id="identity"></small>
+      <button class="primary" id="check" disabled>开始只读检查</button>
+      <button type="button" id="reload">刷新实例列表</button>
+    </form>
+  </aside>
+  <section aria-label="接入检查">
+    <div id="notice" role="status"></div>
+    <article>
+      <h2>数据源配置</h2>
+      <div class="row split" id="config"></div>
+      <details class="change-guide rule-draft">
+        <summary>生成部署配置草案</summary>
+        <p>任选一项或同时填写，仅在浏览器生成。将变量写入服务部署环境后重启生效。令牌请在部署系统单独配置。</p>
+        <form id="draft">
+          <label>正式历史库地址<input type="url" id="url" placeholder="https://prometheus.example.com"></label>
+          <label>集群监控服务<input id="service" placeholder="monitoring/prometheus:9090"></label>
+          <button>生成环境变量</button>
+          <output id="hint" role="status"></output>
+          <textarea id="env" aria-label="环境变量草案" readonly rows="4" hidden></textarea>
+        </form>
+      </details>
+    </article>
+    <div id="results" tabindex="-1"></div>
+  </section>
+</main>
+</body>
+</html>

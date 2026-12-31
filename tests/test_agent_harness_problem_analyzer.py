@@ -81,3 +81,17 @@ def test_analyze_logs_and_pod_symptoms():
 
     assert logs["symptom"]["type"] == "log_error"
     assert pod["symptom"]["type"] == "workload_unhealthy"
+
+
+def test_workbench_scenario_prompts_match_pod_symptoms():
+    import re
+    from pathlib import Path
+
+    source = (Path(__file__).resolve().parents[1] / "static/js/components/agent-chat.js").read_text("utf-8")
+    prompts = re.findall(r"id:'([a-z]+)', label:.*?prompt:'([^']+)'", source)
+    scope = DiagnosisScope(scope_type="pod", cluster_name="qa", namespace="orders", pod_name="api-1")
+    analyzer = ProblemAnalyzer()
+    assert {key: analyzer.analyze(prompt, scope=scope)["symptom"]["type"] for key, prompt in prompts} == {
+        "cpu": "cpu_high", "memory": "memory_oom", "gc": "gc_pressure",
+        "threads": "thread_deadlock", "latency": "application_slow",
+    }

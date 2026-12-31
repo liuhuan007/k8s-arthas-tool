@@ -446,11 +446,12 @@
     } catch (e) { alert('操作失败: ' + e.message); }
   };
 
-  window.scViewRunDetail = async function (runId) {
+  window.scViewRunDetail = async function (runId, isCurrent) {
     try {
-      var data = await safeGet('/tasks/runs/' + runId + '/logs', {});
+      var data = await safeGet('/tasks/runs/' + encodeURIComponent(runId) + '/logs', {});
+      if (isCurrent && !isCurrent()) return;
       var run = data.run;
-      if (!run) return;
+      if (!run) throw new Error('运行记录不存在或无权查看');
       var source = (run.params && run.params.execution_source) || run.execution_source || run.execution_type || '-';
       var snapshot = run.source_snapshot || run.capability_snapshot || {};
       var errorText = run.error || run.error_message || '';
@@ -470,6 +471,7 @@
           artifactError = artifactFetchError.message || '产物清单加载失败';
         }
       }
+      if (isCurrent && !isCurrent()) return;
       var overlay = document.createElement('div');
       overlay.className = 'sc-run-detail-overlay';
       overlay.onclick = function (e) { if (e.target === overlay) overlay.remove(); };
@@ -496,7 +498,7 @@
         + (errorText ? '<div style="margin-bottom:12px"><div style="font-size:11px;color:var(--err);margin-bottom:4px">ERROR</div><pre style="border-color:var(--err)">' + _esc(errorText) + '</pre></div>' : '')
         + '</div>';
       document.body.appendChild(overlay);
-    } catch (e) { alert('加载失败: ' + e.message); }
+    } catch (e) { if (!isCurrent || isCurrent()) alert('加载失败: ' + e.message); }
   };
 
   window.scOpenToolDistribution = function (runId) {

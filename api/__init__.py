@@ -92,6 +92,7 @@ def register_blueprints(app: Flask):
     from api.auth import auth_bp
     from api.users import users_bp
     from api.clusters import clusters_bp
+    from api.monitoring_setup import monitoring_bp
     from api.audit import audit_bp
     from api.mcp_proxy import mcp_bp
     from api.ai_chat import ai_bp
@@ -116,6 +117,7 @@ def register_blueprints(app: Flask):
     app.register_blueprint(auth_bp)
     app.register_blueprint(users_bp)
     app.register_blueprint(clusters_bp)
+    app.register_blueprint(monitoring_bp)
     app.register_blueprint(audit_bp)
     app.register_blueprint(mcp_bp)
     app.register_blueprint(ai_bp)

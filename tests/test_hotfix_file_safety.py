@@ -37,6 +37,7 @@ def service(tmp_path, monkeypatch):
     output_base.mkdir(parents=True)
     instance = HotfixService(str(output_base))
     monkeypatch.setattr(hotfix_service_module, "datetime", _FixedDateTime)
+    monkeypatch.setattr(instance, "_revision_id", lambda: TIMESTAMP)
     return instance
 
 
@@ -357,7 +358,8 @@ def test_upload_rejects_symlink_or_junction_target(service, tmp_path):
 
 
 @pytest.fixture
-def api_env(service, monkeypatch):
+def api_env(service, monkeypatch, conformant_database):
+    from models.db import Database
     artifact = _artifact_path(service)
     params = {
         "class_file_path": artifact.as_posix(),
@@ -379,6 +381,7 @@ def api_env(service, monkeypatch):
         execute=Mock(return_value=object()),
     )
     store = SimpleNamespace(
+        _db=Database.for_path(conformant_database),
         get_session=Mock(return_value={
             "scope": {
                 "cluster_name": "prod",

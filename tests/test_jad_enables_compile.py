@@ -41,17 +41,13 @@ class TestJadEnablesCompile(unittest.TestCase):
         self.assertIn("alert('请先查看源码或上传 Java 文件')", self.hotfix_js,
                      "❌ uploadedFile 为空时应该提示用户")
 
-    def test_jad_shows_artifact_path_in_log(self):
-        """测试 JAD 日志显示文件路径"""
-        # 应该显示 artifact_path
-        self.assertIn("data.artifact_path || '未知路径'", self.hotfix_js,
-                     "❌ JAD 日志应该显示 artifact_path")
+    def test_source_is_not_logged_to_browser_console(self):
+        self.assertNotIn("_hfState: _hfState", self.hotfix_js)
+        self.assertNotIn("console.log('[Hotfix] 响应:', data)", self.hotfix_js)
 
-    def test_mc_has_detailed_logs(self):
-        """测试 MC 有详细调试日志"""
-        # 应该记录 _hfState
-        self.assertIn("_hfState: _hfState", self.hotfix_js,
-                     "❌ MC 日志应该记录 _hfState")
+    def test_mc_never_falls_back_to_source_for_confirmation(self):
+        self.assertNotIn("_hfState.compiledClass || _hfState.uploadedFile", self.hotfix_js)
+        self.assertIn("if (!state.compiledClass)", self.hotfix_js)
 
     def test_complete_jad_to_compile_flow(self):
         """测试完整的 JAD → 编译流程"""

@@ -172,6 +172,46 @@ def compare(values, start):
     return {**_compare_windows(before, during), "coverage": coverage([before, during])}
 
 
+# These notes describe external decisions only. They never grant execution authority.
+_CHANGE_GUIDANCE = {
+    "traffic_or_queue_growth": (
+        "先比较各副本的请求分布、队列深度和下游余量，再评估分流。",
+        "分流可能把拥塞转移到健康副本或下游。",
+        "若接收方排队加深或错误率升高，暂停扩大分流，评估恢复原路由权重。"),
+    "business_thread_hotspot": (
+        "核对相同请求结构下的多次方法栈和样本量，确认热点是否随版本出现。",
+        "高频调用也会形成热点，仅凭栈顶占比修改代码可能损害正常请求。",
+        "若同等负载下热点未减且延迟或错误率恶化，评估撤回对应代码变更。"),
+    "gc_cpu_pressure": (
+        "核对进程启动时间、分配速率、暂停和容器内存余量，保留原 JVM 参数。",
+        "扩大堆可能挤占堆外内存，重启会清空累计计数。",
+        "若容器内存逼近上限或暂停加长，停止扩大变更，评估恢复原 JVM 参数。"),
+    "cpu_throttling": (
+        "比较容器 CPU 限额、受限周期和节点余量，保留原资源配置。",
+        "放宽限额可能加剧同节点争用。",
+        "若同节点副本延迟升高或节点余量耗尽，评估恢复原资源配置。"),
+    "lock_spin_or_contention": (
+        "从连续线程栈确认相同锁与持有者，检查锁内是否存在慢调用。",
+        "增加并发可能放大锁等待和下游压力。",
+        "若阻塞线程持续增加或下游超时上升，评估撤回并发或锁相关变更。"),
+    "release_correlation": (
+        "核对新旧版本在相似流量下的差异，检查数据和配置能否回退。",
+        "发布时间相近不足以确认因果，旧版本可能无法读取新数据。",
+        "若仅新版本持续越线，暂停扩大发布，确认兼容性后评估回退。"),
+    "collect_context": (
+        "补齐缺失窗口和可比副本，先排除采集异常。",
+        "当前证据无法支持具体变更。",
+        "暂缓依据本建议变更。若已有外部处置，按原变更单的回退条件复核。"),
+}
+
+
+def recommendation(key, check, candidate=None):
+    precheck, risk, rollback = _CHANGE_GUIDANCE[key]
+    return {"id": key, "check": check, "risk": "read_only", "requires_human_review": True,
+            "guidance": {"precheck": precheck, "change_risk": risk, "rollback": rollback},
+            "verification": verification_plan(candidate)}
+
+
 def _compare_windows(before, during):
     base, now = before["metrics"], during["metrics"]
     candidates, advice = [], []
@@ -182,8 +222,7 @@ def _compare_windows(before, during):
         candidates.append({"id": key, "state": state, "metrics": fields, "missing": missing,
                            "criterion": reason})
         if state == "signal":
-            advice.append({"id": key, "check": check, "risk": "read_only",
-                           "requires_human_review": True})
+            advice.append(recommendation(key, check, candidates[-1]))
 
     def growth(key):
         return now[key] >= max(base[key] * 1.5, base[key] + .1)
@@ -206,11 +245,7 @@ def _compare_windows(before, during):
         assess(key, [metric], lambda: now[metric] >= floor and now[metric] - base[metric] >= delta,
                check, f"{metric} 至少 {floor} 且增加至少 {delta}")
     if not advice:
-        advice.append({"id": "collect_context", "check": "核对缺失的指标、发布记录和健康副本，不据此变更生产。",
-                       "risk": "read_only", "requires_human_review": True})
-    for item in advice:
-        candidate = next((c for c in candidates if c["id"] == item["id"]), None)
-        item["verification"] = verification_plan(candidate)
+        advice.append(recommendation("collect_context", "核对缺失的指标、发布记录和健康副本，不据此变更生产。"))
     return {"before": before, "during": during, "candidates": candidates, "recommendations": advice}
 
 
@@ -249,6 +284,24 @@ def verify(values, end, baseline_rpm):
     states = {window["state"] for window in windows}
     outcome = next(s for s in ("not_recovered", "unknown", "recovered") if s in states)
     return {"outcome": outcome, "windows": windows, "policy": POLICY, "baseline_rpm": baseline_rpm}
+
+
+def mark_relapse(database, session_id, feedback_id, kind, timestamp, result):
+    """A sustained breach is one transition. Inconclusive checks do not reset it."""
+    if result["outcome"] != "not_recovered":
+        return
+    clock = {"incident_verification": "$.observed_at", "service_verification": "$.slot"}[kind]
+    prior = database.fetch_one(
+        """SELECT id, json_extract(payload_json,'$.outcome') AS outcome FROM agent_events
+           WHERE session_id=? AND event_type=?
+             AND json_extract(payload_json,'$.feedback_id')=?
+             AND json_extract(payload_json,?) BETWEEN ? AND ?
+             AND json_extract(payload_json,'$.outcome')!='unknown'
+           ORDER BY sequence_no DESC LIMIT 1""",
+        (session_id, kind, feedback_id, clock, timestamp - 1800, timestamp))
+    if prior and prior["outcome"] == "recovered":
+        result.update(outcome="relapsed", prior_recovery_id=prior["id"])
+        result["assessment"]["outcome"] = "relapsed"
 
 
 def assess_change(comparison, result, recommendation=None):
@@ -353,11 +406,122 @@ def review_history(database, session_id, user_id):
             for row in rows]
 
 
+def _review_metrics(comparison, record=None):
+    """Use recorded five-minute windows only, preserving gaps and their position."""
+    before = comparison.get("before", {}).get("metrics", {})
+    during = comparison.get("during", {}).get("metrics", {})
+    windows = (record or {}).get("windows") or []
+    assessment = (record or {}).get("assessment") or {}
+
+    def value(metrics, key):
+        raw = metrics.get(key)
+        return raw if type(raw) in (int, float) and math.isfinite(raw) and raw >= 0 else None
+
+    rows = {}
+    for key in METRICS:
+        after = [value(window.get("metrics", {}), key) for window in windows] if len(windows) == 3 else []
+        baseline, alert = value(before, key), value(during, key)
+        if any(v is not None for v in (baseline, alert, *after)) or key in BUSINESS_METRICS:
+            rows[key] = {"before": baseline, "during": alert, "after": after}
+    checks = []
+    baseline_rpm = value(record or {}, "baseline_rpm")
+    if len(windows) == 3:
+        for window in windows:
+            rpm = value(window.get("metrics", {}), "requests_per_minute")
+            checks.append({
+                "end": value(window, "end"),
+                "state": window.get("state", "unknown"),
+                "reasons": window.get("reasons", []),
+                "traffic_ratio": rpm / baseline_rpm if baseline_rpm and rpm is not None else None,
+            })
+    return {"metrics": rows, "checks": checks, "reasons": assessment.get("reasons", []),
+            "signals": assessment.get("signal_states", [])}
+
+
+def review_summary(events):
+    """The journal is newest first. Only one applied change owns the displayed outcomes."""
+    change = next((e for e in events if e["type"] == "incident_feedback"
+                   and e["result"].get("decision") == "applied"), None)
+    if not change:
+        latest = next((e["result"] for e in events if e["type"] == "incident_comparison"), None)
+        result = {"change_ref": None}
+        if latest:
+            result["pod_windows"] = _review_metrics(latest)
+            if latest.get("service", {}).get("before"):
+                result["service_windows"] = _review_metrics(latest["service"])
+        return result
+    feedback = change["result"]
+    comparison = next((e["result"] for e in events if e["type"] == "incident_comparison"
+                       and e["event_id"] == feedback["comparison_id"]), {})
+    advice = next((item.get("check") for item in comparison.get("recommendations", [])
+                   if item.get("id") == feedback["recommendation"]), None)
+    result = {"change_ref": feedback["change_ref"], "advice": advice}
+    for label, kind in (("pod", "incident_verification"), ("service", "service_verification")):
+        record = next((e["result"] for e in events if e["type"] == kind
+                       and e["result"].get("feedback_id") == change["event_id"]), None)
+        if record and record.get("change_ref") != feedback["change_ref"]:
+            record = None
+        if record:
+            result[label] = (record.get("assessment") or {}).get("outcome") or record.get("outcome")
+        baseline = comparison if label == "pod" else comparison.get("service", {})
+        if baseline.get("before"):
+            result[label + "_windows"] = _review_metrics(baseline, record)
+    return result
+
+
 class ReviewConflict(Exception):
     """Abort a journal write if another request already changed the decision."""
 
 
+def evidence_gaps(comparison):
+    """Return only server-defined historical inputs, never executable query text."""
+    gaps = []
+    service = comparison.get("service")
+    sources = [("pod", comparison, METRICS)]
+    if service is not None:
+        sources.append(("service", service, BUSINESS_METRICS))
+        if not service.get("identity"):
+            gaps.append("binding")
+        if not service.get("release_at"):
+            gaps.append("release")
+        if not any(p["version"] == service.get("version") for p in service.get("controls", [])):
+            gaps.append("peer")
+    for scope, record, keys in sources:
+        for window in ("before", "during"):
+            values = record.get(window, {}).get("metrics", {})
+            gaps.extend(f"{scope}.{window}.{key}" for key in keys if values.get(key) is None)
+    return gaps
+
+
+def _latest_comparison(connection, session_id, event_id):
+    row = connection.execute(
+        """SELECT id FROM agent_events WHERE session_id=? AND event_type='incident_comparison'
+           ORDER BY sequence_no DESC LIMIT 1""", (session_id,)).fetchone()
+    return row and row["id"] == event_id
+
+
+def _recheck(previous, fresh):
+    old, new = previous.get("service", {}), fresh.get("service", {})
+    if old.get("identity") and any(old.get(k) != new.get(k) for k in ("identity", "version")):
+        raise ReviewConflict("binding_changed")
+    before, after = set(evidence_gaps(previous)), set(evidence_gaps(fresh))
+    if after - before or ("service" in previous and "service" not in fresh):
+        raise ReviewConflict("evidence_regressed")
+    if not before - after:
+        raise ReviewConflict("no_new_evidence")
+
+    def signals(record):
+        return {item["id"] for item in record["recommendations"] if item["id"] != "collect_context"}
+
+    return {"filled": sorted(before - after), "added": sorted(signals(fresh) - signals(previous)),
+            "removed": sorted(signals(previous) - signals(fresh))}
+
+
 def guard_review(connection, session_id, kind, payload):
+    if kind == "incident_comparison" and "recheck" in payload:
+        if not _latest_comparison(connection, session_id, payload["recheck"]["comparison_id"]):
+            raise ReviewConflict("comparison_superseded")
+        return
     if kind == "incident_feedback" and payload.get("decision") == "applied":
         existing = connection.execute(
             """SELECT id, payload_json FROM agent_events WHERE session_id=? AND event_type='incident_feedback'
@@ -367,7 +531,8 @@ def guard_review(connection, session_id, kind, payload):
         ).fetchone()
         if existing:
             previous = json.loads(existing["payload_json"])
-            if any(previous.get(k) != payload[k] for k in ("alert_event_id", "target", "recommendation")):
+            if (any(previous.get(k) != payload[k] for k in ("alert_event_id", "target", "recommendation"))
+                    or ("change_kind" in payload and previous.get("change_kind") != payload["change_kind"])):
                 raise ReviewConflict("change_reference_conflict")
             raise ReviewConflict("already_applied", existing["id"], previous)
         return
@@ -414,7 +579,17 @@ def review_incident(database, store, session_id, user_id, alert, body):
     labels["pod_uid"] = alert["uid"]
     common = {"alert_event_id": alert["event_id"], "observed_at": now, "target": labels}
     action = body.get("action")
-    if action == "compare" and set(body) == {"action"}:
+    recheck = action == "recheck" and set(body) == {"action", "comparison_id"}
+    if (action == "compare" and set(body) == {"action"}) or recheck:
+        if recheck:
+            previous = _previous(database, session_id, user_id, "incident_comparison", body["comparison_id"])
+            with database.connection() as conn:
+                latest_match = previous and _latest_comparison(conn, session_id, body["comparison_id"])
+            if (not latest_match or previous.get("alert_event_id") != alert["event_id"]
+                    or previous.get("target") != labels):
+                return {"error": "comparison_superseded"}, 409
+            if not evidence_gaps(previous):
+                return {"error": "no_new_evidence"}, 409
         start = int(datetime.fromisoformat(alert["starts_at"]).timestamp())
         if now < start + 360:
             return {"error": "window_pending", "available_at": start + 360}, 409
@@ -422,12 +597,22 @@ def review_incident(database, store, session_id, user_id, alert, body):
         payload = compare(values, start)
         from services import service_review
         if service_review.enabled():
-            service_review.enrich(payload, labels, start, database, user_id)
+            service_review.enrich(payload, labels, start)
+        payload["gaps"] = evidence_gaps(payload)
+        if recheck:
+            try:
+                payload["recheck"] = {"comparison_id": body["comparison_id"], **_recheck(previous, payload)}
+            except ReviewConflict as exc:
+                return {"error": exc.args[0]}, 409
         kind = "incident_comparison"
     elif action == "feedback":
         fields = {"action", "comparison_id", "recommendation", "decision"}
         if body.get("decision") == "applied":
             fields.add("change_ref")
+            if "change_kind" in body:
+                if body["change_kind"] not in ("rollback", "capacity", "jvm", "traffic", "code", "config"):
+                    return {"error": "invalid_feedback"}, 400
+                fields.add("change_kind")
             if not isinstance(body.get("change_ref"), str) or not re.fullmatch(
                     r"[A-Za-z][A-Za-z0-9_-]{0,31}-[0-9]{1,16}", body["change_ref"]):
                 return {"error": "change_reference_required"}, 400
@@ -486,18 +671,8 @@ def review_incident(database, store, session_id, user_id, alert, body):
             baseline = None
         payload = verify(query(labels, end, 15), end, baseline)
         payload["feedback_id"] = body["feedback_id"]
-        last_recovery = database.fetch_one(
-            """SELECT id FROM agent_events WHERE session_id=? AND event_type='incident_verification'
-               AND json_extract(payload_json,'$.feedback_id')=?
-               AND json_extract(payload_json,'$.outcome')='recovered'
-               AND json_extract(payload_json,'$.observed_at') BETWEEN ? AND ?
-               ORDER BY sequence_no DESC LIMIT 1""",
-            (session_id, body["feedback_id"], now - 1800, now - 1),
-        )
-        if last_recovery and payload["outcome"] == "not_recovered":
-            payload["outcome"] = "relapsed"
-            payload["prior_recovery_id"] = last_recovery["id"]
         payload["assessment"] = assess_change(comparison, payload, feedback["recommendation"])
+        mark_relapse(database, session_id, body["feedback_id"], "incident_verification", now, payload)
         payload["comparison_id"] = feedback["comparison_id"]
         payload["change_ref"] = feedback["change_ref"]
         kind = "incident_verification"
@@ -514,4 +689,6 @@ def review_incident(database, store, session_id, user_id, alert, body):
         if exc.args[0] == "already_applied":
             return {"success": True, "replayed": True, "event_id": exc.args[1], "result": exc.args[2]}, 200
         return {"error": exc.args[0]}, 409
+    if kind == "incident_comparison":
+        service_review.attach_cases(database, user_id, session_id, event["payload"])
     return {"success": True, "event_id": event["id"], "result": event["payload"]}, 200

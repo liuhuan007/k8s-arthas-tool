@@ -21,7 +21,7 @@ from services.evidence_parsers import (
 )
 
 from .contracts import (
-    CPU_STEP_EVIDENCE_TYPES,
+    JVM_STEP_EVIDENCE_TYPES,
     DiagnosisScope,
     Evidence,
     _EVIDENCE_ATTRIBUTE_FIELDS,
@@ -431,7 +431,7 @@ def _task_run_status(value: Any) -> str:
 
 
 def _cpu_evidence_type(action: Mapping[str, Any], plan_step_id: str) -> str:
-    evidence_type = CPU_STEP_EVIDENCE_TYPES.get(plan_step_id)
+    evidence_type = JVM_STEP_EVIDENCE_TYPES.get(plan_step_id)
     if not evidence_type:
         if plan_step_id.startswith("cpu."):
             raise ValueError("unknown CPU evidence plan step")

@@ -102,6 +102,18 @@ def parse_thread_top(log_text: str) -> Dict[str, Any]:
     }
 
 
+def _gc_totals(values):
+    """A missing or unsupported collector counter makes that aggregate unknown."""
+    if not values or not all(isinstance(row, dict) for row in values):
+        return {}
+    totals = {}
+    for field, headline in (("collectionCount", "headline_gc_count"), ("collectionTime", "headline_gc_total_ms")):
+        counters = [row.get(field) for row in values]
+        if all(type(value) is int and value >= 0 for value in counters):
+            totals[headline] = sum(counters)
+    return totals
+
+
 def parse_jvm_dashboard(log_text: str) -> Dict[str, Any]:
     result = _result(extract_stdout_json(log_text), "dashboard")
     memory = result.get("memoryInfo")
@@ -112,14 +124,14 @@ def parse_jvm_dashboard(log_text: str) -> Dict[str, Any]:
         raise ArthasJsonParseError("memoryInfo.heap has no aggregate heap entry")
     used = int(heap.get("used") or 0)
     max_value = heap.get("max")
-    gc_infos = [g for g in result.get("gcInfos") or [] if type(g) is dict] if type(result.get("gcInfos")) is list else []
+    gc_infos = result.get("gcInfos") if isinstance(result.get("gcInfos"), list) else []
     runtime = result.get("runtimeInfo") if type(result.get("runtimeInfo")) is dict else {}
     facts: Dict[str, Any] = {
         "headline_heap_used_bytes": used,
-        "headline_gc_count": sum(int(g.get("collectionCount") or 0) for g in gc_infos),
-        "headline_gc_total_ms": sum(int(g.get("collectionTime") or 0) for g in gc_infos),
-        "headline_thread_count": len(result["threads"]) if type(result.get("threads")) is list else 0,
+        **_gc_totals(gc_infos),
     }
+    if isinstance(result.get("threads"), list):
+        facts["headline_thread_count"] = len(result["threads"])
     if isinstance(max_value, int) and not isinstance(max_value, bool) and max_value > 0:
         facts["headline_heap_max_bytes"] = max_value
         facts["headline_heap_used_percent"] = round(used * 100.0 / max_value, 1)
@@ -166,8 +178,7 @@ def parse_jvm_info(log_text: str) -> Dict[str, Any]:
         names = [str(row.get("name") or "") for row in usable if row.get("name")]
         if names:
             facts["headline_gc_collector"] = " / ".join(names)[:80]
-            facts["headline_gc_count"] = sum(int(row["value"].get("collectionCount") or 0) for row in usable)
-            facts["headline_gc_total_ms"] = sum(int(row["value"].get("collectionTime") or 0) for row in usable)
+        facts.update(_gc_totals([row.get("value") if isinstance(row, dict) else None for row in collectors]))
     os = _section_rows(info, "OPERATING-SYSTEM")
     load_average = os.get("LOAD-AVERAGE")
     if isinstance(load_average, (int, float)) and not isinstance(load_average, bool):
@@ -209,8 +220,9 @@ def summarize_facts(evidence_type: str, facts: Mapping[str, Any]) -> str:
         text = (
             f"dashboard: heap {facts.get('headline_heap_used_bytes', 0) // (1024 * 1024)}MB used"
             + (f" ({facts['headline_heap_used_percent']}%)" if "headline_heap_used_percent" in facts else "")
-            + f", gc count={facts.get('headline_gc_count', 0)} total {facts.get('headline_gc_total_ms', 0)}ms"
-            + f", threads={facts.get('headline_thread_count', 0)}"
+            + f", gc count={facts.get('headline_gc_count', 'unknown')}"
+            + (f" total {facts['headline_gc_total_ms']}ms" if "headline_gc_total_ms" in facts else " total unknown")
+            + f", threads={facts.get('headline_thread_count', 'unknown')}"
         )
         if "headline_system_load_average" in facts:
             text += f", system load={facts['headline_system_load_average']}"

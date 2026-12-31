@@ -1974,8 +1974,7 @@ def _profile_result(task_id, *, summary):
     return jsonify({"error": "采样结果文件不存在，可能文件已被清理或下载失败"}), 404
 
 
-def _cpu_summary_response(path, task):
-    from services.audit_service import AuditService
+def _read_cpu_profile(path, task, counts):
     from services.evidence_parsers.cpu_profile import SUMMARY_MAX_BYTES, ProfileTooLarge, cpu_summary_facts
 
     if (task.get("event") != "cpu" or task.get("format") != "collapsed"
@@ -1985,7 +1984,7 @@ def _cpu_summary_response(path, task):
         if path.stat().st_size > SUMMARY_MAX_BYTES:
             raise ProfileTooLarge
         with open_verified(db, OUTPUT_DIR, path, [task], require_receipt=True) as stream:
-            result = cpu_summary_facts(stream.read(SUMMARY_MAX_BYTES + 1))
+            result = cpu_summary_facts(stream.read(SUMMARY_MAX_BYTES + 1), self_counts=counts)
     except ArtifactMismatch:
         return jsonify(error="采样文件缺少发布凭据或内容不符，无法生成摘要"), 409
     except ProfileTooLarge:
@@ -1996,13 +1995,63 @@ def _cpu_summary_response(path, task):
         return jsonify(error="临时空间不足，无法读取采样快照"), 507
     except OSError:
         return jsonify(error="采样文件不可用"), 404
-    if not delivery_allowed(db, OUTPUT_DIR, path, [task], task["id"], current_user):
-        return jsonify(error="采样任务或访问权限已变化，请刷新"), 403
-    AuditService.log_diagnostic_operation(current_user.id, "profiler_cpu_summary", task["id"], path.name)
-    return jsonify(
-        **result, task_id=task["id"], pod=task["pod_name"], cluster=task["cluster_name"],
-        namespace=task["namespace"], created_at=task["created_at"], duration=task["duration"],
-    )
+    return dict(**result, task_id=task["id"], pod=task["pod_name"], cluster=task["cluster_name"],
+                namespace=task["namespace"], created_at=task["created_at"], duration=task["duration"])
+
+
+def _cpu_summary_response(path, task):
+    from services.audit_service import AuditService
+    from services.evidence_parsers.cpu_profile import compare_cpu_samples
+
+    pair = [(path, task)]
+    other_id = request.args.get("compare_with")
+    if other_id is not None:
+        if not other_id or other_id == task["id"]:
+            return jsonify(error="请选择两次不同的采样"), 400
+        other = db.fetch_one(ARTIFACT_QUERY + " WHERE pt.id = ?", (other_id,))
+        if not other or not ProfilerAccess(current_user).allows(other):
+            return jsonify(error="对比任务不可访问"), 403
+        if other["status"] != "completed":
+            return jsonify(error="对比任务尚未完成"), 409
+        for key in ("cluster_name", "namespace", "pod_name"):
+            if not task[key] or task[key] != other[key]:
+                if key == "pod_name":
+                    return jsonify(error="Pod 不同，可能已发生滚动发布。请分别查看摘要，核对版本和流量后再评估。"), 409
+                return jsonify(error="请选择同一集群和命名空间下的采样"), 409
+        try:
+            other_path = artifact_path(OUTPUT_DIR, other)
+        except ValueError:
+            return managed_path_forbidden_response()
+        if not other_path:
+            return jsonify(error="对比文件不存在"), 404
+        if other_path == path:
+            return jsonify(error="两次任务引用同一份文件，无法独立对比"), 409
+        pair.append((other_path, other))
+        try:
+            pair.sort(key=lambda item: datetime.fromisoformat(item[1]["created_at"]))
+            earlier, later = pair[0][1], pair[1][1]
+            start = datetime.fromisoformat(earlier["created_at"])
+            end = datetime.fromisoformat(earlier["updated_at"])
+            if not start < end < datetime.fromisoformat(later["created_at"]):
+                raise ValueError
+        except (ValueError, TypeError):
+            return jsonify(error="任务时间缺失或重叠，无法确定前后顺序"), 409
+
+    profiles = []
+    for source, record in pair:
+        counts = {} if other_id else None
+        facts = _read_cpu_profile(source, record, counts)
+        if not isinstance(facts, dict):
+            return facts
+        profiles.append((facts, counts))
+    result = compare_cpu_samples(*profiles) if other_id else profiles[0][0]
+    for source, record in pair:
+        if not delivery_allowed(db, OUTPUT_DIR, source, [record], record["id"], current_user):
+            return jsonify(error="采样任务或访问权限已变化，请刷新"), 403
+    for source, record in pair:
+        action = "profiler_cpu_compare" if other_id else "profiler_cpu_summary"
+        AuditService.log_diagnostic_operation(current_user.id, action, record["id"], source.name)
+    return jsonify(result)
 
 
 # ═══════════════════════════════════════════════════════════════════════════════

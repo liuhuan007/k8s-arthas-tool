@@ -2527,7 +2527,7 @@ async function switchConnection(connId) {
             _pfPollingForConn = connId;
 
             _pfTaskInfo = {
-              taskId: targetTask.taskId,
+              taskId: targetTask.taskId, connectionId: connId,
               type: targetTask.type || statusData.type || 'profiler',
               event: targetTask.event || statusData.event || '-',
               duration: _pfDur,
@@ -2550,7 +2550,7 @@ async function switchConnection(connId) {
             _pfPollingForConn = null;
 
             _pfTaskInfo = {
-              taskId: targetTask.taskId,
+              taskId: targetTask.taskId, connectionId: connId,
               type: targetTask.type || statusData.type || 'profiler',
               event: targetTask.event || statusData.event || '-',
               duration: statusData.duration || targetTask.duration || '-',
@@ -5351,7 +5351,7 @@ async function submitSampling() {
     if(d.error) throw new Error(d.error);
     _pfTaskId = d.task_id;
     const profilerConnId = d.connection_id || _currentConnId;
-    _pfTaskInfo.taskId = d.task_id;
+    Object.assign(_pfTaskInfo, {taskId: d.task_id, connectionId: profilerConnId});
     _pfTaskInfo.status = 'running';
     updatePfTaskInfo();
     _persistPfTask(profilerConnId, d.task_id, { type: 'async-profiler', event, duration: _pfDur });
@@ -5403,7 +5403,7 @@ async function pfRunJfr(t) {
     if(d.error) throw new Error(d.error);
     _pfTaskId = d.task_id;
     const profilerConnId = d.connection_id || _currentConnId;
-    _pfTaskInfo.taskId = d.task_id;
+    Object.assign(_pfTaskInfo, {taskId: d.task_id, connectionId: profilerConnId});
     _pfTaskInfo.status = 'running';
     updatePfTaskInfo();
     pfLog(`JFR 任务已创建: ${d.task_id}`, 'ok');
@@ -5444,7 +5444,7 @@ async function pfRunDump(t) {
       if(d.error) throw new Error(d.error);
       _pfTaskId = d.task_id;
       const profilerConnId = d.connection_id || _currentConnId;
-      _pfTaskInfo.taskId = d.task_id;
+      Object.assign(_pfTaskInfo, {taskId: d.task_id, connectionId: profilerConnId});
       _pfTaskInfo.status = 'running';
       _pfStart = Date.now();
       _pfDur = 0;
@@ -5481,7 +5481,7 @@ async function pfRunDump(t) {
       if(d.error) throw new Error(d.error);
       _pfTaskId = d.task_id;
       const profilerConnId = d.connection_id || _currentConnId;
-      _pfTaskInfo.taskId = d.task_id;
+      Object.assign(_pfTaskInfo, {taskId: d.task_id, connectionId: profilerConnId});
       _pfTaskInfo.status = 'running';
       _pfStart = Date.now();
       _pfDur = 0;
@@ -5701,6 +5701,7 @@ function updatePfTaskInfo() {
     statusText.style.color = 'var(' + (colors[info.status] || '--a') + ')';
   }
 
+  window.ConnectionWorkspace?.refreshGuide?.();
   // Status time
   const statusTime = document.getElementById('pfStatusTime');
   if (statusTime && info.status === 'running' && _pfStart) {
@@ -6198,8 +6199,21 @@ function leaveMonitorView() {
   if (monitorAddress || window._monitorSnapshotInflight) resetMonitor();
 }
 
+let workspaceSnapshotFailed = false;
+window.workspaceMonitorState = function(id) {
+  if (id !== _currentConnId) return {};
+  const snap = monitorAddress && monitorAddress === collectionTarget() ? _snap : null;
+  const info = _pfTaskInfo;
+  const task = info?.connectionId === id && info.taskId && info.status !== '-' ?
+    [info.type, info.event !== '-' && info.event, document.getElementById('pfInfoStatus')?.textContent,
+      info.status === 'running' && info.progress].filter(Boolean).join(' · ') : '';
+  return {snap, task, failed:workspaceSnapshotFailed};
+};
+
 function resetMonitor(message = '请选择目标并刷新监控', type = 'info') {
   monitorAddress = '';
+  workspaceSnapshotFailed = type === 'error';
+  window.ConnectionWorkspace?.refreshGuide?.();
   window._monitorSnapshotInflight = null;
   window._monitorSnapshotLast = { key:'', at:0 };
   clearInterval(window._histTimer);
@@ -6310,6 +6324,8 @@ async function loadSnap(silent = false) {
     select.replaceChildren(...ctrs.map(c => new Option(c.name, c.name)));
     select.value = retained ? previous : payload.container;
     _snap = result;
+    workspaceSnapshotFailed = false;
+    window.ConnectionWorkspace?.refreshGuide?.();
     window._monitorSnapshotLast = { key: snapKey, at: Date.now() };
     document.getElementById('pmTs').textContent = new Date().toLocaleTimeString('zh-CN',{hour12:false});
     renderOverview(result); renderProcs(result); renderNetwork(result); renderDisk(result);
@@ -7278,9 +7294,11 @@ document.addEventListener('DOMContentLoaded', async function() {
     loadConnections();
   }
   
-  // 初始化工作台：显示 Tab 栏并切换到连接 Tab
-  showWorkspace();
-  applyWorkspaceDeepLink();
+  // 连接请求可能晚于用户导航，保留已经打开的诊断或管理面板。
+  if (window.__mainShellMode !== 'legacy') {
+    showWorkspace();
+    applyWorkspaceDeepLink();
+  }
 
   renderCmdPal();
   hardenCommandSearchAutofill();

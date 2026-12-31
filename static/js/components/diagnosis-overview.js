@@ -87,6 +87,31 @@
     };
   }
 
+  function restoreRecovery(detail) {
+    var snapshot = detail.bundle.ok && detail.bundle.value.recovery;
+    if (!isObject(snapshot)) return;
+    var live = detail.run;
+    var sequence = number(snapshot.sequence, 0);
+    if (live && sequence && live.sequence > sequence) return;
+    var repair = snapshot.remediation || {};
+    var check = snapshot.verification || {};
+    if (snapshot.state !== 'history' || !text(snapshot.plan_id) || !sequence) {
+      detail.run = {state:'unavailable', sequence:sequence};
+      return;
+    }
+    var same = live && live.planId === snapshot.plan_id &&
+      live.remediationRunId === text(repair.run_id) && live.verificationRunId === text(check.run_id) &&
+      live.sequence === sequence;
+    detail.run = {
+      sessionId: detail.id, planId: snapshot.plan_id, sequence: sequence,
+      state: same ? live.state : 'history',
+      remediationRunId: text(repair.run_id), remediationActionId: text(repair.action_id),
+      remediationStepId: text(repair.plan_step_id),
+      verificationRunId: text(check.run_id), verificationActionId: text(check.action_id),
+      verificationStepId: text(check.plan_step_id)
+    };
+  }
+
   function mergeRunResponse(previous, next) {
     if (!previous || next.sequence > previous.sequence ||
         (next.sequence === previous.sequence && previous.planId !== next.planId)) return next;
@@ -363,16 +388,23 @@
     return value && typeof value === 'object' && !Array.isArray(value) ? value : null;
   }
 
-  function reportVerification(value) {
+  function reportMatchesPlan(detail, latest, report) {
+    var snapshot = detail.bundle.ok && detail.bundle.value.recovery;
+    return latest.session_id === detail.id && report.session_id === detail.id &&
+      report.report_id === latest.report_id && report.plan_id && snapshot &&
+      snapshot.plan_id === report.plan_id && (!detail.run || detail.run.planId === report.plan_id);
+  }
+
+  function reportVerification(value, detail) {
     var statusValue = value.status && typeof value.status === 'object' ? value.status.status : value.status;
-    var reports = Array.isArray(value.reports) ? value.reports : [];
-    var generated = reports.filter(function (report) { return report && report.status === 'generated'; })
-      .sort(function (a, b) { return number(b.version, 0) - number(a.version, 0); })[0];
+    var generated = latestReport(value);
+    if (generated && generated.status !== 'generated') statusValue = generated.status;
     if (statusValue === 'generating') return ['报告生成中', '尚无验证结论'];
     if (statusValue === 'corrupt' || statusValue === 'failed') return ['报告状态异常', '未获取验证状态'];
     if (!generated) return ['报告未列出未决项', '尚无验证结论'];
     var parsed = reportJson(generated);
     if (!parsed) return ['报告内容不可解析', '验证状态：未获取'];
+    if (parsed.plan_id && !reportMatchesPlan(detail, generated, parsed)) return ['报告关联待核实', '不作自动判定'];
     if (!Array.isArray(parsed.unresolved_items) || !Array.isArray(parsed.missing_evidence)) {
       return ['报告未提供未决项清单', '验证状态：未获取'];
     }
@@ -380,6 +412,54 @@
     var missing = parsed.missing_evidence;
     if (unresolved.length || missing.length) return ['存在报告未决项', '不作自动判定'];
     return ['报告未列出未决项', '不作自动判定'];
+  }
+
+  function performanceFacts(item) {
+    if (!['success', 'observed'].includes(item.status) || !isObject(item.attributes)) return '';
+    var a = item.attributes;
+    var result = [];
+    function measure(key, label, unit) {
+      var value = a['headline_' + key];
+      if (Number.isFinite(value) && value >= 0) result.push(label + ' ' + value + (unit || ''));
+    }
+    function name(key, label) {
+      var value = a['headline_' + key];
+      if (typeof value === 'string' && value.trim()) result.push(label + ' ' + value);
+    }
+    switch (item.evidence_type) {
+      case 'cpu_profile':
+      case 'cpu_profile_facts':
+        name('top_self_method', '栈顶帧');
+        measure('top_self_percent', '自身样本占比', '%');
+        measure('total_samples', '总样本');
+        measure('unresolved_percent', '未解析', '%');
+        break;
+      case 'thread_stacks':
+      case 'top_cpu_threads':
+        name('top_thread_name', '热点线程');
+        measure('top_thread_cpu_percent', '线程 CPU', '%');
+        name('top_frame', '栈顶');
+        break;
+      case 'gc_summary':
+      case 'jvm_overview':
+        name('gc_collector', '收集器');
+        measure('gc_count', '累计 GC', ' 次');
+        measure('gc_total_ms', '累计收集耗时', ' ms');
+        measure('thread_count', '线程数');
+        measure('deadlock_count', '死锁');
+        break;
+      case 'gc_log_facts':
+        measure('pause_count', '暂停次数');
+        measure('pause_ms_p95', '暂停 P95', ' ms');
+        measure('full_gc_count', 'Full GC 次数');
+        break;
+      case 'thread_dump_facts':
+        measure('blocked_count', '阻塞线程');
+        measure('deadlock_count', '死锁');
+        name('top_blocked_lock', '主要阻塞锁');
+        break;
+    }
+    return result.length ? '<p class="dio-facts">' + esc(result.join(' · ')) + '</p>' : '';
   }
 
   function renderBundleDetail(detail, sessionId) {
@@ -397,7 +477,7 @@
         return '<li><strong>' + esc(item.evidence_type || '未分类证据') + '</strong>' +
           '<span>' + esc(item.evidence_id || '缺少证据 ID') + ' · ' + esc(item.run_id || '未关联运行') +
           ' · ' + esc(item.status || '状态未知') + '</span>' +
-          '<small>' + esc([range.start, range.end].filter(Boolean).join(' → ') || '未提供时间范围') + '</small></li>';
+          performanceFacts(item) + '<small>' + esc([range.start, range.end].filter(Boolean).join(' → ') || '未提供时间范围') + '</small></li>';
       }).join('') + '</ul>' : empty('该会话尚无已采集证据')) + '</section>' +
       '<section aria-labelledby="dio-hitl-title"><h4 id="dio-hitl-title">HITL · ' +
       esc(pending.length) + ' 个动作待确认</h4>' +
@@ -445,6 +525,8 @@
     var expectedAction = detail.run ? detail.run[config.actionKey] : '';
     if (!expectedAction) return '关联动作未确认';
     if (text(run.action_id) !== expectedAction) return '关联动作不匹配';
+    var expectedStep = detail.run[role + 'StepId'];
+    if (expectedStep && text(run.plan_step_id) !== expectedStep) return '关联步骤不匹配';
     return '';
   }
 
@@ -466,7 +548,7 @@
 
   function recoveryHasSuccessfulEvidence(detail, runId) {
     var items = recoveryEvidence(detail, runId);
-    return Boolean(items && items.some(function (item) {
+    return Boolean(items && items.length && items.every(function (item) {
       return SUCCESS_STATUSES[text(item.status).toLowerCase()];
     }));
   }
@@ -524,7 +606,8 @@
           '<div><dt>结束</dt><dd>' + esc(timeText(run.finished_at)) + '</dd></div>' +
           '<div><dt>退出码</dt><dd>' + esc(run.exit_code === null || run.exit_code === undefined ? '未提供' : run.exit_code) + '</dd></div>' +
           '<div><dt>结果状态</dt><dd>' + esc(isObject(run.result) ? run.result.status || '未提供' : '未提供') + '</dd></div></dl>' +
-          (bindingError ? retry : '');
+          (bindingError ? retry : (typeof window.scViewRunDetail === 'function' ?
+            action('recovery-detail', '查看任务详情', ' data-role="' + esc(role) + '" data-run-id="' + esc(runId) + '"') : ''));
       }
     }
     return '<article class="dio-recovery-run" data-recovery-role="' + esc(role) + '">' +
@@ -535,11 +618,36 @@
       '</article>';
   }
 
+  function recoveryIdentity(detail, repair, check) {
+    var scope = detail.bundle.ok && detail.bundle.value.scope || {};
+    var identities = [scope];
+    var targets = [repair, check].map(function (entry) {
+      var target = entry.logs.value.target || {};
+      var runtime = target.runtime_target || {};
+      identities.push(target, runtime);
+      (recoveryEvidence(detail, entry.runId) || []).forEach(function (item) {
+        if (item.target_snapshot) identities.push(item.target_snapshot);
+      });
+      return text(runtime.pod_uid || target.pod_uid);
+    });
+    var conflict = ['cluster_name', 'namespace', 'pod_name', 'container_name', 'pod_uid'].some(function (key) {
+      return new Set(identities.map(function (item) { return text(item[key]); }).filter(Boolean)).size > 1;
+    });
+    if (conflict) return ['need_action', '复测目标发生变化', '修复与复测记录指向不同目标，请核对实例和发布记录。'];
+    if ((scope.scope_type === 'pod' || identities.some(function (item) { return item.pod_name || item.pod_uid; })) &&
+        !targets.every(Boolean)) {
+      return ['need_action', '实例身份待核实', '任务缺少 Pod UID，无法确认修复与复测是否针对同一实例。'];
+    }
+    return null;
+  }
+
   function recoverySummary(detail) {
     var remediation = recoveryEntry(detail, 'remediation');
     var verification = recoveryEntry(detail, 'verification');
     var remediationId = detail.run ? detail.run.remediationRunId : '';
     var verificationId = detail.run ? detail.run.verificationRunId : '';
+    if (detail.run && detail.run.state === 'unavailable')
+      return ['need_action', '关联待核实', '运行记录不完整或关联冲突，请进入诊断会话核对，勿重复执行。'];
     if (!remediationId && !verificationId) return ['need_action', '未执行', '本次 run 未关联修复或验证记录。'];
     if (!remediationId) return ['need_action', '修复未执行', '存在验证 run，但缺少修复关联，不能视为闭环。'];
     if (!remediation || remediation.loading) return ['running', '状态读取中', '正在读取修复 run 的真实状态。'];
@@ -562,9 +670,13 @@
     if (!recoveryHasSuccessfulEvidence(detail, remediationId) || !recoveryHasSuccessfulEvidence(detail, verificationId)) {
       return ['need_action', '证据不足', '修复与验证均需关联成功正式 Evidence；运行产物不能替代。'];
     }
+    var identityGap = recoveryIdentity(detail, remediation, verification);
+    if (identityGap) return identityGap;
+    if (detail.run.state === 'history')
+      return ['need_action', '两次任务均已成功', '已从会话恢复修复和复测记录，请核对业务指标与报告未决项。'];
     if (detail.run.state === 'completed_with_gaps') return ['need_action', '诊断仍有缺口', '修复验证已通过，但诊断 run 声明仍有缺口。'];
     if (detail.run.state !== 'completed') return ['need_action', '闭环未完成', '修复与验证记录存在，但诊断 run 尚未完成。'];
-    return ['passed', '修复后验证已通过', '修复与验证 run 均成功，且关联正式 Evidence。'];
+    return ['passed', '修复后验证已通过', '修复与复测任务均成功，已关联证据。业务是否恢复仍需核对指标。'];
   }
 
   function renderRecoveryDetail(detail) {
@@ -575,8 +687,119 @@
       '<span class="dio-status dio-status-' + (summary[0] === 'passed' ? 'success' : summary[0] === 'running' ? 'active' : 'warning') + '">' +
       esc(summary[0] === 'passed' ? 'verified' : summary[0] === 'running' ? 'running' : 'need_action') + '</span></div>' +
       '<div class="dio-recovery-runs">' + renderRecoveryRun(detail, 'remediation') + renderRecoveryRun(detail, 'verification') + '</div>' +
-      '<p class="dio-footnote">关联来自 POST /api/agent/sessions/&lt;id&gt;/run 的响应；状态与产物读取现有 Task Center 接口。' +
+      action('session-detail', '刷新验证状态', ' data-session-id="' + esc(detail.id) + '"') +
+      '<p class="dio-footnote">刷新只读取会话证据和任务记录，不会重新执行修复或复测。' +
       '报告未决项不代表修复效果已验证。</p></section>';
+  }
+
+  function latestReport(value) {
+    return value.reports.filter(isObject).sort(function (a, b) {
+      return number(b.version, 0) - number(a.version, 0);
+    })[0];
+  }
+
+  function renderMetricWindows(label, series) {
+    var display = window.DiagnosisMetrics;
+    if (!display || !isObject(series) || !isObject(series.metrics)) return '';
+    var keys = Object.keys(series.metrics).filter(function (key) {
+      return Object.hasOwn(display.metrics, key) && isObject(series.metrics[key]);
+    });
+    if (!keys.length) return '';
+    var reviewed = keys.some(function (key) { return series.metrics[key].after?.length === 3; });
+    var rows = keys.map(function (key) {
+      var m = series.metrics[key];
+      var after = Array.isArray(m.after) && m.after.length === 3 ? m.after : [null, null, null];
+      var cell = function (value) { return '<td>' + esc(display.fmt(key, value)) + '</td>'; };
+      var match = function (from, to) { return '<td>' + esc(display.delta(key, from, to)) + '</td>'; };
+      return '<tr><th scope="row">' + esc(display.metrics[key][0]) + '</th>' + cell(m.before) + cell(m.during) +
+        match(m.before, m.during) + (reviewed ? after.map(cell).join('') + match(m.during, after[2]) : '') + '</tr>';
+    }).join('');
+    var reasons = (Array.isArray(series.reasons) ? series.reasons : []).filter(function (key) {
+      return Object.hasOwn(display.reasons, key);
+    }).map(function (key) { return display.reasons[key]; });
+    var signal = {signal:'仍在', not_observed:'未观察到', unknown:'缺数据'};
+    var states = Array.isArray(series.signals) ? series.signals : [];
+    var title = label + ' · ' + (reviewed ? '处置前后对比' : '告警前后对比');
+    return (reasons.length ? '<p>' + label + ' · ' + esc(reasons.join('，')) + '</p>' : '') +
+      '<details class="dio-metrics"><summary>' + title + '</summary>' +
+      (reviewed && Array.isArray(series.checks) && series.checks.length === 3 ?
+        series.checks.map(function (item, index) {
+          return isObject(item) ? '<p>' + esc(display.checkText(item, index)) + '</p>' : '';
+        }).join('') : '') +
+      '<small>每窗 5 分钟。变化按相邻标注的基准计算，基准为零时显示绝对增量。</small>' +
+      '<div tabindex="0" role="region" aria-label="' + title + '"><table><thead><tr>' +
+      '<th>指标</th><th>告警前</th><th>告警后</th><th>相对告警前</th>' +
+      (reviewed ? '<th>复测 1</th><th>复测 2</th><th>复测 3</th><th>末窗相对告警后</th>' : '') +
+      '</tr></thead><tbody>' + rows + '</tbody></table></div>' +
+      (states.length === 3 ? '<small>原异常信号 · ' + states.map(function (state) {
+        return Object.hasOwn(signal, state) ? signal[state] : '缺数据';
+      }).join(' → ') + '</small>' : '') + '</details>';
+  }
+
+  function renderDecision(detail) {
+    var bundle = detail.bundle.ok && detail.bundle.value;
+    var latest = detail.reports.ok && latestReport(detail.reports.value);
+    var report = latest && latest.status === 'generated' && reportJson(latest);
+    var problem = bundle && text(bundle.problem);
+    var html = problem ? '<h4>问题现象</h4><p>' + esc(problem) + '</p>' : '';
+    if (report && !reportMatchesPlan(detail, latest, report)) {
+      html += '<p class="dio-footnote">无法确认报告属于当前计划，已隐藏根因和建议。</p>';
+    } else if (report) {
+      if (Array.isArray(report.missing_evidence) && report.missing_evidence.length) {
+        html += action('session', '查看补采步骤（' + report.missing_evidence.length + '）',
+          ' data-session-id="' + esc(detail.id) + '" data-report-id="' + esc(latest.report_id) + '"');
+      }
+      var causes = Array.isArray(report.root_causes) ? report.root_causes.filter(isObject) : [];
+      var advice = Array.isArray(report.recommendations) ? report.recommendations.map(text).filter(Boolean) : [];
+      var known = new Map(bundle.evidence_items.filter(isObject).map(function (e) { return [e.evidence_id, e]; }));
+      var issues = Array.isArray(report.unresolved_items) ? report.unresolved_items : [];
+      html += '<h4>候选根因 · 报告 v' + esc(latest.version) + '</h4>';
+      html += causes.length ? causes.map(function (cause) {
+        var ids = Array.isArray(cause.evidence_ids) ? cause.evidence_ids : [];
+        var against = Array.isArray(cause.contradicting_evidence_ids) ? cause.contradicting_evidence_ids : [];
+        var refs = Array.from(new Set(ids.concat(against)));
+        var missing = !ids.length;
+        var facts = refs.map(function (id) {
+          var item = known.get(id);
+          var role = against.includes(id) ? '反证' : '依据';
+          var usable = item && ['success', 'observed'].includes(item.status) &&
+            (!item.plan_id || item.plan_id === report.plan_id) && (!item.session_id || item.session_id === detail.id);
+          var sparse = issues.some(function (issue) {
+            return issue && issue.code === 'claim_not_observed' && issue.field === 'headline_total_samples' &&
+              Array.isArray(issue.evidence_ids) && issue.evidence_ids.includes(id);
+          });
+          if (!usable || sparse) missing = true;
+          var label = role + ' ' + id + ' · ' + (usable ? item.evidence_type || '未分类证据' : '无可核实的采集结果');
+          return '<li>' + esc(label) + (usable ? performanceFacts(item) : '') +
+            (sparse ? '<small>样本不足或总数未知，不能确认或排除热点。</small>' : '') + '</li>';
+        }).join('');
+        var note = (missing ? ' · 部分证据待核实' : '') + (against.length ? ' · 有反证，需复核' : '');
+        return '<p>' + esc(cause.text) + '</p>' + (facts ?
+          '<details class="dio-metrics"><summary>核对依据 ' + ids.length + ' 条、反证 ' + against.length +
+          ' 条' + note + '</summary><ul class="dio-evidence-list">' + facts + '</ul></details>' :
+          '<small>未提供依据，无法核实</small>');
+      }).join('') : '<p>报告暂无带证据引用的候选根因。</p>';
+      if (advice.length) html += '<h4>报告建议 · 需人工评估</h4><ol>' + advice.map(function (line) {
+        return '<li>' + esc(line) + '</li>';
+      }).join('') + '</ol>';
+    }
+    if (detail.incident) {
+      var review = detail.incident.review;
+      html += '<h4>外部处置与业务复测</h4>';
+      if (!review) html += '<p>调查记录暂不可用，请刷新验证状态。</p>';
+      else {
+        var labels = {recovered:'已恢复', partially_recovered:'部分恢复', not_recovered:'未恢复',
+          relapsed:'故障复发', unknown:'证据不足'};
+        var outcome = function (key) { return Object.hasOwn(labels, key) ? labels[key] : '待验证'; };
+        html += review.change_ref ? '<p>变更单 ' + esc(review.change_ref) +
+          (review.advice ? ' · ' + esc(review.advice) : '') + '</p><p>Pod 指标 · ' + outcome(review.pod) +
+          '　服务指标 · ' + outcome(review.service) + '</p>' : '<p>尚未登记已实施的变更。</p>';
+        html += renderMetricWindows('Pod', review.pod_windows) + renderMetricWindows('服务', review.service_windows);
+        html += '<a class="dio-action" target="_blank" rel="noopener" href="/incidents#' +
+          esc(encodeURIComponent(detail.incident.source_session_id)) + '">打开故障调查</a>';
+      }
+    }
+    return html ? '<section class="dio-decision">' + html + '</section>' : '';
   }
 
   function renderReportsDetail(reports, detail, sessionId) {
@@ -590,14 +813,13 @@
     } else {
       var value = reports.value;
       var statusValue = value.status && typeof value.status === 'object' ? value.status.status : value.status;
-      var reportRows = Array.isArray(value.reports) ? value.reports : [];
-      var latest = reportRows.slice().sort(function (a, b) { return number(b.version, 0) - number(a.version, 0); })[0];
+      var latest = latestReport(value);
       reportStatus = '<h4>报告状态 · ' +
         esc(latest ? '报告 v' + number(latest.version, 0) : reportStatusText(statusValue)) + '</h4>' +
         '<p class="dio-footnote">' + esc(latest ? '最新记录状态：' + reportStatusText(latest.status) +
           ' · 报告 ID：' + (latest.report_id || '未提供') :
           '当前未生成报告；报告生成入口保留在 AI 诊断工作台。') + '</p>';
-      verification = reportVerification(value);
+      verification = reportVerification(value, detail);
     }
     return '<div class="dio-report-summary"><div>' + reportStatus + '</div>' +
       '<div><h4>报告未决项 / 验证状态</h4><p class="dio-verification"><strong>' + esc(verification[0]) + '</strong>' +
@@ -612,7 +834,7 @@
       '<h4 id="dio-session-detail-title">会话状态 · ' + esc(detail.id) + '</h4></div>' +
       action('session', '进入 AI 诊断', ' data-session-id="' + esc(detail.id) + '"', true) + '</div>' +
       (detail.loading ? '<div class="dio-detail-loading" role="status">正在读取该会话的证据、HITL 与报告状态…</div>' :
-        renderBundleDetail(detail.bundle, detail.id) + renderReportsDetail(detail.reports, detail, detail.id)) + '</section>';
+        renderDecision(detail) + renderBundleDetail(detail.bundle, detail.id) + renderReportsDetail(detail.reports, detail, detail.id)) + '</section>';
   }
 
   function renderTasks(state) {
@@ -850,9 +1072,20 @@
         }
       });
       if (state.destroyed || state.detail !== detail) return;
+      restoreRecovery(detail);
       detail.loading = false;
       render(state, state.options);
-      await Promise.all(syncRecoveryRuns(detail));
+      var reads = syncRecoveryRuns(detail);
+      if (detail.bundle.ok && detail.bundle.value.personal_review === true) {
+        reads.push(get(base + '/incident-review', {view:'summary'}).then(function (data) {
+          if (!data || data.success !== true || data.session_id !== id || !text(data.source_session_id) ||
+              !isObject(data.review)) throw new Error('调查关联不匹配');
+          detail.incident = data;
+        }).catch(function () { detail.incident = {}; }).then(function () {
+          if (recoveryDetailIsCurrent(detail)) render(state, state.options);
+        }));
+      }
+      await Promise.all(reads);
     }
 
     function onClick(event) {
@@ -866,17 +1099,24 @@
       else if (data.action === 'ai' || data.action === 'quick' ||
                data.action === 'scenario' || data.action === 'history') navigate(data.action);
       else if (data.action === 'session-detail') return loadSessionDetail(data.sessionId);
-      else if (data.action === 'recovery-run') {
+      else if (data.action === 'recovery-run' || data.action === 'recovery-detail') {
         if (!state.detail || !state.detail.recovery || state.destroyed) return;
         var role = data.role;
         if (role !== 'remediation' && role !== 'verification') return;
         var entry = state.detail.recovery[role];
         if (!entry || entry.runId !== data.runId) return;
+        if (data.action === 'recovery-detail') {
+          var detail = state.detail;
+          if (!entry.logs.ok || recoveryBindingError(detail, role, entry) || typeof window.scViewRunDetail !== 'function') return;
+          return window.scViewRunDetail(entry.runId, function () {
+            return recoveryDetailIsCurrent(detail) && recoveryEntry(detail, role) === entry;
+          });
+        }
         delete state.detail.recovery[role];
         return Promise.all(syncRecoveryRuns(state.detail));
       }
       else if (data.action === 'session') {
-        if (typeof state.options.onOpenSession === 'function') state.options.onOpenSession(data.sessionId || '');
+        if (typeof state.options.onOpenSession === 'function') return state.options.onOpenSession(data.sessionId || '', data.reportId);
         else navigate('ai');
       } else if (data.action === 'history-detail') {
         navigate('history');

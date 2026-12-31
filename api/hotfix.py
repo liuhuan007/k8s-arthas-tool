@@ -1,11 +1,17 @@
 #!/usr/bin/env python3
 """热更新 API — jad → 编辑/上传 → mc → redefine → 验证"""
+import json
+import uuid
 import logging
+import re
 from collections.abc import Mapping
 from flask import Blueprint, request, jsonify
 from flask_login import login_required, current_user
 
+from models.db import db
+from services import hotfix_changes
 from services.hotfix_service import HotfixService
+from services.hotfix_structure import compare_classes
 from services.audit_service import AuditService
 from services.authorization_service import AuthorizationService
 from backend.core.connection import ArthasConnection
@@ -16,6 +22,27 @@ hotfix_bp = Blueprint('hotfix', __name__, url_prefix='/api/hotfix')
 
 # 全局服务实例
 _hotfix_service = HotfixService()
+
+
+def _preparation_connection(conn_id):
+    """Use the selected live connection only. A stale draft must never attach a new JVM."""
+    from backend.app_context import get_connection_entry
+    from services.authorization_service import AuthorizationService
+
+    if not HotfixService._validate_connection_id(conn_id):
+        return None, "连接标识无效"
+    entry = get_connection_entry(conn_id) or {}
+    conn = entry.get("conn")
+    target = getattr(conn, "target", None)
+    if not target or not getattr(conn, "http_client", None):
+        return None, "当前 Arthas 连接已失效，请重新选择目标"
+    if not current_user.is_admin and (
+        entry.get("owner_user_id") != current_user.id
+        or not AuthorizationService.can_access_cluster(current_user, target.cluster_name)
+        or not AuthorizationService.can_access_namespace(current_user, target.cluster_name, target.namespace)
+    ):
+        return None, "当前连接或命名空间未授权"
+    return conn, None
 
 
 def _get_connection(conn_id: str):
@@ -104,7 +131,7 @@ def hotfix_jad():
     if not conn_id or not class_name:
         return jsonify({"error": "connection_id 和 class_name 为必填项"}), 400
 
-    conn, err = _get_connection(conn_id)
+    conn, err = _preparation_connection(conn_id)
     if err:
         log.warning(f"[Hotfix jad] 连接获取失败: {err}")
         return jsonify({"error": err}), 400
@@ -155,8 +182,10 @@ def hotfix_upload():
     if not file.filename.endswith(('.java', '.class')):
         return jsonify({"error": "仅支持 .java 或 .class 文件"}), 400
 
-    # 读取文件内容
-    file_content = file.read()
+    _, err = _preparation_connection(conn_id)
+    if err:
+        return jsonify(error=err), 403
+    file_content = file.read(HotfixService.MAX_ARTIFACT_BYTES + 1)
 
     # 上传文件
     result = _hotfix_service.upload_file(
@@ -193,7 +222,7 @@ def hotfix_save_edit():
     if not conn_id or not file_path or not content:
         return jsonify({"error": "connection_id, file_path 和 content 为必填项"}), 400
 
-    conn, err = _get_connection(conn_id)
+    conn, err = _preparation_connection(conn_id)
     if err:
         return jsonify({"error": err}), 400
 
@@ -233,7 +262,7 @@ def hotfix_compile():
     if not conn_id or not java_file_path:
         return jsonify({"error": "connection_id 和 java_file_path 为必填项"}), 400
 
-    conn, err = _get_connection(conn_id)
+    conn, err = _preparation_connection(conn_id)
     if err:
         return jsonify({"error": err}), 400
 
@@ -261,6 +290,258 @@ def hotfix_compile():
 
 # ── redefine: 热更新 ───────────────────────────────────────────────────────
 
+def _candidate_fields(data):
+    return (isinstance(data, dict) and set(data) == {"connection_id", "class_file_path", "artifact_sha256"}
+            and all(isinstance(v, str) for v in data.values())
+            and re.fullmatch("[a-f0-9]{64}", data["artifact_sha256"]))
+
+
+@hotfix_bp.route('/backup', methods=['POST'])
+@login_required
+def hotfix_backup():
+    """Export one class derived from a reviewed artifact. Never accept an arbitrary pattern."""
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict) or data.pop("confirmed", None) is not True:
+        return jsonify(error="请先确认备份目标"), 409
+    expected = data.pop("identity", None)
+    if not _candidate_fields(data) or not isinstance(expected, dict):
+        return jsonify(error="候选文件或 JVM 标识不完整"), 400
+    key = data["connection_id"]
+    conn, error = _preparation_connection(key)
+    if error:
+        return jsonify(error=error), 403
+    identity = conn.profiler_identity()
+    if not identity or identity != expected:
+        return jsonify(error="确认后 JVM 已变化，请重新检查目标"), 409
+    artifact, _ = _hotfix_service.prepare_class_artifact(**data)
+    if not artifact:
+        return jsonify(error="候选文件已变化，请重新准备"), 409
+    action = uuid.uuid4().hex
+    try:
+        name = compare_classes(artifact)["name"]
+        details = dict(identity=identity, connection_id=key, name=name, candidate_id=artifact.artifact_id,
+                       candidate_sha256=artifact.sha256)
+        AuditService.log_event(current_user.id, "hotfix_backup_requested", "hotfix", action, json.dumps(details))
+        content, loader = _hotfix_service.backup_class(conn, identity, name)
+        if _preparation_connection(key)[0] is not conn:
+            return jsonify(error="连接或授权已变化，未保存备份"), 403
+        stored = _hotfix_service.upload_file(key, content, artifact.class_file_path.name, current_user.id)
+        if not stored["ok"]:
+            return jsonify(error=stored["error"]), 409
+        original = dict(class_file_path=stored["file_path"], artifact_sha256=stored["sha256"])
+        details.update(original=original, loader=loader, original_id=f'{key}/{stored["timestamp"]}/{artifact.class_file_path.name}')
+        AuditService.log_event(current_user.id, "hotfix_backup_saved", "hotfix", action, json.dumps(details))
+        response = jsonify(ok=True, backup_id=action, original=original, name=name, loader=loader)
+        response.headers["Cache-Control"] = "private, no-store"
+        return response
+    except ValueError as exc:
+        return jsonify(error=str(exc)), 409
+    except Exception:
+        log.exception("Hotfix backup interrupted: %s", action)
+        return jsonify(error="备份未确认，请检查审计记录和临时目录", backup_id=action), 503
+
+
+def _backup_receipt(backup_id, artifact, original, identity, name):
+    row = db.fetch_one(
+        """SELECT details FROM audit_logs WHERE user_id=? AND action='hotfix_backup_saved'
+           AND resource_type='hotfix' AND resource_id=? ORDER BY id DESC LIMIT 1""",
+        (current_user.id, backup_id))
+    if not row:
+        return None
+    try:
+        receipt = json.loads(row["details"])
+        if (receipt["identity"] == identity and receipt["connection_id"] == artifact.connection_id
+                and receipt["candidate_id"] == artifact.artifact_id and receipt["candidate_sha256"] == artifact.sha256
+                and receipt["name"] == name and receipt["original"] == original):
+            return receipt["loader"]
+    except (ValueError, TypeError, KeyError):
+        pass
+    return None
+
+
+@hotfix_bp.route('/candidate', methods=['POST'])
+@login_required
+def hotfix_candidate():
+    """Recheck bytes and current target for review. Never execute or grant confirmation."""
+    data = request.get_json(silent=True)
+    original = data.pop("original", None) if isinstance(data, dict) else None
+    backup_id = data.pop("backup_id", None) if isinstance(data, dict) else None
+    if backup_id is not None and (not original or not isinstance(backup_id, str)
+                                  or not re.fullmatch("[0-9a-f]{32}", backup_id)):
+        return jsonify(error="缺少有效的备份凭据"), 400
+    if original is not None and (
+        not isinstance(original, dict) or set(original) != {"class_file_path", "artifact_sha256"}
+        or not all(isinstance(v, str) for v in original.values())
+        or not re.fullmatch("[a-f0-9]{64}", original["artifact_sha256"])
+    ):
+        return jsonify(error="请重新上传原版 class 文件"), 400
+    if not _candidate_fields(data):
+        return jsonify(error="请提供连接、候选文件和摘要"), 400
+    conn, error = _preparation_connection(data["connection_id"])
+    if error:
+        return jsonify(error=error), 403
+    identity = conn.profiler_identity()
+    artifact, reason = _hotfix_service.prepare_class_artifact(**data)
+    if artifact is None:
+        return jsonify(error="候选文件已变化或不可用，请重新编译或上传", reason_code=reason), 409
+    baseline = None
+    if original is not None:
+        baseline, reason = _hotfix_service.prepare_class_artifact(connection_id=data["connection_id"], **original)
+        if baseline is None:
+            return jsonify(error="原版文件已变化或不可用，请重新上传", reason_code=reason), 409
+    try:
+        structure = compare_classes(artifact, baseline)
+    except ValueError as exc:
+        return jsonify(error=f"无法检查类结构 · {exc}"), 422
+    if not identity or not conn.matches_profiler_identity(identity):
+        return jsonify(error="无法核实原 JVM，请重新连接并核对目标"), 409
+    if backup_id:
+        loader = _backup_receipt(backup_id, artifact, original, identity, structure["name"])
+        if not loader:
+            return jsonify(error="备份与当前 JVM、候选文件或账号不匹配，请重新备份"), 409
+        try:
+            if (_hotfix_service.unique_loader(conn.http_client, structure["name"]) != loader
+                    or not conn.matches_profiler_identity(identity)):
+                return jsonify(error="备份后的 JVM 或类加载器已变化，请重新备份"), 409
+        except Exception:
+            return jsonify(error="无法复核备份对应的类加载器"), 409
+        structure.update(backup_id=backup_id, loader=loader)
+    if _preparation_connection(data["connection_id"])[0] is not conn:
+        return jsonify(error="连接或授权已变化，请重新核对目标"), 403
+    result = jsonify(ok=True, identity=identity, structure=structure, artifact_id=artifact.artifact_id,
+                     artifact_sha256=artifact.sha256,
+                     class_file_path=data["class_file_path"], connection_id=artifact.connection_id,
+                     pid=identity["pid"], container=identity["container"],
+                     status="blocked" if structure["status"] == "blocked" else "review_only")
+    result.headers["Cache-Control"] = "private, no-store"
+    return result
+
+
+@hotfix_bp.route('/changes', methods=['GET', 'POST'])
+@login_required
+def hotfix_changes_api():
+    data = request.args if request.method == "GET" else request.get_json(silent=True)
+    if not isinstance(data, Mapping) or not isinstance(data.get("connection_id"), str):
+        return jsonify(error="请指定当前连接"), 400
+    key = data["connection_id"]
+    conn, error = _preparation_connection(key)
+    if error:
+        return jsonify(error=error), 403
+    actor, admin = current_user.id, current_user.is_admin
+    if request.method == "GET":
+        records = hotfix_changes.changes(db, key, actor, admin)
+        response = jsonify(ok=True, changes=[hotfix_changes.public_change(row, actor, admin) for row in records])
+    else:
+        reference, action = data.get("backup_id"), data.get("action")
+        if (not isinstance(reference, str) or not re.fullmatch("[0-9a-f]{32}", reference)
+                or not isinstance(action, str) or action not in (*hotfix_changes.DECISIONS, "restore", "sync")):
+            return jsonify(error="无效的变更单或操作"), 400
+        fields = ("reason", "verification") if action == "submit" else (() if action in ("restore", "sync") else ("comment",))
+        if set(data) != {"connection_id", "backup_id", "action", *fields} or any(
+            not isinstance(data[field], str) or not 1 <= len(data[field].strip()) <= 500 for field in fields
+        ):
+            return jsonify(error="请填写完整信息，每项最多 500 字，不接受额外参数"), 400
+        rows = hotfix_changes.changes(db, key, actor, admin, reference)
+        if not rows:
+            return jsonify(error="变更单不存在或无权访问"), 404
+        record = rows[0]
+        if action == "restore":
+            if record["owner"] != actor:
+                return jsonify(error="仅备份人可以恢复候选"), 403
+        elif action not in hotfix_changes.available_actions(record["status"], record["owner"], actor, admin):
+            return jsonify(error="状态或权限不允许此次操作"), 409
+        try:
+            if action in ("submit", "approve", "restore", "verify", "verify_rollback", "approve_rollback"):
+                verified = hotfix_changes.recheck(record, _hotfix_service, conn)
+            if _preparation_connection(key)[0] is not conn:
+                return jsonify(error="连接或权限已变化"), 403
+            if action == "restore":
+                response = jsonify(ok=True, **verified, backup_id=reference, status=record["status"])
+            else:
+                status = hotfix_changes.append_decision(
+                    db, record, actor, action, {k: data[k].strip() for k in fields}, AuditService._get_client_info())
+                response = jsonify(ok=True, backup_id=reference, status=status)
+        except PermissionError as exc:
+            return jsonify(error=str(exc)), 403
+        except ValueError as exc:
+            return jsonify(error=str(exc)), 409
+        except Exception:
+            log.exception("Hotfix review interrupted: %s", reference)
+            return jsonify(error="变更单操作未确认，请刷新核实"), 503
+    response.headers["Cache-Control"] = "private, no-store"
+    return response
+
+
+@hotfix_bp.route('/pending', methods=['POST'])
+@login_required
+def hotfix_pending():
+    """Resolve an existing high-risk action without creating, confirming or replaying one."""
+    from api import agent as agent_api
+
+    data = request.get_json(silent=True)
+    if (not isinstance(data, dict) or set(data) != {"connection_id", "backup_id"}
+            or not isinstance(data["backup_id"], str) or not re.fullmatch("[0-9a-f]{32}", data["backup_id"])):
+        return jsonify(error="请指定连接与变更单"), 400
+    key, reference, actor = data["connection_id"], data["backup_id"], current_user.id
+    conn, error = _preparation_connection(key)
+    if error:
+        return jsonify(error=error), 403
+    store = agent_api.get_agent_session_store(database=agent_api.db)
+    database = getattr(store, "_db", agent_api.db)
+    rows = hotfix_changes.changes(database, key, actor, False, reference)
+    if not rows or rows[0]["status"] not in ("approved", "rollback_approved"):
+        return jsonify(error="当前变更单不可执行"), 409
+    record = rows[0]
+    receipt = record["receipt"]
+    rollback = record["status"] == "rollback_approved"
+    expected = receipt["original"]["artifact_sha256"] if rollback else receipt["candidate_sha256"]
+    events = database.fetch_all(
+        """SELECT e.session_id, e.action_id, MAX(e.rowid) AS seq FROM agent_events e
+           JOIN agent_sessions s ON e.session_id=s.id WHERE s.user_id=? AND s.closed_at IS NULL
+           AND e.event_type='need_confirmation' AND e.plan_step_id='hotfix.redefine'
+           GROUP BY e.session_id,e.action_id ORDER BY seq DESC LIMIT 50""", (actor,))
+    executor = agent_api._task8_action_executor(store)
+    matches = []
+    for item in events:
+        sid, aid = item["session_id"], item["action_id"]
+        session = store.get_session(sid, user_id=actor)
+        scope = (session or {}).get("scope") or {}
+        if ("/".join(str(scope.get(k) or "") for k in ("cluster_name", "namespace", "pod_name")) != key
+                or scope.get("container_name") != receipt["identity"]["container"]
+                or not executor.has_pending_confirmation(sid, aid, actor)):
+            continue
+        plan, _ = executor._latest_plan(executor._events(sid, actor), sid)
+        step = next((s for s in plan.steps if s.action_id == aid), None)
+        if (not step or step.plan_step_id != "hotfix.redefine" or step.risk_level != "high"
+                or not step.requires_confirmation or step.params.get("artifact_sha256") != expected):
+            continue
+        ref = step.params.get("class_file_path")
+        path, _ = _hotfix_service.validate_class_artifact(ref, key)
+        if not path:
+            continue
+        artifact_id = path.relative_to(_hotfix_service.output_base.absolute()).as_posix()
+        if step.params.get("artifact_id") != artifact_id:
+            continue
+        if rollback:
+            if path != _hotfix_service._absolute_path(receipt["original"]["class_file_path"]):
+                continue
+        elif artifact_id != receipt["candidate_id"]:
+            continue
+        matches.append(dict(session_id=sid, action_id=aid, class_file_path=ref))
+    if len(matches) != 1:
+        message = "存在多条匹配动作，请在诊断工作台核对" if matches else "尚无匹配的待确认动作，请先完成诊断评估"
+        return jsonify(error=message), 409
+    try:
+        hotfix_changes.recheck(record, _hotfix_service, conn)
+    except ValueError as exc:
+        return jsonify(error=str(exc)), 409
+    if _preparation_connection(key)[0] is not conn:
+        return jsonify(error="连接或授权已变化"), 403
+    response = jsonify(ok=True, rollback=rollback, sha256=expected, backup_id=reference, **matches[0])
+    response.headers["Cache-Control"] = "private, no-store"
+    return response
+
+
 @hotfix_bp.route('/redefine', methods=['POST'])
 @login_required
 def hotfix_redefine():
@@ -273,6 +554,7 @@ def hotfix_redefine():
         "connection_id",
         "class_file_path",
         "class_file",
+        "backup_id",
         "session_id",
         "action_id",
         "confirmed",
@@ -372,6 +654,45 @@ def hotfix_redefine():
                 "reason_code": "hotfix_action_mismatch",
                 "message": "persisted hotfix artifact binding does not match",
             }), 409
+
+        # A managed backup binds the governed action to an independently reviewed change.
+        reference = d.get("backup_id")
+        database = getattr(store, "_db", agent_api.db)
+        linked = database.fetch_one(
+            """SELECT resource_id FROM audit_logs WHERE action='hotfix_backup_saved'
+               AND resource_type='hotfix' AND json_valid(details)
+               AND json_extract(details,'$.connection_id')=?
+               AND (json_extract(details,'$.candidate_id')=? OR json_extract(details,'$.original_id')=?
+                    OR json_extract(details,'$.original.class_file_path')=?)
+               LIMIT 1""", (conn_id.strip(), artifact.artifact_id, artifact.artifact_id, class_file_path.strip()))
+        if linked or "backup_id" in d:
+            if not isinstance(reference, str) or not re.fullmatch("[0-9a-f]{32}", reference):
+                return jsonify(success=False, reason_code="review_required", message="请指定已审核的变更单"), 409
+            records = hotfix_changes.changes(database, conn_id.strip(), current_user.id, False, reference)
+            if not records or records[0]["status"] not in ("approved", "rollback_approved"):
+                return jsonify(success=False, reason_code="review_required", message="未通过独立审核或已申请执行"), 409
+            record = records[0]
+            receipt = record["receipt"]
+            rollback = record["status"] == "rollback_approved"
+            expected = receipt["original"]["artifact_sha256"] if rollback else receipt["candidate_sha256"]
+            if (artifact.sha256 != expected or step.risk_level != "high" or step.plan_step_id != "hotfix.redefine"
+                    or scope.get("container_name") != receipt["identity"]["container"]
+                    or not executor.has_pending_confirmation(session_id.strip(), action_id.strip(), current_user.id)):
+                return jsonify(success=False, reason_code="hotfix_action_mismatch"), 409
+            conn, error = _preparation_connection(conn_id.strip())
+            if error:
+                return jsonify(success=False, message=error), 403
+            verified = hotfix_changes.recheck(record, _hotfix_service, conn)
+            expected_path = verified["original"]["class_file_path"] if rollback else verified["class_file_path"]
+            if (artifact.class_file_path != _hotfix_service._absolute_path(expected_path)
+                    or _preparation_connection(conn_id.strip())[0] is not conn):
+                return jsonify(success=False, reason_code="hotfix_action_mismatch"), 409
+            dispatch = dict(session_id=session_id.strip(), action_id=step.action_id,
+                            plan_id=plan.plan_id, plan_step_id=step.plan_step_id,
+                            artifact_id=artifact.artifact_id, artifact_sha256=artifact.sha256,
+                            target={k: scope.get(k) for k in ("cluster_name", "namespace", "pod_name", "container_name")})
+            hotfix_changes.append_decision(database, record, current_user.id, "_dispatch",
+                                           dispatch, AuditService._get_client_info())
 
         # The ref is process-local and scoped to this exact executor call; it
         # cannot be supplied by the client or persisted as an execution bypass.

@@ -308,6 +308,7 @@ def list_pods(cluster_id: str):
             for item in data.get('items', []):
                 pods.append({
                     'name': item['metadata']['name'],
+                    **({'uid': item['metadata'].get('uid')} if current_user.is_admin else {}),
                     'phase': item['status']['phase'],
                     'containers': [c['name'] for c in item['spec']['containers']],
                     'ip': item['status'].get('podIP', ''),

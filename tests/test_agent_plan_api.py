@@ -306,6 +306,10 @@ def test_run_endpoint_wires_thin_orchestrator_and_rejects_execution_overrides(ag
 
     for invalid_body in (
         {"trigger": "force_execute"},
+        {"trigger": "retry_failed", "retry_sequence": True},
+        {"trigger": "retry_failed", "retry_sequence": -1},
+        {"trigger": "resume", "retry_sequence": 4},
+        {"trigger": "retry_failed", "retry_sequence": 4, "selected_role_key": "other"},
         {"trigger": None},
         {"trigger": ""},
         {"trigger": "   "},
@@ -939,6 +943,115 @@ def test_action_executor_preserves_failed_bridge_status(agent_database):
 
     assert event.event_type == "evidence"
     assert event.status == "failed"
+
+
+def test_cpu_collection_decisions_use_successful_anchors_and_observed_facts():
+    from services.agent_harness.contracts import CPU_STEP_EVIDENCE_TYPES
+    from services.agent_harness.cpu_collection import cpu_collection_review
+    from services.evidence_parsers.cpu_profile import MIN_HOTSPOT_SAMPLES
+
+    steps = [PlanStep(action_id="act-" + name, plan_step_id=name, hypothesis_id="h1",
+                      role_key="cpu-performance-role", execution_source="mcp_tool", source_id=name,
+                      risk_level="medium" if kind == "cpu_profile" else "low",
+                      requires_confirmation=kind == "cpu_profile", evidence_expectation=(kind,))
+             for name, kind in CPU_STEP_EVIDENCE_TYPES.items()]
+    plan = DiagnosisPlan(plan_id="p", session_id="s", scope_key=_scope().stable_key(),
+                         version=1, status="active", steps=steps)
+
+    def facts(step, **attrs):
+        return SimpleNamespace(plan_step_id=step.plan_step_id, action_id=step.action_id, plan_id="p",
+                               session_id="s", evidence_type=step.evidence_expectation[0], status="success", target_snapshot={"pod_uid": "one"},
+                               run_id="run-" + step.action_id, evidence_id=step.action_id, attributes=attrs)
+
+    top = facts(steps[1], headline_top_thread_name="G1 Conc#0", headline_top_thread_cpu_percent=17)
+    gc = facts(steps[3], headline_deadlock_count=1)
+    review = cpu_collection_review(plan, [top])
+    assert review["state"] == "needs_collection"
+    assert review["pending"][0]["reason"] == "gc_worker_busy"
+    assert review["pending"][0]["source_evidence_id"] == top.evidence_id
+    assert review["pending"][-1]["reason"] == "confirm_after_checks"
+    assert cpu_collection_review(plan, [gc])["pending"][0]["reason"] == "deadlock_observed"
+    top.attributes["headline_top_thread_name"] = "app-1"
+    assert cpu_collection_review(plan, [top])["pending"][0]["reason"] == "busy_thread"
+    top.status = "failed"
+    assert cpu_collection_review(plan, [top])["pending"][0]["reason"] == "plan_order"
+    top.status = "success"
+    all_items = [facts(steps[0]), top, facts(steps[2]), gc, facts(steps[4], headline_total_samples=2)]
+    sparse = cpu_collection_review(plan, all_items)
+    assert sparse["state"] == "unknown" and sparse["uncertain"] == ["cpu_profile"] and not sparse["pending"]
+    all_items[-1].attributes["headline_total_samples"] = MIN_HOTSPOT_SAMPLES
+    assert cpu_collection_review(plan, all_items)["state"] == "complete"
+    assert cpu_collection_review(plan, all_items + [top])["state"] == "unknown"
+    gc.target_snapshot["pod_uid"] = "two"
+    conflict = cpu_collection_review(plan, [top, gc])
+    assert conflict["reason"] == "target_changed" and not conflict["pending"]
+
+
+def test_cpu_retry_targets_one_failure_and_rejects_replay(agent_database, monkeypatch):
+    from services.agent_harness.contracts import CPU_STEP_EVIDENCE_TYPES
+
+    store = AgentSessionStore(database=agent_database)
+    sid = _session(store)["id"]
+    steps = [PlanStep(action_id="act-" + name, plan_step_id=name, hypothesis_id="h1",
+                      role_key="cpu-role", execution_source="tool_package", source_id="12",
+                      params={"top_n": 5}, risk_level="low", evidence_expectation=(kind,))
+             for name, kind in CPU_STEP_EVIDENCE_TYPES.items()]
+    plan = DiagnosisPlan(plan_id="cpu", session_id=sid, scope_key=_scope().stable_key(),
+                         version=1, status="active", steps=steps)
+    store.append_event(sid, AgentEvent("plan", {"plan": plan.to_dict()}, status="completed"), user_id=9001)
+    failures = [store.append_event(sid, AgentEvent("failed", {"attempt": 1}, status="failed",
+                action_id=step.action_id, plan_step_id=step.plan_step_id), user_id=9001) for step in steps]
+    calls = []
+
+    class Bridge:
+        def execute_task_action(self, action, user_id):
+            calls.append(action["action_id"])
+            run_id = f"retry-run-{len(calls)}"
+            return AgentEvent("evidence", {"attempt": action["attempt"], "run_id": run_id,
+                              "evidence_items": []}, run_id=run_id, status="failed", action_id=action["action_id"])
+
+    executor = ActionExecutor(session_store=store, scope_resolver=_ScopeResolver(),
+                              capability_registry=_Registry(), safety_gate=_AllowGate(), bridge=Bridge())
+    sequence = failures[2]["sequence_no"]
+    executor.advance_current_plan(sid, 9001, retry_failed=True, retry_sequence=sequence)
+    assert calls == ["act-cpu.thread_stack"]
+    with pytest.raises(ValueError, match="retry_superseded"):
+        executor.advance_current_plan(sid, 9001, retry_failed=True, retry_sequence=sequence)
+    assert store.claim_action_retry(sid, 9001, "cpu", steps[2].action_id,
+                                    expected_sequence=sequence)["status"] == "superseded"
+    executor.advance_current_plan(sid, 9001, retry_failed=True)
+    assert calls == ["act-cpu.thread_stack", "act-cpu.jvm_overview"]
+    retries = [e for e in store.list_events(sid, user_id=9001) if e["type"] == "action_retry"]
+    assert len(retries) == 2
+    assert retries[0]["payload"]["retry_of_sequence_no"] == sequence
+    assert retries[0]["payload"]["collection_decision"]["reason"] == "plan_order"
+
+    # A new successful GC observation now makes stacks more useful than another overview.
+    from services.agent_harness.contracts import Evidence
+    gc = steps[3]
+    stamp = "2026-07-19T02:00:00+00:00"
+    item = Evidence(evidence_id="gc", evidence_type="gc_summary", status="success", source="mcp_tool",
+                    source_ref="run-gc", summary="JVM facts",
+                    scope_snapshot={**_scope().to_dict(), "scope_key": plan.scope_key},
+                    target_snapshot={"pod_name": "orders-1"}, time_range={"start": stamp, "end": stamp},
+                    collected_at=stamp, run_id="run-gc", session_id=sid, plan_id=plan.plan_id,
+                    action_id=gc.action_id, plan_step_id=gc.plan_step_id, role_key=gc.role_key,
+                    hypothesis_id=gc.hypothesis_id, attributes={"headline_deadlock_count": 1})
+    payload = {"plan_id": "cpu", "run_id": "run-gc", "evidence_items": [item.to_dict()]}
+    store.append_event(sid, AgentEvent("evidence", payload, status="completed", action_id=gc.action_id,
+                                       plan_step_id=gc.plan_step_id, run_id="run-gc"), user_id=9001)
+    monkeypatch.setattr(agent_module, "get_agent_session_store", lambda **kwargs: store)
+    monkeypatch.setattr(agent_module, "current_user", SimpleNamespace(id=9001))
+    app = Flask(__name__)
+    with app.test_request_context(f"/api/agent/sessions/{sid}/evidence"):
+        response = agent_module.list_agent_session_evidence.__wrapped__(sid)
+        assert not isinstance(response, tuple), response[0].get_json()
+        decision = response.get_json()["collection_review"]["pending"][0]
+    assert decision["reason"] == "deadlock_observed" and decision["source_evidence_id"] == "gc"
+    executor.advance_current_plan(sid, 9001, retry_failed=True)
+    assert calls == ["act-cpu.thread_stack", "act-cpu.jvm_overview", "act-cpu.thread_stack"]
+    last = [e for e in store.list_events(sid, user_id=9001) if e["type"] == "action_retry"][-1]
+    assert last["payload"]["collection_decision"] == decision
 
 
 def test_failed_action_retries_only_after_explicit_new_attempt(agent_database):

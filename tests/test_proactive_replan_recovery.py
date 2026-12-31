@@ -436,6 +436,20 @@ def test_successful_authorized_remediation_runs_verification_and_links_both_runs
     assert verification["payload"]["remediation_run_id"] == "run-1"
     assert verification["payload"]["verification_run_id"] == "run-2"
 
+    from services.agent_harness.evidence_hub import EvidenceHub
+    from services.agent_harness.recovery_verification import recovery_snapshot
+    hub = EvidenceHub(session_store=store, database=db)
+    snapshot = hub.get_evidence_bundle(session["id"], USER_ID)["recovery"]
+    assert snapshot["remediation"]["run_id"] == "run-1"
+    assert snapshot["verification"] == dict(run_id="run-2", action_id="verify", plan_step_id="step-verify")
+    assert "params" not in str(snapshot) and runs == ["run-1", "run-2"]
+    verification["payload"]["remediation_run_id"] = "foreign"
+    assert recovery_snapshot(persisted, session["id"], plan.scope_key)["state"] == "unavailable"
+    new = _plan(session["id"], plan_id="replacement", version=2)
+    store.append_event(session["id"], AgentEvent("plan", {"plan": new.to_dict()}, status="completed"), user_id=USER_ID)
+    fresh = hub.get_evidence_bundle(session["id"], USER_ID)["recovery"]
+    assert fresh["plan_id"] == "replacement" and "remediation" not in fresh
+
 
 @pytest.mark.parametrize("status", ["running", "failed", "cancelled", "timeout"])
 def test_non_successful_remediation_never_starts_verification(store, session, status):

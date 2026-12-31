@@ -310,6 +310,7 @@ const ConnectionWorkspace = (function() {
   function renderTabs(c, vm, resolvedTab) {
     const tabs = getWorkspaceTabs(vm);
     const activeTab = resolvedTab || resolveWorkspaceTab(c, vm);
+    window.syncHotfixTarget?.(getDiagnosisContext(c));
 
     const el = document.getElementById('wsTabs');
     if (el) {
@@ -441,14 +442,86 @@ const ConnectionWorkspace = (function() {
     el.innerHTML = '<div style="padding:16px;color:var(--tx3)">智能诊断工作台暂不可用</div>';
   }
 
+  function refreshGuide() {
+    const guide = document.getElementById('wsInstanceGuide');
+    if (!guide) return;
+    const conn = ConnectionStore.getFocusConnection();
+    const vm = normalizeConnection(conn);
+    if (!conn || vm.id !== guide.dataset.connection || vm.state !== 'connected') {
+      guide.replaceChildren();
+      return;
+    }
+    const {snap, task, failed} = window.workspaceMonitorState?.(vm.id) || {};
+    const ready = vm.level === 'arthas';
+    const target = snap?.target_container || vm.container;
+    const changed = snap && ((vm.container && target !== vm.container) ||
+      (conn.pod_uid && snap.pod_uid !== conn.pod_uid) ||
+      snap.pod_info?.name !== vm.pod || snap.pod_info?.namespace !== vm.namespace);
+    const procs = !changed && Array.isArray(snap?.processes) ? snap.processes : [];
+    const java = procs.filter(p => /^(java|javaw)(\.exe)?$/i.test(p.name) && /^\d+$/.test(String(p.pid)));
+    const pinned = /^[1-9]\d*$/.test(vm.pid);
+    const selected = pinned ? java.find(p => String(p.pid) === vm.pid) : java.length === 1 ? java[0] : null;
+    let summary = failed ? '快照读取失败，请刷新监控' : '正在核对 JVM…';
+    let next = failed ? '请检查 Pod 状态和读取权限。' : '等待当前容器进程信息。';
+    if (changed) {
+      summary = '实例信息不一致';
+      next = '请重新连接并核对 Pod 和容器。';
+    } else if (snap) {
+      if (!selected) {
+        summary = !procs.length ? '进程信息不可用' : !java.length ? '未发现 Java 进程' :
+          pinned ? '原 JVM PID 未匹配' : '发现 ' + java.length + ' 个 JVM';
+        next = '请在进程列表核对容器和 PID，再决定是否启动诊断。';
+      } else {
+        summary = 'Java · PID ' + selected.pid;
+        if (Number(selected.threads) > 0) summary += ' · ' + selected.threads + ' 个线程';
+        const top = snap.top_metrics || {};
+        const tips = [];
+        if (top.cpu_percent >= 80) tips.push('Pod CPU 达限额的 ' + Math.round(top.cpu_percent) + '%，先核对进程与限流，再评估 CPU 采样');
+        if (top.memory_percent >= 80) tips.push('Pod 内存达限额的 ' + Math.round(top.memory_percent) + '%，先看内存趋势和 GC 日志');
+        next = tips.length ? tips.join('。') + '。单次读数仅供排查。' :
+          '核对 CPU、内存趋势。线程数不代表阻塞数，锁竞争需结合线程栈。';
+      }
+    }
+    const connection = ready ? (selected && !changed ? 'Arthas 已连接' : 'Arthas 目标待核对') :
+      'Pod 已连接 · 未建立 Arthas 连接';
+    const label = [target, summary, connection].filter(Boolean).join(' · ');
+    const detail = guide.querySelector('strong');
+    detail.textContent = label;
+    guide.querySelector('span').textContent = next;
+    const actions = guide.querySelector('div:last-child');
+    const mode = changed ? 'changed' : selected ? (ready ? 'sampling' : 'upgrade') : 'processes';
+    if (actions.dataset.mode !== mode) {
+      actions.dataset.mode = mode;
+      actions.replaceChildren();
+      const add = (text, fn) => {
+        const button = document.createElement('button');
+        button.className = 'ws-btn';
+        button.textContent = text;
+        button.onclick = () => {
+          if (ConnectionStore.getFocusId() === vm.id && guide.isConnected) fn();
+        };
+        actions.appendChild(button);
+      };
+      if (mode === 'processes') add('查看进程', () => window.switchPm('pr'));
+      if (mode === 'upgrade') add('启动 Arthas', () => ConnectionPool.upgradeArthas(vm.id));
+      if (mode === 'sampling') add('查看采样', () => switchTab('sampling'));
+      if (!changed) add('智能诊断', () => switchTab('agent'));
+    }
+    const status = guide.querySelector('small');
+    status.textContent = ready && !changed && selected && task ? task : '';
+  }
+
   function renderMonitor(el, c, vm) {
     renderLegacyFeature(el, 'panel-monitor', 'monitor', () => {
       el.querySelectorAll('.ws-upgrade-guide').forEach(node => node.remove());
-      if (vm && vm.state === 'connected' && vm.level !== 'arthas') {
+      if (vm && vm.state === 'connected') {
         const guide = document.createElement('div');
+        guide.id = 'wsInstanceGuide';
+        guide.dataset.connection = vm.id;
         guide.className = 'ws-upgrade-guide';
-        guide.innerHTML = `<div><strong>🚀 启动 Arthas</strong><span>当前是 Pod 连接，终端 / 文件 / 监控可用；需要 JVM 诊断、采样、热修复时请启动 Arthas。</span></div><button class="ws-btn ws-btn-primary" onclick="ConnectionPool.upgradeArthas('${escapeJsArg(vm.id)}')">🚀 启动 Arthas</button>`;
+        guide.innerHTML = '<div><strong></strong><span></span><small></small></div><div class="ws-guide-actions"></div>';
         el.insertBefore(guide, el.firstChild);
+        refreshGuide();
       }
       const currentTab = c.pmTab || 'ov';
       if (typeof window.switchPm === 'function') window.switchPm(currentTab);
@@ -706,7 +779,7 @@ openjdk version "${c.runtime?.version || '?'}" 2022-01-18 LTS</div></div></div>`
     return (bytes / Math.pow(1024, i)).toFixed(1) + ' ' + units[i];
   }
 
-  return { init, render, switchTab, switchPm, startSample, restoreLegacyPanel, resolveTab: resolveWorkspaceTab, getDiagnosisContext };
+  return { init, render, refreshGuide, switchTab, switchPm, startSample, restoreLegacyPanel, resolveTab: resolveWorkspaceTab, getDiagnosisContext };
 })();
 
 window.ConnectionWorkspace = ConnectionWorkspace;

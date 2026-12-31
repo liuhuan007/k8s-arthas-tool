@@ -17,6 +17,15 @@ _METADATA_KINDS = {"Pod", "ReplicaSet", *_WORKLOAD_KINDS}
 _RESOURCE_NAME = re.compile(r"^[a-z0-9](?:[-a-z0-9.]*[a-z0-9])?$")
 
 
+def matches_pod_identity(obj, namespace, name, uid):
+    """Match the recorded Pod, including its incarnation, without asserting readiness."""
+    metadata = obj.get("metadata") if isinstance(obj, Mapping) else None
+    return bool(uid and namespace and name and isinstance(metadata, Mapping)
+                and obj.get("kind") == "Pod" and metadata.get("namespace") == namespace
+                and metadata.get("name") == name and metadata.get("uid") == uid
+                and not metadata.get("deletionTimestamp"))
+
+
 def make_metadata_reader():
     def read(cluster: str, kind: str, namespace: str, name: str) -> Mapping[str, Any]:
         if kind not in _METADATA_KINDS:

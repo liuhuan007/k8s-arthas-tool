@@ -253,21 +253,50 @@ const SamplingHistory = (() => {
     return groups;
   }
 
-  // ── Update batch bar visibility ───────────────────────────────────────
-  function updateBatchBar() {
-    const batchBar = _root.querySelector('.sh-batch-bar');
-    const selectAll = _root.querySelector('#shSelectAll');
-
-    if (_selectedIds.size > 0 && !batchBar) {
-      render(); // Re-render to show batch bar
-    } else if (_selectedIds.size === 0 && batchBar) {
-      render(); // Re-render to hide batch bar
-    }
-
-    // Update select all checkbox state
-    if (selectAll) {
-      selectAll.checked = _selectedIds.size === _filtered.length && _filtered.length > 0;
-      selectAll.indeterminate = _selectedIds.size > 0 && _selectedIds.size < _filtered.length;
+  // Compare only the two explicitly selected, authorized artifacts.
+  async function compareSelectedCpu(button) {
+    const [a, b] = _allTasks.filter(task => _selectedIds.has(task.id));
+    const host = _root.querySelector('#shCpuResult');
+    if (!a || !b || !host) return;
+    const status = document.createElement('div');
+    status.textContent = '正在校验两份采样…';
+    host.replaceChildren(status);
+    host.hidden = false;
+    host.parentElement.scrollTop = 0;
+    button.disabled = true;
+    try {
+      const url = API + '/profile/' + encodeURIComponent(a.id) + '/cpu-summary?compare_with=' + encodeURIComponent(b.id);
+      const response = await fetch(url, {credentials: 'include'});
+      const data = await response.json();
+      if (!status.isConnected) return;
+      if (!response.ok) throw new Error(data.error || '请刷新任务列表');
+      const {before, after, reasons, changes} = data;
+      if (before.task_id === after.task_id || ![before, after].every(item => _selectedIds.has(item.task_id))) return;
+      const line = (text, tag = 'div') => {
+        const el = document.createElement(tag);
+        el.textContent = text;
+        status.append(el);
+      };
+      status.replaceChildren();
+      line('CPU 样本分布 · ' + [before.cluster, before.namespace, before.pod].join('/'), 'strong');
+      for (const item of [before, after]) {
+        line((item === before ? '前 ' : '后 ') + item.created_at + ' · 配置 ' + item.duration +
+          ' 秒 · ' + item.total_samples + ' 个样本 · 未解析 ' + item.unresolved_samples);
+      }
+      if (reasons.length) {
+        line(reasons.join('，') + '，暂不计算变化。请核对异常窗口和采样配置。');
+      } else {
+        line('两次自身占比前三的方法 · 0% 可能仅代表未采到');
+        for (const row of changes) {
+          line(row.before + '% → ' + row.after + '%（' + (row.delta_pp > 0 ? '+' : '') +
+            row.delta_pp + ' 个百分点） ' + row.method, 'code');
+        }
+      }
+      line('Pod 同名无法确认 JVM 相同。请核对实例、流量和绝对 CPU 用量，再判断处置效果。');
+    } catch (error) {
+      status.textContent = '无法对比 · ' + error.message;
+    } finally {
+      button.disabled = false;
     }
   }
 
@@ -296,7 +325,7 @@ const SamplingHistory = (() => {
           <div class="sh-batch-toggle">
             <button class="sh-btn-batch ${_batchMode ? 'on' : ''}" id="shBatchToggle" title="批量操作模式" aria-pressed="${_batchMode}">
               ${ICON.filter}
-              <span>批量</span>
+              <span>批量 / 对比</span>
             </button>
           </div>
           <div class="sh-search" role="search">
@@ -325,11 +354,11 @@ const SamplingHistory = (() => {
               <span class="sh-batch-count">${_selectedIds.size}</span> 个任务已选中
             </div>
             <div class="sh-batch-actions">
+              <button class="sh-btn-batch-action" id="shCompareCpu" ${_selectedIds.size === 2 ? '' : 'disabled'}>
+                ${_selectedIds.size === 2 ? '对比 CPU' : '选两条对比 CPU'}
+              </button>
               <button class="sh-btn-batch-action sh-btn-batch-export" id="shBatchExport">
                 ${ICON.download} 导出选中
-              </button>
-              <button class="sh-btn-batch-action sh-btn-batch-delete" id="shBatchDelete">
-                ${ICON.x} 删除选中
               </button>
               <button class="sh-btn-batch-action sh-btn-batch-clear" id="shBatchClear">
                 取消选择
@@ -647,6 +676,7 @@ const SamplingHistory = (() => {
         ${renderToolbar()}
         ${renderStatsDashboard(stats)}
         <div class="sh-body" role="list" aria-label="任务列表">
+          <div id="shCpuResult" role="status" hidden></div>
           ${renderList()}
         </div>
         ${renderShortcutsPanel()}
@@ -710,9 +740,15 @@ const SamplingHistory = (() => {
         } else {
           _selectedIds.delete(id);
         }
-        updateBatchBar();
+        const scrollTop = _root.querySelector('.sh-body').scrollTop;
+        render();
+        _root.querySelector('.sh-body').scrollTop = scrollTop;
+        Array.from(_root.querySelectorAll('.sh-row-checkbox')).find(item => item.dataset.id === id)?.focus({preventScroll:true});
       });
     });
+
+    const compare = _root.querySelector('#shCompareCpu');
+    if (compare) compare.onclick = () => compareSelectedCpu(compare);
 
     // Batch export
     const batchExport = _root.querySelector('#shBatchExport');
@@ -723,19 +759,6 @@ const SamplingHistory = (() => {
           selectedTasks.forEach(t => {
             if (t.has_file) downloadProfilerTask(t.id, t.file_name || 'output');
           });
-        }
-      });
-    }
-
-    // Batch delete
-    const batchDelete = _root.querySelector('#shBatchDelete');
-    if (batchDelete) {
-      batchDelete.addEventListener('click', () => {
-        if (confirm(`确定要删除选中的 ${_selectedIds.size} 个任务吗？`)) {
-          // TODO: Implement batch delete API call
-          console.log('Batch delete:', [..._selectedIds]);
-          _selectedIds.clear();
-          loadAndRender();
         }
       });
     }
@@ -836,7 +859,7 @@ const SamplingHistory = (() => {
     _root.querySelectorAll('.sh-row-main').forEach(row => {
       row.addEventListener('click', e => {
         // Ignore clicks on buttons
-        if (e.target.closest('.sh-btn-dl') || e.target.closest('.sh-btn-stop') || e.target.closest('button')) return;
+        if (e.target.closest('button, input, label')) return;
         const taskRow = row.closest('.sh-row');
         const taskId = taskRow?.dataset.taskId;
         if (!taskId) return;
@@ -964,18 +987,6 @@ const SamplingHistory = (() => {
         }
         break;
 
-      case 'Delete':
-      case 'Backspace':
-        if (_batchMode && _selectedIds.size > 0) {
-          e.preventDefault();
-          if (confirm(`确定要删除选中的 ${_selectedIds.size} 个任务吗？`)) {
-            console.log('Batch delete:', [..._selectedIds]);
-            _selectedIds.clear();
-            loadAndRender();
-          }
-        }
-        break;
-
       case 'Escape':
         e.preventDefault();
         if (_showShortcuts) {
@@ -1082,6 +1093,7 @@ const SamplingHistory = (() => {
         }
       }
 
+      _selectedIds = new Set(tasks.filter(task => _selectedIds.has(task.id)).map(task => task.id));
       _allTasks = tasks;
       render();
 
@@ -1131,6 +1143,9 @@ const SamplingHistory = (() => {
     _allTasks = [];
     _filtered = [];
     _expandedId = null;
+    _selectedIds.clear();
+    _batchMode = false;
+    document.removeEventListener('keydown', handleKeyboardShortcuts);
   }
 
   return { mount, refresh, updateConnection, destroy };

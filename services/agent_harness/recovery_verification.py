@@ -17,7 +17,7 @@ from .scope_resolver import runtime_target_matches_scope
 _SUCCESS_STATUSES = frozenset({"success", "succeeded", "completed"})
 _TARGET_FIELDS = (
     "scope_type", "cluster_name", "namespace", "service_name", "workload_kind",
-    "workload_name", "pod_name", "container_name", "node_name", "incident_id",
+    "workload_name", "pod_name", "pod_uid", "container_name", "node_name", "incident_id",
 )
 
 
@@ -49,6 +49,52 @@ def _json_object(value: Any) -> dict[str, Any]:
 def _payload(event: dict[str, Any]) -> dict[str, Any]:
     payload = event.get("payload")
     return payload if isinstance(payload, dict) else {}
+
+
+def recovery_snapshot(events, session_id, scope_key):
+    """Read-only task references from the current plan. Never infer a business outcome."""
+    from .report_context import ReportContextError, _plan_from_event
+
+    index = next((i for i in range(len(events) - 1, -1, -1) if events[i].get("type") == "plan"), None)
+    if index is None:
+        return None
+    sequence = events[-1]["sequence_no"]
+    unavailable = {"sequence": sequence, "state": "unavailable"}
+    try:
+        plan = _plan_from_event(events[index], session_id, scope_key)
+    except (ReportContextError, TypeError, KeyError, AttributeError):
+        return unavailable
+    snapshot = {"sequence": sequence, "plan_id": plan.plan_id, "state": "history"}
+    bound = {}
+    for role, intent in (("remediation", "remediation"), ("verification", "recovery_verification")):
+        steps = [step for step in plan.steps if action_intent(step) == intent]
+        if not steps:
+            continue
+        if len(steps) != 1:
+            return unavailable
+        step = steps[0]
+        matches = [e for e in events[index + 1:] if e.get("action_id") == step.action_id
+                   and e.get("type") in ("evidence", "tool_start", "need_confirmation", "rejected", "error")]
+        if not matches:
+            continue
+        event = matches[-1]
+        payload = _payload(event)
+        run_id = event.get("run_id")
+        if (event.get("type") != "evidence" or not run_id or event.get("session_id") != session_id
+                or event.get("plan_step_id") != step.plan_step_id or payload.get("plan_id") != plan.plan_id
+                or payload.get(role + "_run_id") != run_id or payload.get("run_id") != run_id):
+            return unavailable
+        bound[role] = event
+        snapshot[role] = dict(action_id=step.action_id, plan_step_id=step.plan_step_id, run_id=run_id)
+    repair, check = bound.get("remediation"), bound.get("verification")
+    if check:
+        if (not repair or repair["sequence_no"] >= check["sequence_no"] or repair["run_id"] == check["run_id"]
+                or _payload(check).get("remediation_run_id") != repair["run_id"]
+                or (check["status"] == "completed" and _payload(repair).get("verification_run_id") != check["run_id"])):
+            return unavailable
+    elif repair and _payload(repair).get("verification_run_id"):
+        return unavailable
+    return snapshot
 
 
 class RecoveryVerificationService:

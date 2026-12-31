@@ -168,6 +168,7 @@ def parse_collapsed_stacks(
     top_n: int = DEFAULT_TOP_N,
     thread_column: bool = False,
     event: str = "",
+    self_counts: Dict[str, int] | None = None,
 ) -> CpuProfileFacts:
     """Parse async-profiler collapsed output into structured facts.
 
@@ -220,6 +221,9 @@ def parse_collapsed_stacks(
         raise CpuProfileParseError(
             f"collapsed profile has {line_number} stack(s) but zero samples"
         )
+
+    if self_counts is not None:
+        self_counts.update(self_samples)
 
     # Unresolved frames are counted per stack occurrence, weighted by samples.
     for frames, samples in stacks:
@@ -291,11 +295,11 @@ class ProfileTooLarge(ValueError):
     pass
 
 
-def cpu_summary_facts(data: bytes) -> Dict[str, Any]:
+def cpu_summary_facts(data: bytes, *, self_counts=None) -> Dict[str, Any]:
     if (len(data) > SUMMARY_MAX_BYTES or data.count(b";") > 150_000
             or data.count(b"\n") + data.count(b"\r") > 30_000):
         raise ProfileTooLarge
-    profile = parse_collapsed_stacks(data.decode("utf-8"), event="cpu", top_n=3)
+    profile = parse_collapsed_stacks(data.decode("utf-8"), event="cpu", top_n=3, self_counts=self_counts)
     lead = profile.top_self_methods[0]
     if profile.total_samples < MIN_HOTSPOT_SAMPLES:
         quality = "sparse"
@@ -314,3 +318,29 @@ def cpu_summary_facts(data: bytes) -> Dict[str, Any]:
         "methods": [dict(item.to_dict(), method=item.method[:240]) for item in profile.top_self_methods
                     if item.samples > 0],
     }
+
+
+def compare_cpu_samples(before, after):
+    """Rank both profiles independently, then look up each leaf across the entire other profile."""
+    first, left = before
+    second, right = after
+    reasons = []
+    if first["duration"] != second["duration"] or not first["duration"]:
+        reasons.append("配置时长不一致或未知")
+    if any(item["quality"] == "sparse" for item in (first, second)):
+        reasons.append("样本不足")
+    if any(item["quality"] == "unresolved" for item in (first, second)):
+        reasons.append("首位栈帧未解析")
+    rows = []
+    if not reasons:
+        names = {}
+        for counts in (left, right):
+            for name in sorted(counts, key=lambda key: (-counts[key], key))[:3]:
+                if counts[name] and not name.startswith(_UNRESOLVED_PREFIX):
+                    names[name] = None
+        for name in names:
+            a = left.get(name, 0) * 100 / first["total_samples"]
+            b = right.get(name, 0) * 100 / second["total_samples"]
+            rows.append(dict(method=name if len(name) <= 240 else name[:119] + "…" + name[-120:],
+                             before=round(a, 2), after=round(b, 2), delta_pp=round(b - a, 2)))
+    return dict(before=first, after=second, reasons=reasons, changes=rows)
