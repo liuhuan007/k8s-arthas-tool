@@ -2363,6 +2363,12 @@ html[data-ops-theme="devops"] .diagnosis-agent-workbench :where(input, select, t
   margin-top: 10px;
 }
 
+.diagnosis-agent-chip[aria-pressed="true"] {border-color:var(--a);color:var(--a);background:rgba(14,165,255,.12)}
+.diagnosis-scenario-guide {display:grid;gap:8px;padding:12px;border-left:3px solid var(--a);background:var(--bg2);font-size:13px;line-height:1.6}
+.diagnosis-scenario-guide > div {display:grid;grid-template-columns:4em minmax(0,1fr);color:var(--tx2)}
+.diagnosis-scenario-guide strong {color:var(--tx)}
+.diagnosis-scenario-guide button {justify-self:start}
+.diagnosis-agent-composer-actions > span {font-size:12px;color:var(--tx3)}
 .diagnosis-agent-suggestions {
   display: flex;
   flex-wrap: wrap;
@@ -2518,6 +2524,14 @@ html[data-ops-theme="devops"] .diagnosis-agent-workbench :where(input, select, t
   box-shadow: 0 0 0 2px rgba(52, 211, 153, .22);
 }
 
+.diagnosis-agent-timeline > button { align-self: flex-start; }
+.diagnosis-agent-timeline > button[aria-pressed="true"] {
+  color: var(--diagnosis-agent-accent);
+  border-color: currentColor;
+}
+.diagnosis-agent-event-failed { border-left-color: var(--diagnosis-agent-danger, #e67575); }
+.diagnosis-agent-event-failed::before { background: var(--diagnosis-agent-danger, #e67575); }
+
 .diagnosis-agent-event-need_confirmation,
 .diagnosis-agent-event-need_action {
   border-left-color: var(--diagnosis-agent-warning);
@@ -2575,6 +2589,9 @@ html[data-ops-theme="devops"] .diagnosis-agent-workbench :where(input, select, t
   min-width: 0;
 }
 
+.diagnosis-agent-gap { padding: 10px 0; border-top: 1px solid var(--ln2); overflow-wrap: anywhere; }
+.diagnosis-agent-gap p { margin: 5px 0; font-size: 12px; color: var(--tx2); }
+.diagnosis-agent-step:focus { outline: 2px solid var(--a); outline-offset: -2px; }
 .diagnosis-agent-step {
   position: relative;
   min-width: 0;

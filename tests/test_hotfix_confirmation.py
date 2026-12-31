@@ -212,11 +212,15 @@ def hotfix_confirmation_env(tmp_path, monkeypatch):
 
 def _record_hotfix_run(database, draft, user_id):
     run_id = "run-hotfix-1"
+    context = json.loads(draft["params_json"])["agent_context"]
     database.insert(
         "task_logs",
         {
             "id": run_id,
             "user_id": user_id,
+            "session_id": context["session_id"],
+            "action_id": context["action_id"],
+            "plan_step_id": context["plan_step_id"],
             "status": "success",
             "execution_mode": "agent",
             "execution_type": "diagnosis_capability",
@@ -371,3 +375,99 @@ def test_task_center_runner_consumes_bound_snapshot_after_source_replacement(
     assert artifact.read_bytes() == TAMPERED_CLASS
     assert env["direct_calls"] == []
     connection.http_client.exec_once.assert_called_once()
+
+
+@pytest.mark.parametrize("fault", [
+    None, "task", "evidence", "target", "artifact", "rollback", "failed", "missing_task",
+    "missing_evidence", "conflict", "duplicate", "archived", "invalid_json",
+])
+def test_approved_change_requires_persisted_action_and_consistent_run(hotfix_confirmation_env, monkeypatch, fault):
+    env = hotfix_confirmation_env
+    database, client = env["database"], env["client"]
+    monkeypatch.setattr(hotfix, "db", database)
+    connection = object()
+    monkeypatch.setattr(hotfix, "_preparation_connection", lambda key: (connection, None))
+    monkeypatch.setattr(hotfix.hotfix_changes, "recheck", lambda *args: {
+        "class_file_path": env["class_file_path"], "original": {"class_file_path": env["class_file_path"]}})
+    reference = "b" * 32
+    digest = hashlib.sha256(VALID_CLASS).hexdigest()
+    rollback = fault == "rollback"
+    details = dict(connection_id=CONNECTION_ID, identity={"container": "app"}, loader="abc1", name="qa.Foo",
+                   candidate_id="other" if rollback else ARTIFACT_ID, candidate_sha256="a" * 64 if rollback else digest,
+                   original=dict(class_file_path=env["class_file_path"] if rollback else "other",
+                                 artifact_sha256=digest if rollback else "a" * 64))
+    database.insert("audit_logs", dict(user_id=USER_ID, action="hotfix_backup_saved", resource_type="hotfix",
+                                       resource_id=reference, details=json.dumps(details)))
+    actor = database.insert("users", dict(username="reviewer", role="admin", password_hash="disabled"))
+    action = "hotfix_change_rollback_approved" if rollback else "hotfix_change_approved"
+    database.insert("audit_logs", dict(user_id=actor, action=action, resource_type="hotfix_change",
+                                       resource_id=reference, details=json.dumps({"comment": "checked"})))
+    key = dict(connection_id=CONNECTION_ID, backup_id=reference)
+    assert client.post("/api/hotfix/pending", json=key).status_code == 409
+    sid = env["session"]["id"]
+    pending = env["executor"].execute(sid, "action-hotfix-1", confirmed=False, user_id=USER_ID)
+    assert pending.event_type == "need_confirmation"
+    found = client.post("/api/hotfix/pending", json=key)
+    assert found.status_code == 200, found.json
+    assert found.json["sha256"] == digest and found.json["rollback"] == rollback
+    assert database.count("task_logs") == 0
+    payload = _request_payload(env["class_file_path"], session_id=sid, confirmed=True)
+    assert client.post("/api/hotfix/redefine", json=payload).status_code == 409
+    payload.update(backup_id=reference)
+    sent = client.post("/api/hotfix/redefine", json=payload)
+    assert sent.status_code == 200, sent.json
+    assert client.post("/api/hotfix/redefine", json=payload).status_code == 409
+    assert database.count("task_logs") == 1
+    if fault == "task":
+        database.execute("UPDATE task_logs SET status='running'")
+    if fault == "evidence":
+        database.execute("UPDATE agent_events SET status='failed' WHERE event_type='evidence'")
+    if fault == "target":
+        database.execute("UPDATE task_logs SET target_json='{}'")
+    if fault == "artifact":
+        database.execute("UPDATE task_logs SET params_json='{}'")
+    if fault == "failed":
+        database.execute("UPDATE task_logs SET status='failed'")
+    if fault == "missing_task":
+        database.execute("UPDATE task_logs SET action_id='unrelated'")
+    if fault == "missing_evidence":
+        database.execute("UPDATE agent_events SET action_id='unrelated' WHERE event_type='evidence'")
+    if fault == "invalid_json":
+        database.execute("UPDATE task_logs SET result_json='{'")
+    if fault == "conflict":
+        event = dict(database.fetch_one("SELECT * FROM agent_events WHERE event_type='evidence'"))
+        event.update(id="conflicting", sequence_no=999, status="failed")
+        database.insert("agent_events", event)
+    if fault in ("duplicate", "archived"):
+        task = dict(database.fetch_one("SELECT * FROM task_logs"))
+        if fault == "duplicate":
+            task.update(id="second-attempt", status="failed")
+        else:
+            database.execute("DELETE FROM task_logs")
+        database.insert("task_logs_archive", task)
+    item = client.get("/api/hotfix/changes", query_string={"connection_id": CONNECTION_ID}).json["changes"][0]
+    expected = {None: "ready", "rollback": "ready", "archived": "ready", "task": "running", "failed": "failed",
+                "missing_task": "missing_task", "missing_evidence": "missing_evidence",
+                "conflict": "ambiguous", "duplicate": "ambiguous"}.get(fault, "inconsistent")
+    assert item["execution"]["code"] == expected
+    assert bool(item["execution"].get("can_view_run")) == (fault not in ("missing_task", "archived", "duplicate"))
+    reviewed = hotfix.hotfix_changes.changes(database, CONNECTION_ID, actor, True)[0]
+    assert not reviewed["execution"].get("can_view_run")
+    assert item["execution"]["session_id"] == sid
+    assert "dispatch" not in item and item["actions"] == ["sync"] and not item["can_confirm"]
+    sync = client.post("/api/hotfix/changes", json=dict(key, action="sync"))
+    if expected != "ready":
+        assert sync.json["error"] == item["execution"]["message"]
+        assert sync.status_code == 409 and "status" not in sync.json
+        return
+    assert sync.status_code == 200, sync.json
+    assert sync.json["status"] == ("rolled_back" if rollback else "applied")
+    assert client.post("/api/hotfix/changes", json=dict(key, action="sync")).status_code == 409
+    step = "verify_rollback" if rollback else "verify"
+    checked = client.post("/api/hotfix/changes", json=dict(key, action=step, comment="orders checked"))
+    assert checked.status_code == 200, checked.json
+    history = client.get("/api/hotfix/changes", query_string={"connection_id": CONNECTION_ID}).json["changes"][0]
+    assert history["run_id"] == "run-hotfix-1"
+    assert history["timeline"][-1]["comment"] == "orders checked"
+    assert history["status"] == ("rollback_verified" if rollback else "verified")
+    assert env["direct_calls"] == []

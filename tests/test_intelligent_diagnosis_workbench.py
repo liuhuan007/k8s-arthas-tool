@@ -362,24 +362,189 @@ def test_retry_uses_new_attempt_and_ignores_old_attempt_failures():
         api.applyPlanResponse({
           plan:{plan_id:'plan-1', version:1, steps:[{action_id:'cpu', plan_step_id:'step-1'}]},
           execution_events:[
-            {sequence_no:4, action_id:'cpu', type:'failed', status:'failed', payload:{attempt:1, reason:'offline'}},
-            {sequence_no:5, action_id:'cpu', type:'action_retry', status:'pending', payload:{attempt:2}},
+            {sequence_no:4, action_id:'cpu', type:'failed', run_id:'old-run', status:'failed', payload:{plan_id:'plan-1',attempt:1, reason:'offline'}},
+            {sequence_no:5, action_id:'cpu', type:'action_retry', status:'pending', payload:{plan_id:'plan-1',attempt:2}},
             {sequence_no:6, action_id:'cpu', type:'tool_start', status:'running', payload:{attempt:2}},
             {sequence_no:1, action_id:'cpu', type:'failed', status:'failed', payload:{attempt:1}}
           ]
         });
+        if (api.actionStatus('cpu').run_id) throw new Error('failed run leaked into retry');
         if (api.actionStatus('cpu').state !== 'running' || api.actionStatus('cpu').attempt !== 2) throw new Error('new attempt did not supersede terminal attempt');
-        api.applyPlanResponse({execution_events:[
+        api.applyPlanResponse({plan:workbench.state.plan, execution_events:[
           {sequence_no:7, action_id:'cpu', type:'evidence', status:'success', payload:{attempt:2}},
           {sequence_no:8, action_id:'cpu', type:'failed', status:'failed', payload:{attempt:1}}
         ]});
         if (api.actionStatus('cpu').state !== 'terminal' || api.actionStatus('cpu').attempt !== 2 || api.actionStatus('cpu').outcome !== 'success') throw new Error('old attempt failure overwrote new attempt success');
         calls.length = 0;
-        api.retryFailed().then(() => {
+        api.addEvent({sequence_no:9,action_id:'cpu',type:'failed',status:'failed',payload:{plan_id:'plan-1',attempt:3}});
+        const selected = workbench.state.plan.steps[0];
+        api.retryStep(selected,4);
+        if (calls.length) throw new Error('stale retry submitted');
+        api.retryStep(selected,9).then(() => {
           const runCalls = calls.filter(call => call.url === '/api/agent/sessions/session-1/run');
-          if (runCalls.length !== 1 || runCalls[0].body !== JSON.stringify({trigger:'retry_failed'})) throw new Error('retry did not claim a new governed attempt: ' + JSON.stringify(calls));
+          if (runCalls.length !== 1 || runCalls[0].body !== JSON.stringify({trigger:'retry_failed',retry_sequence:9})) throw new Error('retry did not claim a new governed attempt: ' + JSON.stringify(calls));
           if (calls.some(call => call.url.endsWith('/execute'))) throw new Error('retry bypassed retry_failed orchestration');
         }).catch(error => { console.error(error); process.exit(1); });
+        '''
+    )
+
+
+def test_gap_priority_uses_only_successful_current_run_and_keeps_sampling_last():
+    run_contract(
+        r'''
+        const assert = require('node:assert/strict');
+        global.window = {location:{search:'', hash:''}};
+        global.document = {addEventListener(){}, getElementById:()=>null};
+        global.localStorage = {getItem:()=>null,setItem(){},removeItem(){}};
+        require('./static/js/components/agent-chat.js');
+        const {state, __test:api} = window.DiagnosisAgentWorkbench;
+        state.sessionId = 's';
+        const anchor = {session_id:'s',plan_id:'p'};
+        const types = ['cpu_profile','jvm_overview','gc_summary','thread_stacks','top_cpu_threads'];
+        const steps = types.map(type=>({plan_step_id:type,action_id:type,evidence_expectation:[type],
+          risk_level:type==='cpu_profile'?'medium':'low',requires_confirmation:type==='cpu_profile'}));
+        api.applyPlanResponse({plan:{...anchor,steps}});
+        api.applyReports({reports:[{...anchor,status:'generated',version:1,report_id:'r',missing_evidence:types}]});
+        const guide = type=>api.gapGuide(state.activeReport,type);
+        const priority = type=>guide(type).priority;
+        const facts = (type,attributes)=>({...anchor,action_id:type,plan_step_id:type,run_id:'run',
+          evidence_type:type,evidence_id:type,status:'success',attributes});
+        const top = facts('top_cpu_threads',{headline_top_thread_name:'pool-1',headline_top_thread_cpu_percent:62});
+        const set = (...items)=>api.applyEvidence({...anchor,evidence_items:items,
+          collection_review:{plan_id:'p',pending:types.map(type=>({
+            evidence_type:type,action_id:type,priority: type==='gc_summary'?1:2,
+            source_evidence_id:'top_cpu_threads',reason:type==='gc_summary'?'gc_worker_busy':type==='thread_stacks'?'busy_thread':'plan_order'
+          }))}});
+        assert.ok(priority('jvm_overview') < priority('cpu_profile'));
+        set(top);
+        state.collectionReview.pending.find(i=>i.action_id==='gc_summary').reason='plan_order';
+        assert.ok(priority('thread_stacks') < priority('jvm_overview'));
+        assert.equal(priority('top_cpu_threads'),null);
+        assert.equal(typeof guide('top_cpu_threads').inspect,'function');
+        top.attributes.headline_top_thread_name = 'G1 Conc#0';
+        set(top);
+        assert.ok(priority('gc_summary') < priority('thread_stacks'));
+        set(top,facts('gc_summary',{headline_deadlock_count:1}));
+        Object.assign(state.collectionReview.pending.find(i=>i.action_id==='thread_stacks'),
+          {reason:'deadlock_observed',source_evidence_id:'gc_summary',priority:0});
+        assert.match(guide('thread_stacks').reason,/死锁/);
+        for (const mismatch of [{status:'failed'},{session_id:'other'},{plan_id:'other'},
+          {plan_step_id:'other'},{action_id:'other'},{run_id:''}]) {
+          set({...top,...mismatch});
+          assert.equal(guide('top_cpu_threads').inspect,null);
+          assert.ok(priority('jvm_overview') < priority('gc_summary'));
+        }
+        state.runtimeTarget = {pod_uid:'new-pod'};
+        set({...top,target_snapshot:{pod_uid:'old-pod'}});
+        assert.equal(guide('top_cpu_threads').inspect,null);
+        set({...top,target_snapshot:{pod_uid:'new-pod'}});
+        assert.equal(typeof guide('top_cpu_threads').inspect,'function');
+        state.actionStates.top_cpu_threads = {run_id:'new',state:'running'};
+        assert.equal(guide('top_cpu_threads').inspect,null);
+        assert.equal(priority('top_cpu_threads'),null);
+        assert.ok(priority('jvm_overview') < priority('gc_summary'));
+        state.actionStates.top_cpu_threads = {run_id:'new',state:'terminal',outcome:'failed'};
+        assert.match(guide('top_cpu_threads').reason,/失败原因/);
+        assert.equal(guide('top_cpu_threads').inspect,null);
+        steps[1].execution_state = 'blocked';
+        assert.equal(priority('jvm_overview'),null);
+        '''
+    )
+
+
+def test_timeline_explains_decisions_without_borrowing_another_report_or_action():
+    run_contract(
+        r"""
+        const assert=require('node:assert/strict');
+        global.window={location:{search:'',hash:''}};
+        global.document={addEventListener(){},getElementById:()=>null};
+        require('./static/js/components/diagnosis-metrics.js');
+        require('./static/js/components/agent-chat.js');
+        const {state,__test:api}=window.DiagnosisAgentWorkbench;
+        const entry=(type,payload,status='completed')=>api.timelineEntry({type,payload,status});
+        state.sessionId='s';
+        const report={report_id:'r',version:2};
+        state.reports=[{...report,session_id:'s',status:'generated',root_causes:[{text:'疑似锁竞争'}]}];
+        assert.match(entry('report',report).text,/疑似锁竞争/);
+        assert.doesNotMatch(entry('report',{...report,version:3}).text,/疑似锁竞争/);
+        assert.doesNotMatch(entry('report',report,'failed').text,/疑似锁竞争/);
+        state.sessionId='other';
+        assert.doesNotMatch(entry('report',report).text,/疑似锁竞争/);
+        const retry=entry('action_retry',{retry_of_sequence_no:4,attempt:2,collection_decision:{
+          reason:'deadlock_observed',source_evidence_id:'ev-1',evidence_type:'thread_stacks'}});
+        assert.deepEqual(retry.refs,['ev-1']);
+        assert.match(retry.text,/线程堆栈.*重试 #4.*死锁/);
+        const failed=entry('evidence',{evidence_items:[{status:'failed',evidence_type:'gc_summary'}]});
+        assert.ok(failed.failed);
+        assert.match(failed.title,/采集异常/);
+        const snapshot={source:'anomaly_detector',governed:false,run_id:'',evidence_type:'pod_snapshot',
+          attributes:{status:{phase:'Running'}}};
+        const observed=entry('evidence',{evidence_items:[snapshot]});
+        assert.equal(observed.failed,false);
+        assert.match(observed.text,/Pod 快照 · 告警现场 · Running/);
+        assert.equal(entry('evidence',{evidence_items:[{...snapshot,status:'failed'}]}).failed,true);
+        assert.equal(entry('evidence',{evidence_items:[{...snapshot,governed:true}]}).failed,true);
+        assert.equal(entry('evidence',{evidence_items:[snapshot]},'failed').failed,true);
+        assert.match(entry('correlation',{supported_hypotheses:['gc_cpu_pressure'],
+          contradicted_hypotheses:['cpu_throttling']}).text,/GC 压力.*反证.*CPU 限流/);
+        const result=entry('incident_verification',{outcome:'recovered',change_ref:'OPS-6',
+          assessment:{outcome:'partially_recovered',reasons:['signal_persists']}});
+        assert.match(result.text,/部分恢复.*OPS-6.*原异常/);
+        assert.match(entry('incident_cause',{cause:'gc_cpu_pressure',change_ref:'OPS-6'}).text,/GC 压力.*OPS-6/);
+        assert.equal(entry('service_verification',{outcome:'relapsed'}).failed,true);
+        """
+    )
+
+
+def test_review_loads_all_event_pages_without_resuming_and_rejects_stale_gap_links():
+    run_contract(
+        r'''
+        const assert = require('node:assert/strict');
+        const session = {session_id:'s', status:'executing', scope:{scope_type:'pod',
+          cluster_name:'qa', namespace:'orders', pod_name:'orders-1', pod_uid:'instance-a'}};
+        const step = {plan_step_id:'cpu.profiler', action_id:'a', params:{duration:30},
+          risk_level:'medium', requires_confirmation:true, evidence_expectation:['cpu_profile']};
+        const plan = {session_id:'s', plan_id:'p', steps:[step]};
+        const report = {session_id:'s', plan_id:'p', status:'generated', version:2, report_id:'r'};
+        const pages = [];
+        let timers = 0, writes = 0;
+        global.window = {setTimeout:()=>++timers, clearTimeout(){}, location:{search:'',hash:''}};
+        global.document = {addEventListener(){}, getElementById:()=>null};
+        global.localStorage = {setItem(){},getItem:()=>null,removeItem(){}};
+        global.fetch = async (url, opts={}) => {
+          if ((opts.method || 'GET') !== 'GET') writes++;
+          let data = {sessions:[session],reports:[report],evidence_items:[]};
+          let events = [];
+          if (url.includes('/events?')) {
+            const after = Number(url.split('after_sequence=')[1]);
+            pages.push(after);
+            events = after === 0 ? Array.from({length:200}, (_,i)=>({sequence_no:i+1,type:'message',payload:{}}))
+              : [{sequence_no:201,type:'plan',status:'completed',payload:{plan}}];
+          }
+          return {ok:true,status:200,json:async()=>data,
+            text:async()=>events.map(event=>'data: '+JSON.stringify(event)+'\n\n').join('')};
+        };
+        require('./static/js/components/agent-chat.js');
+        const workbench = window.DiagnosisAgentWorkbench;
+        const state = workbench.state;
+        const guide = () => workbench.__test.gapGuide(state.activeReport, 'cpu_profile');
+        (async()=>{
+          await workbench.switchSession('s','r');
+          assert.deepEqual(pages,[0,200]);
+          assert.equal(state.activeTab,'report');
+          assert.equal(state.scope.pod_uid,'instance-a');
+          assert.match(guide().description,/采样 30 秒/);
+          state.plan.steps.push(step);
+          assert.equal(guide(),null);
+          state.plan.steps.pop();
+          state.plan.session_id = 'other';
+          assert.equal(guide(),null);
+          await workbench.switchSession('s','old');
+          assert.match(state.error,/报告版本/);
+          assert.equal(guide(),null);
+          assert.equal(timers,0);
+          assert.equal(writes,0);
+        })().catch(err=>{ console.error(err); process.exitCode=1; });
         '''
     )
 
@@ -1761,7 +1926,7 @@ def test_cpu_task9_plan_response_action_state_and_six_stage_contract():
         if (workbench.__test.actionStatus('action-profiler').state !== 'running' || workbench.__test.actionStatus('action-profiler').run_id !== 'run-profiler') throw new Error('running profiler state or run id was lost');
         workbench.__test.addEvent({ sequence_no: 44, type: 'evidence', action_id: 'action-profiler', run_id: 'run-profiler', payload: { summary: 'CPU flame graph' } });
         if (workbench.__test.actionStatus('action-profiler').state !== 'terminal' || workbench.__test.pendingConfirmation('action-profiler')) throw new Error('terminal evidence did not close confirmation state');
-        if (workbench.__test.cpuEvidenceLabel({ evidence_type: 'cpu_profile' }) !== 'CPU 火焰图') throw new Error('CPU evidence label is not explicit');
+        if (workbench.__test.cpuEvidenceLabel({ evidence_type: 'cpu_profile' }) !== 'CPU 采样') throw new Error('CPU evidence label is not explicit');
         if (workbench.__test.profilerMetadata(workbench.state.plan.steps[0]).duration !== '30s') throw new Error('persisted profiler metadata was not rendered');
         '''
     )
@@ -1773,12 +1938,13 @@ def test_cpu_task9_frontend_accessibility_evidence_report_and_demo_contract():
     css = (ROOT / "static/css/components/diagnosis.css").read_text(encoding="utf-8")
     demo = (ROOT / "static/demo.html").read_text(encoding="utf-8")
 
-    for label in ("JVM 概览", "热点线程", "线程堆栈", "GC 摘要", "CPU 火焰图"):
+    for label in ("JVM 概览", "热点线程", "线程堆栈", "GC 摘要", "CPU 采样"):
         assert label in agent
     for label in ("问题分析", "诊断计划", "自动执行", "待确认", "Evidence", "诊断报告"):
         assert label in agent
     assert "采样运行中" in agent
-    assert "HTML CPU flame graph" in agent
+    assert "CPU 折叠栈（.collapsed）" in agent
+    assert "HTML CPU flame graph" not in agent
     assert "data/profiler/{run_id}/arthas-profiler-" in agent
     assert "role', 'tablist'" in agent
     assert "aria-selected" in agent and "aria-controls" in agent and "role', 'tabpanel'" in agent

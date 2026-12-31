@@ -208,9 +208,18 @@ def run(root):
                     db.insert("connections", dict(id="qa/orders/orders-2", owner_user_id=1, **cpu_target))
                     db.insert("profiler_tasks", dict(id="qa-cpu", user_id=1, type="profiler", mode="profiler",
                               format="collapsed", event="cpu", duration=60, connection_id="qa/orders/orders-2",
-                              status="running", **cpu_target))
+                              status="running", created_at="2026-12-29 10:10:00", **cpu_target))
                     cpu = db.fetch_one("SELECT * FROM profiler_tasks WHERE id='qa-cpu'")
                     publish(db, artifact.parent, cpu, str(cpu_file), [], "cpu", cpu["created_at"])
+                    for index, hits in enumerate((70, 35)):
+                        name = f"qa-pair-{index}"
+                        path = artifact.parent / (name + ".collapsed")
+                        path.write_text(f"root;app.Run.hot {hits}\nroot;worker {100 - hits}", encoding="utf-8")
+                        db.insert("profiler_tasks", dict(id=name, user_id=1, type="profiler", mode="profiler",
+                                  format="collapsed", event="cpu", duration=60, connection_id="qa/orders/orders-2",
+                                  created_at=f"2026-12-29 10:0{index * 3}:00", status="running", **cpu_target))
+                        task = db.fetch_one("SELECT * FROM profiler_tasks WHERE id=?", (name,))
+                        publish(db, artifact.parent, task, str(path), [], "cpu", f"2026-12-29 10:0{index * 3 + 1}:00")
                     project = Path(__file__).resolve().parents[1]
                     import multiprocessing
                     child = multiprocessing.get_context("spawn").Process(target=interrupted_worker)

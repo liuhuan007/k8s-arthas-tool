@@ -17,6 +17,7 @@ from .contracts import (
     normalize_security_key,
     sanitize_problem_text,
 )
+from .cpu_collection import cpu_collection_review, is_cpu_collection_plan
 from .diagnosis_planner import validate_capability_params
 from .recovery_verification import (
     RecoveryVerificationService,
@@ -199,11 +200,44 @@ class ActionExecutor:
             )
         return results
 
+    def _retry_selection(self, session_id, user_id, plan, events, plan_sequence, sequence):
+        """Select one durable failure. Never turn an outdated click into another action."""
+        failures = {}
+        for step in plan.steps:
+            attempt = self._current_attempt(events, step.action_id, plan_sequence)
+            event = self._latest_terminal(events, step.action_id, plan_sequence, attempt)
+            if event and self._is_retryable_terminal(event):
+                failures[step.action_id] = event
+            elif self._latest_running(events, step.action_id, plan_sequence, attempt):
+                raise ValueError("retry_action_running")
+        if sequence is not None:
+            failures = {key: event for key, event in failures.items()
+                        if event.get("sequence_no") == sequence and event.get("type") in {"failed", "evidence", "need_action"}}
+            if not failures:
+                raise ValueError("retry_superseded")
+        if not is_cpu_collection_plan(plan):
+            return next(iter(failures)), sequence, None
+
+        from .report_context import load_evidence
+
+        session = self._session_store.get_session(session_id, user_id=user_id)
+        evidence = load_evidence(events, {"sequence_no": plan_sequence}, plan, session_id,
+                                 scope=DiagnosisScope.from_dict(session["scope"]))
+        review = cpu_collection_review(plan, evidence)
+        for candidate in review["pending"]:
+            event = failures.get(candidate["action_id"])
+            if event:
+                return candidate["action_id"], event["sequence_no"], candidate
+        if sequence is not None:
+            raise ValueError("retry_evidence_already_present_or_uncertain")
+        return None, None, None
+
     def advance_current_plan(
         self,
         session_id: str,
         user_id: int,
         retry_failed: bool = False,
+        retry_sequence: Optional[int] = None,
     ) -> list[AgentEvent]:
         session_key = str(session_id or "")
         if not session_key:
@@ -211,7 +245,16 @@ class ActionExecutor:
         events = self._events(session_key, int(user_id))
         plan, plan_sequence = self._latest_plan(events, session_key)
         results = []
-        for step in plan.steps:
+        steps = plan.steps
+        claim_options = {}
+        if retry_sequence is not None and not retry_failed:
+            raise ValueError("invalid retry trigger")
+        if retry_failed and (retry_sequence is not None or is_cpu_collection_plan(plan)):
+            selected, expected, decision = self._retry_selection(
+                session_key, int(user_id), plan, events, plan_sequence, retry_sequence)
+            steps = [step for step in steps if step.action_id == selected]
+            claim_options = {"expected_sequence": expected, "collection_decision": decision}
+        for step in steps:
             attempt = self._current_attempt(events, step.action_id, plan_sequence)
             terminal = self._latest_terminal(
                 events,
@@ -228,7 +271,10 @@ class ActionExecutor:
                     int(user_id),
                     plan.plan_id,
                     step.action_id,
+                    **claim_options,
                 )
+                if retry_sequence is not None and retry_claim.get("status") != "claimed":
+                    raise ValueError("retry_superseded")
                 if retry_claim.get("status") not in {"claimed", "already_claimed"}:
                     continue
                 events = self._events(session_key, int(user_id))

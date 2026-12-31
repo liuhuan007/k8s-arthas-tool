@@ -568,7 +568,13 @@ def advance_agent_diagnosis_run(session_id: str):
         return jsonify({"success": False, "error": "malformed JSON body"}), 400
     if not isinstance(data, dict):
         return jsonify({"success": False, "error": "JSON object body is required"}), 400
-    if set(data) - {"trigger", "selected_role_key", "reconciliation"}:
+    retry_sequence = data.get("retry_sequence")
+    if "retry_sequence" in data and (
+        set(data) != {"trigger", "retry_sequence"} or data.get("trigger") != "retry_failed"
+        or type(retry_sequence) is not int or retry_sequence <= 0
+    ):
+        return jsonify(success=False, error="invalid retry sequence"), 400
+    if set(data) - {"trigger", "selected_role_key", "reconciliation", "retry_sequence"}:
         return jsonify({"success": False, "error": "run accepts only trigger, selected role and reconciliation"}), 400
     trigger = data["trigger"] if "trigger" in data else "start"
     if not isinstance(trigger, str) or trigger.strip().lower() not in RUN_TRIGGERS:
@@ -609,6 +615,7 @@ def advance_agent_diagnosis_run(session_id: str):
             return jsonify({"success": False, "error": str(exc)}), 409
         if acknowledgement.get("status") not in {"confirmed", "existing"}:
             return jsonify({"success": False, "error": "action reconciliation is not pending"}), 409
+        retry_sequence = acknowledgement["event"]["payload"]["reconciliation_sequence_no"]
     writer = ReportWriter(database=db, session_store=store)
     orchestrator = DiagnosisRunOrchestrator(
         session_store=store,
@@ -623,6 +630,7 @@ def advance_agent_diagnosis_run(session_id: str):
             current_user.id,
             trigger=trigger_name,
             selected_role_key=selected_role_key,
+            **({"retry_sequence": retry_sequence} if retry_sequence is not None else {}),
         )
     except PermissionError as exc:
         return jsonify({"success": False, "error": str(exc)}), 403
@@ -875,12 +883,18 @@ def list_incidents():
     return jsonify(incidents=items)
 
 
+def _current_incident_pod(scope, name, uid):
+    from services.agent_harness.proactive_signal_service import make_metadata_reader, matches_pod_identity
+
+    obj = make_metadata_reader()(scope.cluster_name, "Pod", scope.namespace, name)
+    return matches_pod_identity(obj, scope.namespace, name, uid)
+
+
 @agent_bp.post('/api/agent/sessions/<session_id>/takeover')
 @login_required
 def take_over_proactive_session(session_id: str):
     """Open a personal investigation without inheriting system execution authority."""
     from services.agent_harness.proactive_access import is_proactive_system_user
-    from services.agent_harness.proactive_signal_service import make_metadata_reader
     from models.user import User
 
     if request.get_data() and request.get_json(silent=True) != {}:
@@ -900,11 +914,7 @@ def take_over_proactive_session(session_id: str):
         return jsonify(success=False, error="single_pod_required"), 409
     if not name or not uid:
         return jsonify(success=False, error="target_identity_missing"), 409
-    obj = make_metadata_reader()(scope.cluster_name, "Pod", scope.namespace, name)
-    metadata = obj.get("metadata", {})
-    if (obj.get("kind") != "Pod" or metadata.get("namespace") != scope.namespace
-            or metadata.get("name") != name or metadata.get("uid") != uid
-            or metadata.get("deletionTimestamp")):
+    if not _current_incident_pod(scope, name, uid):
         return jsonify(success=False, error="target_changed_or_unavailable"), 409
 
     personal = DiagnosisScope(
@@ -944,19 +954,52 @@ def incident_review(session_id: str):
     if not alert:
         return jsonify(error="alert_unavailable"), 409
     if request.method != "POST":
-        return jsonify(success=True, events=review_history(db, session_id, current_user.id),
+        events = review_history(db, session_id, current_user.id)
+        if request.args.get("view") == "summary":
+            from services.incident_review import review_summary
+
+            response = jsonify(success=True, session_id=session_id, source_session_id=source_id,
+                               review=review_summary(events))
+            response.headers["Cache-Control"] = "private, no-store"
+            return response
+        from services.incident_review import evidence_gaps
+        from services.service_review import attach_cases
+        comparisons = [e["result"] for e in events if e["type"] == "incident_comparison"]
+        for comparison in comparisons:
+            service = comparison.get("service") or {}
+            service.pop("cases", None)
+            service.pop("withdrawn_cases", None)
+        if comparisons:
+            comparisons[0]["gaps"] = evidence_gaps(comparisons[0])
+            attach_cases(db, current_user.id, session_id, comparisons[0])
+        return jsonify(success=True, events=events,
                        snapshot_enabled=bool(micrometer_snapshot.configured_service(scope.cluster_name)))
     body = request.get_json(silent=True)
     if not isinstance(body, dict):
         return jsonify(error="invalid_review_request"), 400
     try:
-        if body.get("action") == "snapshot":
+        if body.get("action") == "check_target":
             if set(body) != {"action"}:
                 return jsonify(error="invalid_review_request"), 400
-            observation = micrometer_snapshot.for_scope(scope)
+            matches = _current_incident_pod(scope, scope.pod_name, scope.pod_uid)
             if not _read_only_session(store, source_id):
                 return jsonify(error="session_not_found"), 404
-            return jsonify(success=True, observation=observation), 200, {"Cache-Control": "no-store"}
+            if not matches:
+                return jsonify(error="target_changed_or_unavailable"), 409
+            response = jsonify(success=True, pod_uid=scope.pod_uid, checked_at=datetime.now(timezone.utc).isoformat())
+            response.headers["Cache-Control"] = "private, no-store"
+            return response
+        if body.get("action") in ("snapshot", "check_sources"):
+            if set(body) != {"action"}:
+                return jsonify(error="invalid_review_request"), 400
+            from services import incident_sources
+            if body["action"] == "check_sources":
+                data = {"sources": incident_sources.for_scope(scope)}
+            else:
+                data = {"observation": micrometer_snapshot.for_scope(scope)}
+            if not _read_only_session(store, source_id):
+                return jsonify(error="session_not_found"), 404
+            return jsonify(success=True, **data), 200, {"Cache-Control": "no-store"}
         result, status = review_incident(db, store, session_id, current_user.id, alert, body)
     except MetricsUnavailable as exc:
         return jsonify(error=str(exc)), 503
@@ -995,13 +1038,17 @@ def list_agent_session_evidence(session_id: str):
                 "message": _EVIDENCE_PLAN_STATUS_MESSAGES.get(raw, _EVIDENCE_PLAN_STATUS_MESSAGES.get(status, "诊断计划尚未就绪")),
             }), 200
         return jsonify({"success": False, "status": status, "error": status}), 409
+    from services.agent_harness.cpu_collection import cpu_collection_review
+
     items = [item.to_dict() for item in evidence]
+    review = None if request.args else cpu_collection_review(plan, evidence)
     return jsonify(
         {
             "success": True,
             "session_id": session_id,
             "plan_id": plan.plan_id,
             "evidence_items": items,
+            **({"collection_review": review} if review else {}),
             "evidence": items[0] if items else None,
         }
     )

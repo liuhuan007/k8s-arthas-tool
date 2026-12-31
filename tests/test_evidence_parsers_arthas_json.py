@@ -227,3 +227,18 @@ def test_summarize_facts_renders_deterministic_headline_text():
         "threads=365 deadlocks=0, load=3.05 on 2 cpus, started 2026-11-28 10:54:48"
     )
     assert summarize_facts("cpu_profile_facts", {}) == ""
+
+
+@pytest.mark.parametrize("bad", [None, -1, True, "unknown"])
+def test_missing_collector_time_does_not_look_like_zero_or_a_partial_total(bad):
+    for build, parse in ((_dashboard_log, parse_jvm_dashboard), (_jvm_info_log, parse_jvm_info)):
+        payload = json.loads(build().split("[stdout]\n")[1].split("\n[stderr]")[0])
+        result = payload["results"][0]
+        collector = (result["gcInfos"][1] if "gcInfos" in result
+                     else result["jvmInfo"]["GARBAGE-COLLECTORS"][1]["value"])
+        collector["collectionTime"] = bad
+        facts = parse(_log(payload))
+        assert facts["headline_gc_count"] == 690
+        assert "headline_gc_total_ms" not in facts
+        if "gcInfos" in result:
+            assert "total unknown" in summarize_facts("jvm_overview", facts)

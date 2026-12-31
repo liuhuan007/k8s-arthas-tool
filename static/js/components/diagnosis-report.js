@@ -472,6 +472,52 @@ function diagnosisReportSafeUrl(value, allowBlob) {
     container.appendChild(details);
   }
 
+  var hints = {
+    cpu_profile: 'CPU 采样 · 核对业务热点与调用路径',
+    top_cpu_threads: '繁忙线程 · 确认 CPU 主要消耗在哪些线程',
+    thread_stacks: '线程栈 · 复核调用位置与锁等待',
+    jvm_overview: 'JVM 概览 · 核对堆使用和线程数量',
+    gc_summary: 'GC 摘要 · 核对收集器及累计耗时'
+  };
+
+  function gapTypes(report) {
+    return new Set(report.missing_evidence.map(function (item) {
+      return typeof item === 'string' ? item : item && item.evidence_type;
+    }).filter(Boolean));
+  }
+
+  function renderGapChanges(container, active, versions, onSelect) {
+    if (active.status !== 'generated' || !active.plan_id || !active.session_id ||
+        !Number.isInteger(active.version) || !Array.isArray(active.missing_evidence)) return;
+    var previous = versions.reduce(function (best, row) {
+      if (row.status !== 'generated' || row.session_id !== active.session_id ||
+          row.plan_id !== active.plan_id || !Number.isInteger(row.version) ||
+          row.version >= active.version || (best && row.version <= best.version)) return best;
+      return row;
+    }, null);
+    if (!previous || !Array.isArray(previous.missing_evidence)) return;
+    var before = gapTypes(previous);
+    var now = gapTypes(active);
+    if (!before.size && !now.size) return;
+    var refs = Array.isArray(active.evidence_refs) ? active.evidence_refs : [];
+    var oldRefs = Array.isArray(previous.evidence_refs) ? previous.evidence_refs : [];
+    var changes = [];
+    new Set([...before, ...now]).forEach(function (type) {
+      var label = Object.hasOwn(hints, type) ? hints[type].split(' · ')[0] : type;
+      if (now.has(type)) {
+        changes.push({summary: (before.has(type) ? '仍缺少' : '新增缺口') + ' · ' + label});
+        return;
+      }
+      var proof = refs.find(function (ref) {
+        return ref.evidence_type === type && ref.status === 'success' && ref.evidence_id &&
+          !oldRefs.some(function (old) { return old.evidence_id === ref.evidence_id && old.status === 'success'; });
+      });
+      changes.push(proof ? {summary: '已补齐 · ' + label + ' · 查看证据', evidence_id: proof.evidence_id}
+        : {summary: '待核对 · ' + label + '缺口已移除，未找到新增成功证据'});
+    });
+    agentList(container, '证据变化 · 版本 ' + previous.version + ' → ' + active.version, changes, onSelect);
+  }
+
   function missingCpuProfile(active) {
     return (Array.isArray(active.missing_evidence) ? active.missing_evidence : []).some(function (item) {
       var type = typeof item === 'string' ? item : (item.evidence_type || item.type || item.name || '');
@@ -493,6 +539,27 @@ function diagnosisReportSafeUrl(value, allowBlob) {
     header.appendChild(agentNode('span', 'diagnosis-agent-status diagnosis-agent-status-' + status, statusInfo.text));
     container.appendChild(header);
 
+    var versions = Array.isArray(reports) ? reports : [];
+    if (versions.length) {
+      var select = document.createElement('select');
+      select.setAttribute('aria-label', '报告版本历史');
+      if (!active.report_id) {
+        var placeholder = agentNode('option', '', '选择历史版本');
+        placeholder.value = '';
+        placeholder.disabled = true;
+        placeholder.selected = true;
+        select.appendChild(placeholder);
+      }
+      versions.forEach(function (item, index) {
+        var option = agentNode('option', '', '版本 ' + (item.version || index + 1));
+        option.value = String(item.report_id || item.version || index);
+        option.selected = item === active || item.report_id === active.report_id;
+        select.appendChild(option);
+      });
+      select.disabled = Boolean(settings.loadingVersion);
+      select.addEventListener('change', function () { if (typeof settings.onSelect === 'function') settings.onSelect(select.value); });
+      container.appendChild(select);
+    }
     if (status === 'not_generated') {
       if (settings.canGenerate === false) {
         container.appendChild(agentNode('p', 'diagnosis-agent-empty', '至少需要一条正式 Evidence 才能生成诊断报告。'));
@@ -516,20 +583,7 @@ function diagnosisReportSafeUrl(value, allowBlob) {
       return;
     }
 
-    var versions = Array.isArray(reports) ? reports : [];
-    if (versions.length) {
-      var select = document.createElement('select');
-      select.setAttribute('aria-label', '报告版本历史');
-      versions.forEach(function (item, index) {
-        var option = agentNode('option', '', '版本 ' + (item.version || index + 1));
-        option.value = String(item.report_id || item.version || index);
-        option.selected = item === active || item.report_id === active.report_id;
-        select.appendChild(option);
-      });
-      select.disabled = Boolean(settings.loadingVersion);
-      select.addEventListener('change', function () { if (typeof settings.onSelect === 'function') settings.onSelect(select.value); });
-      container.appendChild(select);
-    }
+    renderGapChanges(container, active, versions, settings.onEvidenceSelect);
     container.appendChild(agentNode('p', 'diagnosis-agent-report-meta', '生成方式：' + (active.generation_mode || '标准')));
     agentList(container, '事实', active.facts);
     agentList(container, '推断', active.inferences);
@@ -539,8 +593,26 @@ function diagnosisReportSafeUrl(value, allowBlob) {
     var missing = Array.isArray(active.missing_evidence) ? active.missing_evidence : [];
     if (missing.length) {
       var missingDetails = agentNode('details', 'diagnosis-agent-report-section diagnosis-agent-report-missing');
-      missingDetails.appendChild(agentNode('summary', '', '缺失 Evidence（' + missing.length + '）'));
-      missingDetails.appendChild(agentNode('pre', '', JSON.stringify(missing, null, 2)));
+      missingDetails.appendChild(agentNode('summary', '', '报告中的证据缺口（' + gapTypes(active).size + '）'));
+      missingDetails.open = true;
+      missingDetails.appendChild(agentNode('p', 'diagnosis-agent-report-meta', '定位仅查看原计划，不会启动采集。请核对目标、风险和已有任务。'));
+      var entries = Array.from(gapTypes(active)).map(function (type) {
+        var guide = typeof settings.gapGuide === 'function' && settings.gapGuide(active, type);
+        return {type: type, guide: guide, rank: guide && Number.isFinite(guide.priority) ? guide.priority : Infinity};
+      }).sort(function (a,b) { return a.rank - b.rank; });
+      entries.forEach(function (entry, index) {
+        var type = entry.type;
+        var guide = entry.guide;
+        var row = agentNode('div', 'diagnosis-agent-gap');
+        row.appendChild(agentNode('strong', '', Object.hasOwn(hints, type) ? hints[type] : type || '未识别证据'));
+        row.appendChild(agentNode('p', '', guide ? guide.description : '未匹配到当前计划的唯一步骤，请核对最新报告和计划。'));
+        if (index === 0 && Number.isFinite(entry.rank)) {
+          row.appendChild(agentNode('p', 'diagnosis-agent-report-meta', '优先核对 · ' + guide.reason));
+        }
+        if (guide && guide.inspect) row.appendChild(agentButton('查看已有证据', guide.inspect));
+        else if (guide) row.appendChild(agentButton('定位采集步骤', guide.locate));
+        missingDetails.appendChild(row);
+      });
       container.appendChild(missingDetails);
     }
     if (missingCpuProfile(active)) container.appendChild(agentNode('p', 'diagnosis-agent-report-warning', 'CPU 采样证据缺失，当前置信度最高 70%'));

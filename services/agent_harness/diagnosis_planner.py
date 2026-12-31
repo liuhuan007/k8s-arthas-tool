@@ -64,7 +64,16 @@ class DiagnosisPlanner:
         all_options = self._options(capabilities)
         options = self._available_options(all_options)
         if self._is_cpu_high(context):
-            return self._build_cpu_high_plan(context, hypotheses, all_options)
+            return self._build_jvm_plan(context, hypotheses, all_options, "cpu_high", "cpu-performance-role")
+        symptom = context.problem_analysis.get("symptom")
+        kind = symptom.get("type") if isinstance(symptom, Mapping) else None
+        if kind in ("memory_oom", "gc_pressure") and context.scope.get("scope_type") == "pod":
+            roles = ("memory-oom-role", "jvm-diagnosis-role") if kind == "memory_oom" else ("jvm-diagnosis-role",)
+            for role in roles:
+                offered = {o.reference_id for o in all_options.values()
+                           if o.role_key == role and o.source == "mcp_tool"}
+                if {"jvm_dashboard", "jvm_info"} <= offered:
+                    return self._build_jvm_plan(context, hypotheses, all_options, kind, role)
         candidates = []
         unbound_requests: list[dict[str, str]] = []
         for result in role_results or []:
@@ -481,11 +490,13 @@ class DiagnosisPlanner:
             hints.append(hint)
         return hints[:50]
 
-    def _build_cpu_high_plan(
+    def _build_jvm_plan(
         self,
         context: ContextBundle,
         hypotheses: Mapping[str, Mapping[str, Any]],
         available_options: Mapping[tuple[str, str, str], CapabilityOption],
+        kind: str,
+        role: str,
     ) -> DiagnosisPlan:
         contracts = (
             ("cpu.jvm_overview", "jvm_dashboard", "low", False, "jvm_overview", {"refresh_count": 1}),
@@ -494,9 +505,15 @@ class DiagnosisPlanner:
             ("cpu.jvm_info", "jvm_info", "low", False, "gc_summary", {}),
             ("cpu.profiler", "profiler_cpu", "medium", True, "cpu_profile", {"duration": 30, "event": "cpu"}),
         )
-        hypothesis_id = "business_thread_hotspot" if "business_thread_hotspot" in hypotheses else next(
-            iter(hypotheses), "cpu_high"
-        )
+        hypothesis_id = next(iter(hypotheses), kind)
+        if kind == "cpu_high":
+            if "business_thread_hotspot" in hypotheses:
+                hypothesis_id = "business_thread_hotspot"
+        else:
+            prefix = "memory" if kind == "memory_oom" else "gc"
+            order = (0, 3) if kind == "memory_oom" else (3, 0)
+            contracts = tuple((contracts[i][0].replace("cpu.", prefix + "."), *contracts[i][1:])
+                              for i in order)[:self._max_steps]
         steps = []
         need_actions = []
         for plan_step_id, reference_id, expected_risk, requires_confirmation, evidence, params in contracts:
@@ -505,7 +522,7 @@ class DiagnosisPlanner:
                     option
                     for option in available_options.values()
                     if option.source == "mcp_tool"
-                    and option.role_key == "cpu-performance-role"
+                    and option.role_key == role
                     and option.reference_id == reference_id
                 ),
                 key=lambda option: option.source_id,
@@ -522,8 +539,8 @@ class DiagnosisPlanner:
                 timeout = 60
                 display = {
                     "name": reference_id,
-                    "description": "required CPU diagnostic capability is unavailable",
-                    "category": "cpu_diagnosis",
+                    "description": "required JVM diagnostic capability is unavailable",
+                    "category": "cpu_diagnosis" if kind == "cpu_high" else "jvm_diagnosis",
                     "version": "",
                 }
                 execution_state = "blocked"
@@ -560,7 +577,7 @@ class DiagnosisPlanner:
                 "session_id": context.session_id,
                 "scope_key": context.scope_key,
                 "hypothesis_id": hypothesis_id,
-                "role_key": "cpu-performance-role",
+                "role_key": role,
                 "source": "mcp_tool",
                 "source_id": source_id,
                 "params": normalized_params,
@@ -573,7 +590,7 @@ class DiagnosisPlanner:
                     action_id=action_id,
                     plan_step_id=plan_step_id,
                     hypothesis_id=hypothesis_id,
-                    role_key="cpu-performance-role",
+                    role_key=role,
                     execution_source="mcp_tool",
                     source_id=source_id,
                     params=normalized_params,

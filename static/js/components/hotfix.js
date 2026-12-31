@@ -1,98 +1,114 @@
-/**
- * 热修复工作台 - P1b-1
- * 
- * 完整链路: jad → 编辑/上传 → mc 编译 → redefine → 验证报告
- */
+// A revision is valid only while the workspace still points at its original JVM.
+let _hfState = {};
+const hfEl = id => document.getElementById(id);
+function hfContext() {
+  return window.ConnectionWorkspace?.getDiagnosisContext?.();
+}
 
-// 全局状态
-let _hfState = {
-  connectionId: null,
-  className: null,
-  sourceCode: null,
-  uploadedFile: null,
-  compiledClass: null,
-  redefineResult: null,
-  artifactPath: null
-};
+function syncHotfixTarget(context, reset = false) {
+  const target = context?.scope?.runtime_target;
+  const key = JSON.stringify(target || null);
+  if (!hfEl('hfTarget') || (!reset && key === _hfState.key)) return;
+  const changed = !!_hfState.connectionId && key !== _hfState.key;
+  _hfState = {key, connectionId: target?.connection_id};
+  hfEl('hfChanges').open = false;
+  hfEl('hfChangeList').replaceChildren();
+  hfEl('hfChangeStatus').textContent = '';
+  hfEl('hfTarget').textContent = target
+    ? (changed ? '目标已切换，已清空上次候选。' : '') +
+      [target.cluster_name, target.namespace, target.pod_name, target.container_name].join(' / ') +
+      ' · PID ' + (target.java_pid || '待核对')
+    : '请先选择已连接 Arthas 的目标';
+  for (const id of ['hfEditor', 'btnSaveEdit', 'hfSourceView', 'hfEditStatus', 'hfCompileOutput',
+                    'hfRedefineOutput', 'hfVerificationReport']) hfEl(id).style.display = 'none';
+  for (const id of ['hfSourceCode', 'hfUploadStatus', 'hfCompileOutput', 'hfRedefineOutput', 'hfReportContent'])
+    hfEl(id).textContent = '';
+  hfEl('btnVerify').textContent = '查看验证清单';
+  hfEl('hfEditor').value = '';
+  hfEl('hfFileUpload').value = '';
+  if (changed) hfEl('hfClassName').value = '';
+  hfEl('btnEditJava').disabled = hfEl('btnCompile').disabled = true;
+  hfEl('btnSaveEdit').disabled = hfEl('btnJad').disabled = false;
+  hfEl('btnJad').textContent = '🔍 查看源码';
+  hfEl('btnCompile').textContent = '🔨 执行 mc 编译';
+  hfEl('btnSaveEdit').textContent = '💾 保存修改';
+  hfCandidate(null);
+}
 
-/**
- * 步骤 1: 查看源码 (jad)
- */
+function hfCandidate(data) {
+  const path = data?.class_file || data?.file_path;
+  const valid = path?.endsWith('.class') && /^[a-f0-9]{64}$/i.test(data.sha256);
+  _hfState.compiledClass = valid ? path : null;
+  _hfState.sha256 = valid ? data.sha256 : null;
+  _hfState.backupId = null;
+  _hfState.original = null;
+  _hfState.checked = false;
+  hfEl('btnBackupClass').disabled = hfEl('btnOriginal').disabled = !valid;
+  hfEl('btnRedefine').textContent = '打开诊断评估';
+  hfEl('hfStructure').textContent = valid ? '未提供原版，仅可评估风险。选择发布包中的原版可检查类结构。' : '';
+  hfEl('btnRedefine').disabled = !valid;
+  hfEl('hfRedefineOutput').style.display = 'none';
+  hfEl('hfCandidate').textContent = valid
+    ? [data.class_name || data.file_name, data.class_loader && '加载器 ' + data.class_loader,
+       'SHA256 ' + data.sha256, '尚未执行'].filter(Boolean).join(' · ')
+    : '请先编译已保存的源码或上传 .class 文件';
+}
+
+function hfInvalidate() {
+  _hfState.version = (_hfState.version || 0) + 1;
+  hfCandidate(null);
+  hfEl('hfCompileOutput').style.display = 'none';
+  hfEl('btnCompile').disabled = true;
+  hfEl('btnCompile').textContent = '🔨 执行 mc 编译';
+  hfEl('btnSaveEdit').disabled = false;
+  hfEl('btnSaveEdit').textContent = '💾 保存修改';
+}
+
+function hfCurrent(state, version) {
+  syncHotfixTarget(hfContext());
+  return state === _hfState && state.version === version;
+}
+
 async function hotfixJad() {
-  const className = document.getElementById('hfClassName').value.trim();
   let connId = getCurrentConnectionId();
-  
-  console.log('[Hotfix] 初始 connId:', connId);
-  console.log('[Hotfix] window._currentConnId:', window._currentConnId);
-  console.log('[Hotfix] _hfState.connectionId:', _hfState.connectionId);
-  
-  // 如果没有连接,弹出多连接选择器
   if (!connId) {
     await showConnectionSelectorForHotfix();
     connId = getCurrentConnectionId();
-    if (!connId) return; // 用户取消选择
   }
-  
-  console.log('[Hotfix] 最终 connId:', connId);
-  
-  if (!className) {
-    alert('请输入类名');
-    return;
-  }
-
-  const btn = document.getElementById('btnJad');
+  if (!connId || hfContext()?.scope?.runtime_target?.connection_id !== connId) return alert('请选择当前 Arthas 连接');
+  const className = hfEl('hfClassName').value.trim();
+  if (!className) return alert('请输入类名');
+  if (_hfState.hasUnsavedChanges && !confirm('重新查看将丢弃未保存的修改，继续吗？')) return;
+  syncHotfixTarget(hfContext(), true);
+  const state = _hfState;
+  const btn = hfEl('btnJad');
   btn.disabled = true;
-  btn.textContent = '⏳ 查看中...';
-
+  btn.textContent = '查看中…';
   try {
-    console.log('[Hotfix] 请求参数:', { connection_id: connId, class_name: className });
-    
     const resp = await fetch('/api/hotfix/jad', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      credentials: 'include',
-      body: JSON.stringify({
-        connection_id: connId,
-        class_name: className
-      })
+      method:'POST', credentials:'include', headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({connection_id:connId, class_name:className})
     });
-
     const data = await resp.json();
-    console.log('[Hotfix] 响应:', data);
-    
-    if (data.ok) {
-      _hfState.connectionId = connId;
-      _hfState.className = className;
-      _hfState.sourceCode = data.source_code;
-      _hfState.artifactPath = data.artifact_path;
-      _hfState.uploadedFile = data.artifact_path;  // ✅ 保存文件路径,供 MC 编译使用
-
-      // 显示源码
-      document.getElementById('hfSourceCode').textContent = data.source_code;
-      document.getElementById('hfSourceView').style.display = 'block';
-      
-      // 启用编辑按钮
-      document.getElementById('btnEditJava').disabled = false;
-      
-      // ✅ 启用编译按钮 (JAD 后可以直接编译)
-      document.getElementById('btnCompile').disabled = false;
-      
-      log('✅ 源码查看成功: ' + (data.artifact_path || '未知路径'));
-    } else {
-      alert('查看源码失败: ' + data.error);
-    }
-  } catch (err) {
-    console.error('[Hotfix] 请求异常:', err);
-    alert('请求失败: ' + err.message);
+    if (!hfCurrent(state) || hfEl('hfClassName').value.trim() !== className) return;
+    if (!resp.ok || !data.ok || !data.artifact_path?.endsWith('.java')) throw new Error(data.error || '未获取源码');
+    _hfState.uploadedFile = data.artifact_path;
+    state.className = className;
+    state.sourceCode = data.source_code;
+    hfEl('hfSourceCode').textContent = data.source_code;
+    hfEl('hfSourceView').style.display = 'block';
+    hfEl('btnEditJava').disabled = false;
+    document.getElementById('btnCompile').disabled = false;
+  } catch (error) {
+    if (hfCurrent(state)) hfEl('hfUploadStatus').textContent = '查看失败 · ' + error.message;
   } finally {
-    btn.disabled = false;
-    btn.textContent = '🔍 查看源码';
+    if (state === _hfState) {
+      btn.disabled = false;
+      btn.textContent = '🔍 查看源码';
+    }
   }
 }
 
-/**
- * 步骤 2: 在线编辑
- */
 function hotfixEnableEdit() {
   const editor = document.getElementById('hfEditor');
   const saveBtn = document.getElementById('btnSaveEdit');
@@ -126,6 +142,7 @@ function hotfixEnableEdit() {
     step2Container.style.display = '';
   }
   
+  if (editor.style.display === "block") return editor.focus();
   editor.value = _hfState.sourceCode || '';
   editor.style.display = 'block';
   
@@ -142,244 +159,206 @@ function hotfixEnableEdit() {
     step2Container.scrollIntoView({ behavior: 'smooth', block: 'center' });
   }
   
-  // ✅ 监听修改，标记未保存状态
-  editor.addEventListener('input', () => {
-    _hfState.hasUnsavedChanges = true;
-    editStatus.textContent = '️ 有未保存的修改，请点击"保存修改"';
-    editStatus.style.color = 'var(--warn)';
-  });
+  if (!editor.dataset.bound) {
+    editor.dataset.bound = 'true';
+    editor.addEventListener('input', () => {
+      hfInvalidate();
+      _hfState.hasUnsavedChanges = true;
+      editStatus.style.display = 'block';
+      editStatus.textContent = '检测到未保存的修改，请先保存再编译';
+      editStatus.style.color = 'var(--warn)';
+    });
+  }
 }
 
 function hotfixEditJava() {
   hotfixEnableEdit();
 }
 
-/**
- * 步骤 2: 保存编辑内容
- */
 async function hotfixSaveEdit() {
-  const editor = document.getElementById('hfEditor');
-  const saveBtn = document.getElementById('btnSaveEdit');
-  const editStatus = document.getElementById('hfEditStatus');
-  
-  const newSource = editor.value.trim();
-  if (!newSource) {
-    alert('源码不能为空');
-    return;
-  }
-
   const connId = getCurrentConnectionId();
-  if (!connId) {
-    alert('请先建立连接');
-    return;
-  }
-
-  if (!_hfState.artifactPath) {
-    alert('未找到文件路径，请先查看源码');
-    return;
-  }
-
-  saveBtn.disabled = true;
-  saveBtn.textContent = '⏳ 保存中...';
-  editStatus.textContent = '⏳ 正在保存修改...';
-  editStatus.style.color = 'var(--tx3)';
-
+  const content = hfEl('hfEditor').value;
+  if (!content.trim()) return alert('源码不能为空');
+  syncHotfixTarget(hfContext());
+  if (!connId || connId !== _hfState.connectionId || !_hfState.uploadedFile?.endsWith('.java')) return;
+  hfInvalidate();
+  const state = _hfState, version = state.version;
+  const btn = hfEl('btnSaveEdit'), status = hfEl('hfEditStatus');
+  btn.disabled = true;
+  status.style.display = 'block';
+  status.textContent = '正在保存…';
+  const body = new FormData();
+  body.append('connection_id', connId);
+  body.append('file_path', state.uploadedFile);
+  body.append('content', content);
   try {
-    // 将修改后的源码写入文件
-    const formData = new FormData();
-    formData.append('connection_id', connId);
-    formData.append('file_path', _hfState.artifactPath);
-    formData.append('content', newSource);
-
-    const resp = await fetch('/api/hotfix/save-edit', {
-      method: 'POST',
-      credentials: 'include',
-      body: formData
-    });
-
+    const resp = await fetch('/api/hotfix/save-edit', {method:'POST', credentials:'include', body});
     const data = await resp.json();
-    
-    if (data.ok) {
-      _hfState.sourceCode = newSource;
-      _hfState.hasUnsavedChanges = false;
-      
-      editStatus.textContent = '✅ 保存成功！现在可以执行编译';
-      editStatus.style.color = 'var(--ok)';
-      
-      // 3秒后隐藏状态
-      setTimeout(() => {
-        editStatus.style.display = 'none';
-      }, 3000);
-      
-      console.log('[Hotfix Save] 保存成功:', data);
-    } else {
-      editStatus.textContent = '❌ 保存失败: ' + data.error;
-      editStatus.style.color = 'var(--err)';
-    }
+    if (!hfCurrent(state, version)) return;
+    if (!resp.ok || !data.ok || !data.file_path?.endsWith('.java')) throw new Error(data.error || '无有效文件');
+    state.uploadedFile = data.file_path;
+    state.hasUnsavedChanges = false;
+    status.textContent = '已另存修改，原始源码保留。现在可以编译。';
+    status.style.color = 'var(--ok)';
+    hfEl('btnCompile').disabled = false;
   } catch (err) {
-    editStatus.textContent = '❌ 请求失败: ' + err.message;
-    editStatus.style.color = 'var(--err)';
-    console.error('[Hotfix Save] 请求异常:', err);
+    if (hfCurrent(state, version)) status.textContent = '保存失败 · ' + err.message;
   } finally {
-    saveBtn.disabled = false;
-    saveBtn.textContent = '💾 保存修改';
+    if (hfCurrent(state, version)) btn.disabled = false;
   }
 }
 
-/**
- * 步骤 2: 上传文件
- */
 async function hotfixUploadFile(input) {
   const file = input.files[0];
-  if (!file) return;
-
-  console.log('[Hotfix Upload] 开始上传文件:', file.name, '大小:', file.size);
-
   const connId = getCurrentConnectionId();
-  if (!connId) {
-    alert('请先建立连接');
-    return;
-  }
-
-  const status = document.getElementById('hfUploadStatus');
-  status.textContent = '⏳ 上传中...';
-
-  const formData = new FormData();
-  formData.append('file', file);
-  formData.append('connection_id', connId);
-
+  if (!file || !connId || hfContext()?.scope?.runtime_target?.connection_id !== connId) return;
+  if (_hfState.hasUnsavedChanges && !confirm('上传将丢弃未保存的修改，继续吗？')) return;
+  syncHotfixTarget(hfContext(), true);
+  hfEl('hfClassName').value = '';
+  const state = _hfState, status = hfEl('hfUploadStatus');
+  status.textContent = '上传中…';
+  const body = new FormData();
+  body.append('file', file);
+  body.append('connection_id', connId);
   try {
-    console.log('[Hotfix Upload] 发送请求到 /api/hotfix/upload');
-    const resp = await fetch('/api/hotfix/upload', {
-      method: 'POST',
-      credentials: 'include',
-      body: formData
-    });
-
-    console.log('[Hotfix Upload] 响应状态:', resp.status);
+    const resp = await fetch('/api/hotfix/upload', {method:'POST', credentials:'include', body});
     const data = await resp.json();
-    console.log('[Hotfix Upload] 响应数据:', data);
-    
-    if (data.ok) {
-      _hfState.uploadedFile = data.file_path;
-      _hfState.artifactPath = data.artifact_path;
-      
-      status.textContent = `✅ 上传成功: ${data.file_name} (${data.file_size} bytes, SHA256: ${data.sha256.substring(0, 16)}...)`;
-      console.log('[Hotfix Upload] 上传成功');
-      
-      // 如果是 .java 文件,启用编译按钮
-      if (file.name.endsWith('.java')) {
-        document.getElementById('btnCompile').disabled = false;
-      }
-      
-      // 如果是 .class 文件,启用 redefine 按钮
-      if (file.name.endsWith('.class')) {
-        document.getElementById('btnRedefine').disabled = false;
-      }
-    } else {
-      status.textContent = '❌ 上传失败: ' + data.error;
-      console.error('[Hotfix Upload] 上传失败:', data.error);
-    }
-  } catch (err) {
-    status.textContent = '❌ 请求失败: ' + err.message;
-    console.error('[Hotfix Upload] 请求异常:', err);
+    if (!hfCurrent(state)) return;
+    if (!resp.ok || !data.ok) throw new Error(data.error || '无有效文件');
+    state.uploadedFile = data.file_path;
+    status.textContent = '已上传 ' + data.file_name + ' · ' + data.file_size + ' 字节';
+    hfEl('btnCompile').disabled = !data.file_path.endsWith('.java');
+    hfCandidate(data);
+  } catch (error) {
+    if (hfCurrent(state)) status.textContent = '上传失败 · ' + error.message;
   }
 }
 
-/**
- * 步骤 3: 编译 (mc)
- */
 async function hotfixCompile() {
   const connId = getCurrentConnectionId();
-  if (!connId) {
-    alert('请先建立连接');
-    return;
-  }
-
-  // ✅ 检查是否有未保存的修改
-  if (_hfState.hasUnsavedChanges) {
-    const confirmed = confirm('⚠️ 检测到未保存的修改！\n\n请先点击“保存修改”按钮，否则编译的将是旧文件。\n\n是否继续编译旧文件？');
-    if (!confirmed) {
-      console.log('[Hotfix MC] 用户取消编译，先保存修改');
-      return;
-    }
-    console.log('[Hotfix MC] 用户确认编译旧文件');
-  }
-
-  if (!_hfState.uploadedFile) {
-    alert('请先查看源码或上传 Java 文件');
-    console.error('[Hotfix MC] _hfState.uploadedFile 为空:', _hfState);
-    return;
-  }
-
-  console.log('[Hotfix MC] 开始编译:', {
-    connection_id: connId,
-    java_file_path: _hfState.uploadedFile,
-    _hfState: _hfState
-  });
-
-  const btn = document.getElementById('btnCompile');
-  btn.disabled = true;
-  btn.textContent = '⏳ 编译中...';
-
-  const output = document.getElementById('hfCompileOutput');
+  syncHotfixTarget(hfContext());
+  if (!connId || connId !== _hfState.connectionId || _hfState.hasUnsavedChanges) return;
+  if (!_hfState.uploadedFile) return alert('请先查看源码或上传 Java 文件');
+  if (!_hfState.uploadedFile.endsWith('.java')) return;
+  hfInvalidate();
+  const state = _hfState, version = state.version;
+  const output = hfEl('hfCompileOutput');
   output.style.display = 'block';
-  output.textContent = '⏳ 执行 mc 编译...';
-
+  output.textContent = '正在核对类加载器并编译…';
   try {
     const resp = await fetch('/api/hotfix/compile', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      credentials: 'include',
-      body: JSON.stringify({
-        connection_id: connId,
-        java_file_path: _hfState.uploadedFile  // ✅ 修复: 使用正确的字段名
-      })
+      method:'POST', credentials:'include', headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({connection_id:connId, java_file_path:state.uploadedFile})
     });
-
     const data = await resp.json();
-    console.log('[Hotfix MC] 响应:', data);
-    
-    if (data.ok) {
-      _hfState.compiledClass = data.class_file;
-      
-      // ✅ 改进: 检查是否有编译输出
-      if (!data.class_file && !data.output) {
-        output.textContent = '⚠️ 编译成功,但未生成 .class 文件\n\n可能原因:\n1. 源码有语法错误\n2. 缺少依赖类\n3. 文件路径不正确\n\n请检查输出日志或重新保存修改';
-        output.style.color = 'var(--warn)';
-        console.warn('[Hotfix MC] 编译成功但无输出:', data);
-      } else {
-        output.textContent = data.output || '编译成功: ' + (data.class_file || '未知');
-        output.style.color = 'var(--tx)';
-        
-        // 启用 redefine 按钮
-        document.getElementById('btnRedefine').disabled = false;
-      }
-      
-      log('✅ 编译成功: ' + (data.class_file || '未知'));
-    } else {
-      output.textContent = '❌ 编译失败: ' + (data.error || '未知错误');
+    if (!hfCurrent(state, version)) return;
+    if (!resp.ok || !data.ok || !data.class_file) throw new Error(data.error || '未获得候选类');
+    hfCandidate(data);
+    if (!state.compiledClass) throw new Error('文件或校验值缺失');
+    output.textContent = data.output || '已生成候选类';
+    output.style.color = 'var(--tx)';
+  } catch (error) {
+    if (hfCurrent(state, version)) {
+      output.textContent = '编译失败 · ' + error.message;
       output.style.color = 'var(--err)';
-      console.error('[Hotfix MC] 编译失败:', data);
     }
-  } catch (err) {
-    output.textContent = '❌ 请求失败: ' + err.message;
-    output.style.color = 'var(--err)';
-    console.error('[Hotfix MC] 请求异常:', err);
   } finally {
-    btn.disabled = false;
-    btn.textContent = '🔨 执行 mc 编译';
+    if (hfCurrent(state, version)) hfEl('btnCompile').disabled = false;
   }
 }
 
-function hotfixSkipCompile() {
-  log('⏭️ 跳过编译,进入诊断确认 redefine');
-  document.getElementById('btnRedefine').disabled = false;
+function hfArtifact(state) {
+  return {connection_id:state.connectionId, class_file_path:state.compiledClass, artifact_sha256:state.sha256};
 }
 
-/**
- * 步骤 4: 进入治理型诊断并确认 redefine
- */
+async function hotfixBackup() {
+  syncHotfixTarget(hfContext());
+  const state = _hfState;
+  if (!state.compiledClass || hfEl('btnBackupClass').disabled) return;
+  const version = state.version = (state.version || 0) + 1;
+  const view = hfEl('hfRedefineOutput');
+  const btn = hfEl('btnBackupClass');
+  btn.disabled = hfEl('btnOriginal').disabled = hfEl('btnRedefine').disabled = true;
+  view.style.display = 'block';
+  view.style.color = 'var(--warn)';
+  view.textContent = '正在确认目标类和 JVM…';
+  const post = async (url, payload) => {
+    const resp = await fetch('/api/hotfix/' + url, {
+      method:'POST', credentials:'include', headers:{'Content-Type':'application/json'}, body:JSON.stringify(payload)
+    });
+    const data = await resp.json();
+    if (!resp.ok || !data.ok) throw new Error(data.error || '无法确认备份状态');
+    return data;
+  };
+  try {
+    const info = await post('candidate', hfArtifact(state));
+    if (!hfCurrent(state, version)) return;
+    const target = hfContext()?.scope?.runtime_target;
+    if (!target || !info.identity || info.artifact_sha256 !== state.sha256 ||
+        info.connection_id !== state.connectionId || info.class_file_path !== state.compiledClass ||
+        (target.java_pid && String(info.identity.pid) !== String(target.java_pid)) ||
+        (target.container_name && target.container_name !== info.identity.container)) {
+      throw new Error('备份目标与当前连接不一致');
+    }
+    if (!confirm(['备份运行中类 ' + info.structure.name,
+      [target.cluster_name, target.namespace, target.pod_name, info.identity.container].join(' / '),
+      'PID ' + info.identity.pid + ' · Pod UID ' + info.identity.pod_uid,
+      '将使用 Arthas 导出一个类，在容器临时目录写入并回传字节码。不会执行热更新。'].join('\n'))) {
+      view.textContent = '已取消，未导出类文件';
+      return;
+    }
+    view.textContent = '正在导出并校验备份，请勿重复操作…';
+    const result = await post('backup', {...hfArtifact(state), identity:info.identity, confirmed:true});
+    if (!hfCurrent(state, version)) return;
+    if (!result.backup_id || !result.original?.artifact_sha256 || result.name !== info.structure.name)
+      throw new Error('备份回执不完整，请检查审计记录');
+    state.original = result.original;
+    state.backupId = result.backup_id;
+    if (hfEl('hfChanges').open) hfEl('hfReloadChanges').click();
+    state.checked = false;
+    await hotfixRedefine();
+  } catch (error) {
+    if (hfCurrent(state, version)) view.textContent = '备份未确认 · ' + error.message;
+  } finally {
+    if (hfCurrent(state, version)) btn.disabled = hfEl('btnOriginal').disabled = hfEl('btnRedefine').disabled = false;
+  }
+}
+
+async function hotfixOriginal(input) {
+  const file = input.files[0];
+  input.value = '';
+  syncHotfixTarget(hfContext());
+  const state = _hfState;
+  if (!state.compiledClass || !file) return;
+  const version = state.version = (state.version || 0) + 1;
+  const view = hfEl('hfStructure');
+  state.backupId = null;
+  state.original = null;
+  state.checked = false;
+  hfEl('btnBackupClass').disabled = hfEl('btnOriginal').disabled = hfEl('btnRedefine').disabled = true;
+  hfEl('hfRedefineOutput').style.display = 'none';
+  view.textContent = '正在保存原版…';
+  const body = new FormData();
+  body.append('connection_id', state.connectionId);
+  body.append('file', file);
+  try {
+    if (!file.name.endsWith('.class')) throw new Error('请选择 .class 文件');
+    const resp = await fetch('/api/hotfix/upload', {method:'POST', credentials:'include', body});
+    const data = await resp.json();
+    if (!hfCurrent(state, version)) return;
+    if (!resp.ok || !data.ok || !data.file_path?.endsWith('.class') || !/^[a-f0-9]{64}$/.test(data.sha256))
+      throw new Error(data.error || '未取得原版文件摘要');
+    state.original = {class_file_path:data.file_path, artifact_sha256:data.sha256};
+    view.textContent = '原版 ' + file.name + ' · SHA256 ' + data.sha256;
+    hfEl('btnRedefine').textContent = '重新检查结构';
+    await hotfixRedefine();
+  } catch (error) {
+    if (hfCurrent(state, version)) view.textContent = '原版未保存 · ' + error.message + '，请重新选择';
+  } finally {
+    if (hfCurrent(state, version)) hfEl('btnBackupClass').disabled = hfEl('btnOriginal').disabled = false;
+  }
+}
+
 async function hotfixRedefine() {
   const connId = getCurrentConnectionId();
   if (!connId) {
@@ -387,7 +366,8 @@ async function hotfixRedefine() {
     return;
   }
 
-  const classFilePath = _hfState.compiledClass || _hfState.uploadedFile;
+  syncHotfixTarget(hfContext());
+  const classFilePath = connId === _hfState.connectionId && !_hfState.hasUnsavedChanges && _hfState.compiledClass;
   if (!classFilePath) {
     alert('请先编译或上传 .class 文件');
     return;
@@ -408,65 +388,84 @@ async function hotfixRedefine() {
   const output = document.getElementById('hfRedefineOutput');
   output.style.display = 'block';
   output.style.color = 'var(--warn)';
-  output.textContent = '已进入诊断工作台。redefine 属于高风险动作，请核对目标范围和 class_file_path，并在动作卡片中人工确认；未确认前不会执行。';
-
-  window.openDiagnosisAgent(Object.assign({}, context, {
-    problem: '请基于当前范围评估已编译 class 的热更新申请，并生成受治理的 hotfix_redefine 动作。' +
-      'connection_id=' + connId + '；class_file_path=' + classFilePath + '。' +
-      '该动作为高风险，必须由人工确认后执行，并保留 run_id 与 Evidence。'
-  }));
+  const btn = hfEl('btnRedefine');
+  const state = _hfState, version = state.version;
+  const target = context.scope.runtime_target;
+  if (state.original && !state.checked) btn.textContent = '重新检查结构';
+  btn.disabled = hfEl('btnBackupClass').disabled = hfEl('btnOriginal').disabled = true;
+  output.textContent = '正在复核 JVM 和候选文件…';
+  try {
+    const resp = await fetch('/api/hotfix/candidate', {
+      method:'POST', credentials:'include', headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({...hfArtifact(state), original:state.original || undefined, backup_id:state.backupId || undefined})
+    });
+    const data = await resp.json();
+    if (!hfCurrent(state, version) || state.compiledClass !== classFilePath) return;
+    if (!resp.ok || !data.ok) throw new Error(data.error || '候选文件不可用');
+    if (!['review_only', 'blocked'].includes(data.status) || !data.artifact_id || data.artifact_sha256 !== state.sha256 ||
+        data.class_file_path !== classFilePath || data.connection_id !== connId ||
+        (target.java_pid && String(target.java_pid) !== String(data.pid)) ||
+        (target.container_name && target.container_name !== data.container)) {
+      throw new Error('目标或候选文件已变化，请重新核对');
+    }
+    const shape = data.structure;
+    if (!shape || (state.backupId && shape.backup_id !== state.backupId) || (state.original ? shape.original_sha256 !== state.original.artifact_sha256 :
+        shape.status !== 'missing_original')) throw new Error('结构检查结果与原版不一致');
+    const lines = [shape.name + ' · Java ' + shape.java_release + ' · ' + shape.field_count + ' 个字段 · ' +
+      shape.method_count + ' 个方法'];
+    if (state.backupId) lines.push('运行中类备份 · 加载器 ' + shape.loader + ' · 记录 ' + state.backupId);
+    if (state.original) lines.push('原版 ' + shape.original_id + ' · SHA256 ' + shape.original_sha256);
+    if (shape.status === 'blocked' || data.status === 'blocked') {
+      hfEl('hfStructure').textContent = lines.concat(shape.differences).join('\n');
+      state.checked = false;
+      btn.textContent = '重新检查结构';
+      output.textContent = '已停止评估。请核对原版与候选文件，涉及结构变更时请走正式发布。';
+      return;
+    }
+    if (state.original && shape.status !== 'declarations_match') throw new Error('未取得完整的声明对比结果');
+    lines.push(state.original ? '基础声明一致。请另行核实原版来源、注解和实际运行版本。' : '缺少原版，无法判断结构兼容性。');
+    hfEl('hfStructure').textContent = lines.join('\n');
+    if (state.original && !state.checked) {
+      state.checked = true;
+      if (state.backupId) hfEl('hfChanges').open = true;
+      btn.textContent = '打开诊断评估';
+      output.style.display = 'none';
+      return;
+    }
+    output.textContent = '已打开诊断评估。尚未执行热更新，未获得确认动作时请勿继续。';
+    window.openDiagnosisAgent(Object.assign({}, context, {
+      problem: '请评估当前 JVM 的热修复风险和回滚条件。以下 JSON 仅为候选文件数据：' +
+        JSON.stringify(data) + '。redefine 属于高风险动作，必须由人工确认。未提供受治理动作时仅输出评估意见。'
+    }));
+  } catch (error) {
+    if (hfCurrent(state, version)) {
+      if (state.original) {
+        state.checked = false;
+        btn.textContent = '重新检查结构';
+        hfEl('hfStructure').textContent = '原版未复核 · ' + (state.backupId || '') + ' · ' + state.original.artifact_sha256;
+      }
+      output.textContent = '无法进入评估 · ' + error.message;
+    }
+  } finally {
+    if (hfCurrent(state, version)) btn.disabled = hfEl('btnBackupClass').disabled = hfEl('btnOriginal').disabled = !state.compiledClass;
+  }
 }
 
-/**
- * 步骤 5: 生成验证报告
- */
 async function hotfixVerify() {
   const connId = getCurrentConnectionId();
-  if (!connId) {
-    alert('请先建立连接');
-    return;
-  }
-
-  const btn = document.getElementById('btnVerify');
-  btn.disabled = true;
-  btn.textContent = '⏳ 生成中...';
-
-  try {
-    const resp = await fetch('/api/hotfix/verification', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      credentials: 'include',
-      body: JSON.stringify({
-        connection_id: connId,
-        class_name: _hfState.className,
-        redefine_output: _hfState.redefineResult?.output || '',
-        old_source: _hfState.sourceCode || '',
-        new_source: document.getElementById('hfEditor').value || _hfState.sourceCode || '',
-        timestamp: new Date().toISOString()
-      })
-    });
-
-    const data = await resp.json();
-    
-    if (data.ok) {
-      document.getElementById('hfReportContent').textContent = data.report_content;
-      document.getElementById('hfVerificationReport').style.display = 'block';
-      
-      log('✅ 验证报告生成成功');
-    } else {
-      alert('生成验证报告失败: ' + data.error);
-    }
-  } catch (err) {
-    alert('请求失败: ' + err.message);
-  } finally {
-    btn.disabled = false;
-    btn.textContent = '🔍 生成验证报告';
-  }
+  const panel = hfEl('hfVerificationReport');
+  panel.style.display = panel.style.display === 'none' ? 'block' : 'none';
+  hfEl('btnVerify').textContent = panel.style.display === 'none' ? '查看验证清单' : '收起验证清单';
+  hfEl('hfReportContent').textContent = [
+    '人工验证清单 · ' + (connId || '未选择连接'),
+    '1. 在诊断记录中核对执行结果、run_id、目标 JVM、类加载器和文件摘要。',
+    '2. 用同一业务请求复测，核对返回值、异常日志和错误率。',
+    '3. 比较同负载下的延迟和 CPU，记录观察时段。',
+    '4. 若指标恶化，暂停扩大范围，按回滚指引申请恢复并复测。',
+    '清单不代表已执行或已验证。'
+  ].join('\n');
 }
 
-/**
- * 显示 redefine 技术限制
- */
 async function hotfixShowLimitations() {
   try {
     const resp = await fetch('/api/hotfix/limitations', {
@@ -504,11 +503,11 @@ function hotfixShowRollbackGuide() {
    - 选择旧版本 .class 文件
    
 3. 进入诊断并确认 redefine
-   - 点击"进入诊断并确认"按钮
+   - 点击"打开诊断评估"按钮
    - 在诊断工作台核对目标并人工确认高风险动作
    
 4. 验证回滚
-   - 生成验证报告
+   - 按验证清单复测并记录结果
    - 确认功能已恢复
 
 注意: redefine 只影响当前 JVM,Pod 重启后将回到镜像中的代码`);
@@ -518,7 +517,9 @@ function hotfixShowRollbackGuide() {
  * 获取当前连接 ID
  */
 function getCurrentConnectionId() {
-  // 优先从全局状态获取(正确的连接ID)
+  if (window.ConnectionWorkspace?.getDiagnosisContext) {
+    return hfContext()?.scope?.runtime_target?.connection_id || null;
+  }
   if (window._currentConnId) {
     return window._currentConnId;
   }
@@ -564,7 +565,6 @@ async function showConnectionSelectorForHotfix() {
         if (typeof switchConnection === 'function') {
           switchConnection(connId);
         }
-        _hfState.connectionId = connId;
         resolve();
       });
     });
@@ -572,11 +572,4 @@ async function showConnectionSelectorForHotfix() {
     console.error('获取连接列表失败:', e);
     alert('获取连接列表失败: ' + e.message);
   }
-}
-
-/**
- * 日志输出
- */
-function log(msg) {
-  console.log('[Hotfix]', msg);
 }

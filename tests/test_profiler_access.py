@@ -483,3 +483,66 @@ def test_cpu_summary_classifies_before_rounding(sample, payload, expected):
 def test_cpu_summary_refuses_partial_ranking(sample):
     task_id, _ = _cpu_result(sample, b"root;a 100\n" + b" " * (2 * 1024 * 1024))
     assert _summary(task_id).status_code == 413
+
+
+def _comparison(sample, *, later=b"root;b 40\nroot;c 30\nroot;d 25\nroot;a 5", **changes):
+    user, first, path, db = sample
+    db.update("profiler_tasks", dict(created_at="2026-12-29 10:00:00"), "id=?", (first,))
+    _cpu_result(sample, b"root;a 70\nroot;b 30")
+    db.update("profiler_tasks", dict(updated_at="2026-12-29 10:01:00"), "id=?", (first,))
+    second = ProfilerService().create_task("opaque", user_id=1, duration=changes.pop("duration", 60))
+    db.update("profiler_tasks", dict(created_at="2026-12-29 10:05:00"), "id=?", (second,))
+    _cpu_result((user, second, path.with_name("later.html"), db), later)
+    if changes:
+        db.update("profiler_tasks", changes, "id=?", (second,))
+    with server.app.test_request_context("/?compare_with=" + first):
+        return _summary(second)
+
+
+def test_cpu_compare_reverses_click_order_and_finds_method_outside_top_three(sample):
+    result = _comparison(sample)
+    assert result.status_code == 200 and result.cache_control.no_store
+    assert result.json["before"]["task_id"] == sample[1]
+    assert result.json["changes"][0] == {"method": "a", "before": 70, "after": 5, "delta_pp": -65}
+
+
+@pytest.mark.parametrize("fields", [{"later": b"root;a 19"}, {"duration": 120}, {"later": b"root;[unknown] 150"}])
+def test_cpu_compare_withholds_delta_when_evidence_is_weak(sample, fields):
+    result = _comparison(sample, **fields)
+    assert result.status_code == 200 and result.json["reasons"] and not result.json["changes"]
+
+
+@pytest.mark.parametrize("fields,code", [
+    ({"created_at": "2026-12-29 10:00:30"}, 409),
+    ({"pod_name": "different"}, 409),
+    ({"event": "wall"}, 415),
+    ({"namespace": "secret"}, 403),
+])
+def test_cpu_compare_rejects_invalid_pair(sample, fields, code):
+    result = _comparison(sample, **fields)
+    assert result.status_code == code and "changes" not in result.json
+    if "pod_name" in fields:
+        assert "滚动发布" in result.json["error"]
+
+
+def test_cpu_compare_rechecks_first_authorization_after_reading_both(sample, monkeypatch):
+    user, _, _, db = sample
+    read = server._read_cpu_profile
+    seen = []
+
+    def revoke_after_second_read(path, task, counts):
+        facts = read(path, task, counts)
+        seen.append(task["id"])
+        if len(seen) == 2:
+            db.delete("user_namespaces", "user_id=?", (user.id,))
+        return facts
+
+    monkeypatch.setattr(server, "_read_cpu_profile", revoke_after_second_read)
+    result = _comparison(sample)
+    assert len(seen) == 2 and result.status_code == 403
+    assert "before" not in result.json and "changes" not in result.json
+
+
+def test_cpu_compare_refuses_shared_file(sample):
+    result = _comparison(sample, output_path=str(sample[2].with_suffix(".collapsed")))
+    assert result.status_code == 409 and "同一份文件" in result.json["error"]

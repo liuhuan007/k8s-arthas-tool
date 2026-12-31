@@ -129,6 +129,13 @@ CPU_STEP_EVIDENCE_TYPES = MappingProxyType(
     }
 )
 CPU_EVIDENCE_TYPES = frozenset(CPU_STEP_EVIDENCE_TYPES.values())
+JVM_STEP_EVIDENCE_TYPES = MappingProxyType({
+    **CPU_STEP_EVIDENCE_TYPES,
+    "memory.jvm_overview": "jvm_overview",
+    "memory.jvm_info": "gc_summary",
+    "gc.jvm_overview": "jvm_overview",
+    "gc.jvm_info": "gc_summary",
+})
 EVIDENCE_TYPES = frozenset(
     {
         "task_run",

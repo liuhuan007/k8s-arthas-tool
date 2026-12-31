@@ -76,16 +76,26 @@ class TestHotfixSaveEdit(unittest.TestCase):
                      "❌ 服务应该有 save_edit_content 方法")
 
     def test_save_writes_file_content(self):
-        """测试保存方法写入文件内容"""
-        # 应该有 write_text 调用
-        self.assertIn('path.write_text(content', self.hotfix_service,
-                     "❌ 应该调用 write_text 写入内容")
+        from tempfile import TemporaryDirectory
+        from services.hotfix_service import HotfixService
+        with TemporaryDirectory() as root:
+            service = HotfixService(root)
+            original = service.upload_file("qa/orders/pod", b"class A {}", "A.java", 1)
+            saved = service.save_edit_content(None, original["file_path"], "class A { int n; }", "qa/orders/pod", 1)
+            self.assertTrue(saved["ok"])
+            self.assertNotEqual(original["file_path"], saved["file_path"])
+            self.assertEqual(Path(original["file_path"]).read_bytes(), b"class A {}")
+            self.assertEqual(Path(saved["file_path"]).read_bytes(), b"class A { int n; }")
 
     def test_save_validates_file_exists(self):
-        """测试保存方法验证文件存在"""
-        # 应该检查文件是否存在
-        self.assertIn('if not path.exists()', self.hotfix_service,
-                     "❌ 应该检查文件是否存在")
+        from tempfile import TemporaryDirectory
+        from services.hotfix_service import HotfixService
+        with TemporaryDirectory() as root:
+            service = HotfixService(root)
+            source = service.upload_file("qa/orders/pod", b"class A {}", "A.java", 1)
+            for path in (source["file_path"], "missing.java"):
+                result = service.save_edit_content(None, path, "class B {}", "qa/orders/other", 1)
+                self.assertFalse(result["ok"])
 
     def test_complete_save_edit_flow(self):
         """测试完整的保存编辑流程"""

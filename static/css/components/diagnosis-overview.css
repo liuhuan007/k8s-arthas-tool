@@ -180,6 +180,19 @@
 .dio-session-detail { display: grid; gap: 14px; margin-top: 18px; padding: 16px; border: 1px solid var(--ln2); border-radius: 9px; background: var(--bg2); }
 .dio-session-detail .dio-card-head { align-items: center; margin-bottom: 0; }
 .dio-session-detail h4 { font-size: 13px; overflow-wrap: anywhere; }
+.dio-facts { margin: 5px 0; font-size: 12px; color: var(--tx); overflow-wrap: anywhere; }
+.dio-metrics { min-width: 0; padding: 8px; background: var(--bg2); border-radius: 5px; }
+.dio-metrics summary { cursor: pointer; color: var(--a); font-size: 13px; }
+.dio-metrics > div { overflow-x: auto; margin: 6px 0; }
+.dio-metrics table { width: 100%; white-space: nowrap; font-variant-numeric: tabular-nums; border-collapse: collapse; }
+.dio-metrics th, .dio-metrics td { padding: 6px 8px; text-align: right; font-size: 12px; border-bottom: 1px solid var(--ln2); }
+.dio-metrics th:first-child { position: sticky; left: 0; background: var(--bg2); text-align: left; }
+.dio-decision { min-width: 0; grid-template-columns: minmax(0, 1fr); display: grid; gap: 6px; padding: 12px 14px; border-left: 3px solid var(--a); border-radius: 6px; background: var(--bg1); overflow-wrap: anywhere; }
+.dio-decision h4:not(:first-child) { margin-top: 8px; }
+.dio-decision p, .dio-decision ol { margin: 0; color: var(--tx2); font-size: 13px; line-height: 1.6; }
+.dio-decision ol { padding-left: 18px; }
+.dio-decision small { color: var(--tx3); }
+.dio-decision a { justify-self: start; margin-top: 4px; }
 .dio-detail-columns { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 18px; }
 .dio-detail-columns > section { min-width: 0; }
 .dio-detail-columns h4, .dio-report-summary h4 { margin-bottom: 7px; }

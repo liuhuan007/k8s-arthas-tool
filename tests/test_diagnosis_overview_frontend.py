@@ -93,7 +93,8 @@ def run_component(script, routes=None):
         pytest.fail("diagnosis-overview.js is not implemented yet")
     node = shutil.which("node")
     assert node, "Node.js is required for frontend interaction tests"
-    payload = DOM_HARNESS + "\n" + script
+    metrics = JS.with_name("diagnosis-metrics.js")
+    payload = DOM_HARNESS + f"\nrequire({json.dumps(metrics.as_posix())});\n" + script
     env = {
         "OVERVIEW_ROUTES": json.dumps(routes or {}, ensure_ascii=False),
         "PATH": __import__("os").environ["PATH"],
@@ -216,6 +217,8 @@ def session_detail_routes():
 
 def recovery_routes():
     routes = session_detail_routes()
+    routes["/agent/sessions/session%2Fone/bundle"]["data"]["bundle"]["scope"] = {
+        "scope_type": "pod", "pod_name": "order-1", "pod_uid": "stable-instance"}
     routes["/agent/sessions/session%2Fone/bundle"]["data"]["bundle"]["evidence_items"].extend([
         {"evidence_id": "ev-remediation", "evidence_type": "task_run", "status": "success",
          "run_id": "run-remediation", "time_range": {"start": "2026-06-20T11:01:00", "end": "2026-06-20T11:01:02"}},
@@ -224,6 +227,7 @@ def recovery_routes():
     ])
     routes["/tasks/runs/run-remediation/logs"] = {"data": {"run": {
         "id": "run-remediation", "run_id": "run-remediation", "session_id": "session/one",
+        "target": {"pod_name": "order-1", "runtime_target": {"pod_uid": "stable-instance"}},
         "action_id": "action-remediate", "plan_step_id": "step-remediate",
         "capability_name": "授权修复", "status": "success", "exit_code": 0,
         "started_at": "2026-06-20T11:01:00", "finished_at": "2026-06-20T11:01:02",
@@ -231,6 +235,7 @@ def recovery_routes():
     }}}
     routes["/tasks/runs/run-verification/logs"] = {"data": {"run": {
         "id": "run-verification", "run_id": "run-verification", "session_id": "session/one",
+        "target": {"pod_name": "order-1", "runtime_target": {"pod_uid": "stable-instance"}},
         "action_id": "action-verify", "plan_step_id": "step-verify",
         "capability_name": "修复后验证", "status": "success", "exit_code": 0,
         "started_at": "2026-06-20T11:02:00", "finished_at": "2026-06-20T11:02:02",
@@ -305,6 +310,15 @@ def test_observed_run_response_displays_real_recovery_runs_status_evidence_and_a
     posts = [call for call in output["calls"] if call[0] == "post"]
     assert len(posts) == 1 and posts[0][2]["method"] == "POST"
     assert output["requestCount"] == 10
+
+
+@pytest.mark.parametrize("uid", ["", "replacement"])
+def test_recovery_does_not_claim_success_across_pod_replacement_or_missing_uid(uid):
+    routes = recovery_routes()
+    routes["/tasks/runs/run-verification/logs"]["data"]["run"]["target"]["runtime_target"]["pod_uid"] = uid
+    html = render_observed_session_detail(routes, recovery_run_response())["html"]
+    assert ("复测目标发生变化" if uid else "实例身份待核实") in html
+    assert 'data-recovery-state="passed"' not in html
 
 
 def test_successful_remediation_without_verification_is_need_action_not_closed():
@@ -459,8 +473,42 @@ require(SOURCE);
     assert output["requestCount"] == 10
 
 
-def test_session_details_use_real_bundle_and_reports_without_global_rollups():
+@pytest.mark.parametrize("case", ["linked", "wrong_step", "conflict", "unavailable"])
+def test_reopen_recovery_reads_bound_runs_without_executing(case):
+    routes = recovery_routes()
+    bundle = routes["/agent/sessions/session%2Fone/bundle"]["data"]["bundle"]
+    bundle["recovery"] = dict(
+        sequence=22, state="history", plan_id="plan-recovery",
+        remediation=dict(action_id="action-remediate", plan_step_id="step-remediate", run_id="run-remediation"),
+        verification=dict(action_id="action-verify", plan_step_id="step-verify", run_id="run-verification"))
+    if case == "wrong_step":
+        bundle["recovery"]["verification"]["plan_step_id"] = "wrong"
+    if case == "conflict":
+        bundle["evidence_items"].append(dict(run_id="run-verification", status="failed", evidence_id="ev-failed"))
+    if case == "unavailable":
+        bundle["recovery"] = {"state": "unavailable"}
     output = run_component("""
+require(SOURCE);
+window.scViewRunDetail = async (id, current) => {if (current()) calls.push(['view', id]);};
+(async () => {
+  await window.renderDiagnosisOperationsOverview('overview-test', {});
+  const click = dataset => mount.listeners.click[0]({preventDefault(){},target:{dataset,closest(){return this;}}});
+  await click({action:'session-detail',sessionId:'session/one'});
+  await click({action:'recovery-detail',role:'verification',runId:'run-verification'});
+  console.log(Buffer.from(JSON.stringify({html:mount.innerHTML,calls,requestCount}), 'utf8').toString('base64'));
+})().catch(error => { console.error(error); process.exit(1); });
+""".replace("SOURCE", json.dumps(JS.as_posix())), routes)
+    html = output["html"]
+    assert "刷新验证状态" in html and 'data-recovery-state="passed"' not in html
+    assert not any(call[0] == "post" for call in output["calls"])
+    assert output["requestCount"] == (6 if case == "unavailable" else 10)
+    assert {"linked": "两次任务均已成功", "wrong_step": "验证关联异常",
+            "conflict": "证据不足", "unavailable": "关联待核实"}[case] in html
+    assert (["view", "run-verification"] in output["calls"]) == (case in ("linked", "conflict"))
+
+
+def open_session_detail(routes):
+    return run_component("""
 require(SOURCE);
 (async () => {
   await window.renderDiagnosisOperationsOverview('overview-test', {});
@@ -470,7 +518,92 @@ require(SOURCE);
   });
   console.log(Buffer.from(JSON.stringify({html: mount.innerHTML, calls, requestCount}), 'utf8').toString('base64'));
 })().catch(error => { console.error(error); process.exit(1); });
-""".replace("SOURCE", json.dumps(JS.as_posix())), session_detail_routes())
+""".replace("SOURCE", json.dumps(JS.as_posix())), routes)
+
+
+@pytest.mark.parametrize("case", ["current", "stale", "unavailable", "wrong_session", "foreign_report"])
+def test_report_decisions_are_scoped_and_separate_from_business_outcomes(case):
+    routes = session_detail_routes()
+    base = "/agent/sessions/session%2Fone"
+    bundle = routes[base + "/bundle"]["data"]["bundle"]
+    bundle.update(personal_review=True, recovery=dict(sequence=3, state="history", plan_id="current"))
+    row = routes[base + "/reports"]["data"]["reports"][-1]
+    row["report_json"].update(
+        session_id="other" if case == "foreign_report" else "session/one", report_id=row["report_id"],
+        plan_id="old" if case == "stale" else "current", recommendations=["检查 <b>流量</b>"],
+        root_causes=[dict(text="线程阻塞", evidence_ids=["ev-1", "missing"], contradicting_evidence_ids=["ev-2"])])
+    routes[base + "/incident-review"] = {"error": "unavailable"} if case == "unavailable" else {"data": {
+        "success": True, "session_id": "other" if case == "wrong_session" else "session/one",
+        "source_session_id": "alert-1", "review": {"change_ref": "OPS-55", "pod": "recovered", "service": "relapsed"}}}
+    output = open_session_detail(routes)
+    html = output["html"]
+    assert ["get", base + "/incident-review", {"view": "summary"}] in output["calls"]
+    if case in ("stale", "foreign_report"):
+        assert "线程阻塞" not in html and "检查 &lt;b&gt;" not in html
+    else:
+        assert "部分证据待核实" in html and "反证 ev-2" in html
+        assert "检查 &lt;b&gt;流量&lt;/b&gt;" in html and "<b>流量" not in html
+    if case in ("unavailable", "wrong_session"):
+        assert "调查记录暂不可用" in html and "OPS-55" not in html
+    else:
+        assert "OPS-55" in html and "/incidents#alert-1" in html
+        assert "Pod 指标 · 已恢复" in html and "服务指标 · 故障复发" in html
+
+
+@pytest.mark.parametrize("case", ["failed", "other_plan", "sparse", "valid"])
+def test_cause_shows_only_usable_facts_and_flags_sparse_samples(case):
+    routes = session_detail_routes()
+    base = "/agent/sessions/session%2Fone"
+    bundle = routes[base + "/bundle"]["data"]["bundle"]
+    bundle.update(recovery=dict(sequence=3, state="history", plan_id="current"))
+    item = bundle["evidence_items"][1]
+    item.update(plan_id="old" if case == "other_plan" else "current",
+                status="failed" if case == "failed" else "success",
+                attributes=dict(headline_top_self_method="app.Work.run", headline_total_samples=12))
+    row = routes[base + "/reports"]["data"]["reports"][-1]
+    issues = [dict(code="claim_not_observed", field="headline_total_samples", evidence_ids=["ev-2"])]
+    row["report_json"].update(session_id="session/one", plan_id="current", report_id=row["report_id"],
+                              root_causes=[dict(text="热点候选", evidence_ids=["ev-2"])],
+                              unresolved_items=issues if case == "sparse" else [])
+    html = open_session_detail(routes)["html"]
+    panel = html.split("核对依据 1 条", 1)[1].split("</details>", 1)[0]
+    assert ("部分证据待核实" in panel) == (case != "valid")
+    assert ("样本不足" in panel) == (case == "sparse")
+    assert ("app.Work.run" in panel) == (case in ("sparse", "valid"))
+
+
+def test_session_metrics_keep_gaps_and_counters_distinct_from_window_rates():
+    routes = session_detail_routes()
+    base = "/agent/sessions/session%2Fone"
+    bundle = routes[base + "/bundle"]["data"]["bundle"]
+    bundle.update(personal_review=True)
+    for kind, status, attrs in [
+        ("cpu_profile_facts", "success", dict(headline_total_samples=120, headline_top_self_percent=32,
+                                              headline_top_self_method="app.Foo.<init>")),
+        ("top_cpu_threads", "observed", dict(headline_top_thread_name="pool-1", headline_top_thread_cpu_percent=80)),
+        ("gc_summary", "success", dict(headline_gc_count=2871, headline_gc_total_ms=99423, headline_deadlock_count=0)),
+        ("gc_log_facts", "success", dict(headline_pause_ms_p95=97.5)),
+        ("thread_dump_facts", "failed", dict(headline_top_blocked_lock="hidden-lock")),
+    ]:
+        bundle["evidence_items"].append(dict(evidence_id=kind, evidence_type=kind, status=status, attributes=attrs))
+    series = {"metrics": {"p95_ms": dict(before=100, during=400, after=[200, None, 150]),
+                          "gc_cpu_ratio": dict(before=.01, during=.4, after=[.2, .04, .01]),
+                          "blocked_threads": dict(before=0, during=5, after=[3, 0, 0])},
+              "signals": ["signal", "unknown", "not_observed"], "reasons": ["missing_p95_ms"]}
+    routes[base + "/incident-review"] = {"data": dict(
+        success=True, session_id="session/one", source_session_id="alert",
+        review=dict(change_ref="OPS-9", pod_windows=series))}
+    html = open_session_detail(routes)["html"]
+    for label in ("app.Foo.&lt;init&gt;", "自身样本占比 32%", "总样本 120", "热点线程 pool-1",
+                  "累计收集耗时 99423 ms", "死锁 0", "暂停 P95 97.5 ms", "增加 39 个百分点",
+                  "减少 62.5%", "增加 5</td>", "仍在 → 缺数据 → 未观察到", "缺少 P95 数据",
+                  "200 ms</td><td>缺数据</td><td>150 ms"):
+        assert label in html
+    assert "hidden-lock" not in html and "Infinity" not in html
+
+
+def test_session_details_use_real_bundle_and_reports_without_global_rollups():
+    output = open_session_detail(session_detail_routes())
     html = output["html"]
     assert "CPU 持续升高" in html
     assert "3 条证据" in html

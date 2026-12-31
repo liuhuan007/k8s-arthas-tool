@@ -12,6 +12,36 @@ BASE = dict(cpu_cores=1, requests_per_minute=300, gc_cpu_ratio=.01, throttle_rat
             blocked_threads=0, hot_method_ratio=.01, p95_ms=100, error_ratio=.001)
 
 
+def test_case_evidence_separates_missing_windows_from_negative_signals():
+    from services.service_review import _case_evidence
+
+    def sample(during):
+        item = review._compare_windows({"metrics": BASE}, {"metrics": during})
+        item["service"] = {"signals": [c["id"] for c in item["candidates"] if c["state"] == "signal"],
+                           "before": {"metrics": BASE}, "during": {"metrics": during}}
+        return item
+
+    old = sample(dict(BASE, gc_cpu_ratio=.2, throttle_ratio=.4, blocked_threads=12))
+    old["service"]["signals"].append("release_correlation")
+    now = dict(BASE, gc_cpu_ratio=.3, cpu_cores=3, hot_method_ratio=.8)
+    del now["blocked_threads"]
+    current = sample(now)
+    result = _case_evidence(old, current, {})
+    assert result["shared"] == ["gc_cpu_pressure"]
+    assert result["current_only"] == ["business_thread_hotspot"]
+    assert result["previous_only"] == ["cpu_throttling"]
+    assert result["uncertain"] == ["lock_spin_or_contention", "release_correlation"]
+    blocked = next(r for r in result["pod"] if r["key"] == "blocked_threads")
+    assert blocked["current"] == [0, None] and blocked["previous"] == [0, 12]
+    assert set(row["key"] for row in result["service"]) == set(review.BUSINESS_METRICS)
+
+
+def test_live_cpu_point_cannot_replace_an_incident_window():
+    values = {"cpu_cores": {600: .039}}
+    assert "cpu_cores" not in review._window(values, 600)["metrics"]
+    assert all(c["state"] == "unknown" for c in review.compare(values, 300)["candidates"])
+
+
 def matrix(end, rows):
     return {"status": "success", "data": {"resultType": "matrix", "result": [
         {"metric": {**LABELS, "__name__": "aiops:" + key},
@@ -33,6 +63,18 @@ def test_compare(changes, expected):
     result = review.compare(review.samples(data, LABELS), 1500)
     assert [h["id"] for h in result["candidates"] if h["state"] == "signal"] == [expected]
     assert result["recommendations"][0]["id"] == expected
+    advice = result["recommendations"][0]
+    assert advice["risk"] == "read_only" and advice["requires_human_review"]
+    assert all(advice["guidance"][key] for key in ("precheck", "change_risk", "rollback"))
+    assert advice["verification"]["policy"] == review.POLICY
+
+
+def test_no_signal_does_not_recommend_a_change():
+    comparison = review.compare({}, 1500)
+    advice, = comparison["recommendations"]
+    assert advice["id"] == "collect_context"
+    assert "暂缓" in advice["guidance"]["rollback"]
+    assert not advice["verification"]["signal_metrics"]
 
 
 @pytest.mark.parametrize("change,state", [
@@ -222,9 +264,43 @@ def test_proxy_only_accepts_uid_bound_rules_and_aggregates_sources(monkeypatch):
         if index == 0:
             assert expression.endswith("[20m]") and 'pod_uid="uid-a"' in expression
         else:
-            assert expression.startswith("count by (__name__)")
+            assert expression.startswith("count by (__name__,cluster,pod_uid,kubernetes_pod_uid,status,state,le)")
             assert 'namespace="orders"' in expression
             assert ('kubernetes_pod_name="api-1"' if index == 2 else 'pod="api-1"') in expression
+
+
+def test_metric_discovery_never_exports_foreign_labels_or_promotes_aliases():
+    from services import incident_sources as sources
+    from services.micrometer_snapshot import ServiceReader
+
+    reader = ServiceReader(_proxy(), ("monitor", "prom", 9090), LABELS, 1800)
+
+    def row(name, **labels):
+        return {"metric": {"__name__": name, **labels}, "value": [1800, "1"]}
+
+    body = {"status": "success", "data": {"resultType": "vector", "result": [
+        row("up"), row("up", cluster="foreign", pod_uid="old-uid"),
+        row("aiops:cpu_cores", cluster="prod", pod_uid="uid-a"),
+        row("aiops:error_ratio", cluster="prod", kubernetes_pod_uid="uid-a"),
+        row("aiops:p95_ms", cluster="prod", pod_uid="uid-a", kubernetes_pod_uid="old-uid")]}}
+    result = sources._summarize(body, reader, True)
+    assert result["counts"] == {"up": 2}
+    assert result["matching_rules"] == ["cpu_cores"]
+    assert set(result["raw_identity"]) == {"cluster_missing", "uid_missing", "cluster_mismatch", "uid_mismatch"}
+    assert set(result["rule_identity"]) == {"matched", "uid_alias", "uid_mismatch"}
+    assert "foreign" not in str(result) and "old-uid" not in str(result)
+    assert sources._summarize(body, reader, False)["matching_rules"] == []
+    rows = body["data"]["result"]
+    assert result["http_status"] == "no_requests_metric"
+    rows.append(row("http_server_requests_seconds_count", status="200"))
+    assert sources._summarize(body, reader, True)["http_status"] == "no_5xx_series"
+    rows.append(row("http_server_requests_seconds_count", status="503"))
+    assert sources._summarize(body, reader, True)["http_status"] == "has_5xx_series"
+    rows.append(row("http_server_requests_seconds_count"))
+    assert sources._summarize(body, reader, True)["http_status"] == "status_incomplete"
+    body["data"]["result"][0]["value"][0] = 1799
+    with pytest.raises(review.MetricsUnavailable, match="metrics_incomplete"):
+        sources._summarize(body, reader, True)
 
 
 def test_proxy_complete_windows_use_one_query_and_preserve_low_traffic(monkeypatch, capsys):
@@ -296,3 +372,36 @@ def test_inconsistent_or_partial_scope_cannot_prove_recovery(extra):
     values = review.samples(body, LABELS)
     assert review.coverage_from_samples(values, 1800)["missing_business"] == ["p95_ms"]
     assert review.verify(values, 1800, 300)["outcome"] == "unknown"
+
+
+def test_one_cpu_snapshot_cannot_establish_business_recovery():
+    end = 1800
+    record = review.verify({"cpu_cores": {end: .086178941}}, end, None)
+    summary = review._review_metrics({}, record)
+    assert record["outcome"] == "unknown"
+    assert "cpu_cores" not in summary["metrics"]
+    assert [check["end"] for check in summary["checks"]] == [1200, 1500, 1800]
+    for check in summary["checks"]:
+        assert check["state"] == "unknown" and check["traffic_ratio"] is None
+        assert set(check["reasons"]) == {"missing_baseline", "insufficient_requests",
+                                         "missing_p95_ms", "missing_error_ratio"}
+
+
+def test_summary_preserves_zero_missing_middle_and_change_binding():
+    comparison = {"before": {"metrics": {"error_ratio": 0}}, "during": {"metrics": {"error_ratio": .03}},
+                  "recommendations": [{"id": "gc_cpu_pressure", "check": "check GC"}]}
+    events = [{"event_id": "c", "type": "incident_comparison", "result": comparison}]
+    assert review.review_summary(events)["pod_windows"]["metrics"]["error_ratio"]["before"] == 0
+    events.insert(0, {"event_id": "f", "type": "incident_feedback",
+                      "result": {"decision": "applied", "change_ref": "A-1", "comparison_id": "c",
+                                 "recommendation": "gc_cpu_pressure"}})
+    record = {"feedback_id": "f", "change_ref": "A-1", "windows": [
+        {"metrics": {"error_ratio": 0}}, {"metrics": {}}, {"metrics": {"error_ratio": .001}}],
+        "assessment": {"outcome": "unknown", "reasons": ["missing_error_ratio"]}}
+    events.insert(0, {"type": "incident_verification", "result": record})
+    summary = review.review_summary(events)
+    assert summary["pod_windows"]["metrics"]["error_ratio"]["after"] == [0, None, .001]
+    assert summary["pod_windows"]["reasons"] == ["missing_error_ratio"]
+    record["change_ref"] = "A-2"
+    summary = review.review_summary(events)
+    assert "pod" not in summary and not summary["pod_windows"]["metrics"]["error_ratio"]["after"]

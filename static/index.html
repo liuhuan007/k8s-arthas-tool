@@ -35,9 +35,9 @@ document.addEventListener('DOMContentLoaded', function() {
 </script>
 <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@300;400;500;600&family=Syne:wght@600;700;800&display=swap" rel="stylesheet">
 <script src="js/theme-init.js"></script>
-<link rel="stylesheet" href="css/app.css?v=20261126c">
-<link rel="stylesheet" href="css/components/diagnosis.css?v=20261130a">
-<link rel="stylesheet" href="css/components/diagnosis-overview.css?v=20261130a">
+<link rel="stylesheet" href="css/app.css?v=20261231p">
+<link rel="stylesheet" href="css/components/diagnosis.css?v=20261231h">
+<link rel="stylesheet" href="css/components/diagnosis-overview.css?v=20261231b">
 <link rel="stylesheet" href="css/components/toolbox-lifecycle.css?v=20261130a">
 <link rel="stylesheet" href="css/components/scheduler.css">
 
@@ -51,17 +51,18 @@ document.addEventListener('DOMContentLoaded', function() {
 <script src="js/app-terminal.js"></script>
 <script src="js/components/monitor.js"></script>
 <script src="js/components/profiler.js?v=20261229a"></script>
-<script src="js/components/sampling-history.js?v=20261230b"></script>
+<script src="js/components/sampling-history.js?v=20261230d"></script>
 <script src="js/components/filebrowser.js?v=20261228b"></script>
 <script src="js/components/clusters.js"></script>
 <script src="js/components/diagnose.js?v=20260411"></script>
-<script src="js/components/hotfix.js?v=20260503"></script>
+<script src="js/components/hotfix.js?v=20261230e"></script>
+<script src="js/components/hotfix-changes.js?v=20261231a"></script>
 <script src="js/components/multi-conn-selector.js?v=20260503"></script>
 <script>console.log('🔍 script-check: API=' + typeof API + ', safePost=' + typeof safePost + ', diagQuickTool=' + typeof window.diagQuickTool + ', diagSelectScene=' + typeof window.diagSelectScene + ', diagStart=' + typeof window.diagStart);</script>
 
 <!-- 应用入口 -->
 <script src="js/core/runtime-health.js?v=20261228b"></script>
-<script src="js/app-ui.js?v=20261230g"></script>
+<script src="js/app-ui.js?v=20261231p"></script>
 <script src="js/app.js?v=20261228b"></script>
 
 <!-- ✅ 新增: 统一状态管理 -->
@@ -120,16 +121,17 @@ document.addEventListener('DOMContentLoaded', function() {
 
 <!-- ✅ 新增: 任务中心重构版 -->
 <script src="js/components/scheduler-wizard.js"></script>
-<script src="js/components/task-center.js?v=20260606b"></script>
+<script src="js/components/task-center.js?v=20261230a"></script>
 
 <!-- ✅ 新增: 第13章 - 全局执行指示器 + 结果渲染器 + 状态管理 -->
 <script src="js/core/diagnosis-context.js?v=20260514a"></script>
 <script src="js/components/diagnosis-execution.js?v=20260514a"></script>
 <script src="js/components/diagnosis-renderer.js?v=20260514a"></script>
-<script src="js/components/diagnosis-overview.js?v=20261130a"></script>
-<script src="js/components/diagnosis-center.js?v=20261130a"></script>
-<script src="js/components/diagnosis-report.js"></script>
-<script src="js/components/agent-chat.js?v=20261229a"></script>
+<script src="js/components/diagnosis-metrics.js?v=20261231c"></script>
+<script src="js/components/diagnosis-overview.js?v=20261231h"></script>
+<script src="js/components/diagnosis-center.js?v=20261231f"></script>
+<script src="js/components/diagnosis-report.js?v=20261231k"></script>
+<script src="js/components/agent-chat.js?v=20261231v"></script>
 
 <!-- Page-aware script loader (available for future use) -->
 <script src="js/page-loader.js"></script>
@@ -264,6 +266,9 @@ document.addEventListener('DOMContentLoaded', function() {
         <button class="side-nav-item" data-nav-tab="cluster-management" onclick="navigateTo('cluster-management')">
           <span>☸</span><span>集群管理</span>
         </button>
+        <a class="side-nav-item" href="/monitoring-setup" style="text-decoration:none">
+          <span>▥</span><span>监控接入</span>
+        </a>
         <button class="side-nav-item" data-nav-tab="user-management" onclick="navigateTo('user-management')">
           <span>👥</span><span>用户管理</span>
         </button>
@@ -1078,10 +1083,11 @@ document.addEventListener('DOMContentLoaded', function() {
       <div class="hotfix-container" style="padding:20px">
         <div style="margin-bottom:20px">
           <h2 style="margin:0 0 8px 0">🔧 热修复工作台</h2>
-          <p style="color:var(--tx3);margin:0;font-size:13px">jad → 在线编辑/上传 → mc 编译 → redefine 热更新 → 验证报告</p>
+          <p style="color:var(--tx3);margin:0;font-size:13px">查看源码或上传文件 → 准备候选类 → 人工确认 → 验证与回滚</p>
         </div>
 
         <!-- 步骤 1: 查看源码 -->
+        <div id="hfTarget" role="status" style="padding:10px 12px;background:var(--bg2);color:var(--tx2);margin-bottom:12px;overflow-wrap:anywhere"></div>
         <div class="hotfix-step" style="background:var(--bg2);padding:16px;border-radius:8px;margin-bottom:16px">
           <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px">
             <h3 style="margin:0;font-size:15px">📖 步骤 1: 查看源码</h3>
@@ -1119,7 +1125,7 @@ document.addEventListener('DOMContentLoaded', function() {
           <h3 style="margin:0 0 12px 0;font-size:15px">🔨 步骤 3: 编译 (可选)</h3>
           <div style="display:flex;gap:10px">
             <button class="ib primary" onclick="hotfixCompile()" id="btnCompile" disabled>🔨 执行 mc 编译</button>
-            <button class="ib" onclick="hotfixSkipCompile()">⏭️ 跳过(已上传 .class)</button>
+            <span style="color:var(--tx3)">上传 .class 后可直接申请确认</span>
           </div>
           <pre id="hfCompileOutput" style="display:none;margin-top:12px;background:var(--bg);padding:12px;border-radius:4px;overflow-x:auto;max-height:200px;font-size:12px"></pre>
         </div>
@@ -1135,9 +1141,23 @@ document.addEventListener('DOMContentLoaded', function() {
               <li>不支持修改方法签名、字段、父类/接口、注解</li>
             </ul>
           </div>
-          <div style="display:flex;gap:10px;align-items:center">
-            <button class="ib danger" onclick="hotfixRedefine()" id="btnRedefine" disabled style="flex:1">⚡ 进入诊断并确认</button>
+          <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">
+            <button class="ib" id="btnBackupClass" disabled onclick="hotfixBackup()">备份运行中类</button>
+            <input type="file" id="hfOriginalFile" accept=".class" hidden onchange="hotfixOriginal(this)">
+            <button class="ib" id="btnOriginal" disabled onclick="document.getElementById('hfOriginalFile').click()">选择原版 .class</button>
+            <button class="ib primary" onclick="hotfixRedefine()" id="btnRedefine" disabled>打开诊断评估</button>
           </div>
+          <div role="status" id="hfCandidate" style="margin-top:8px;overflow-wrap:anywhere;color:var(--tx2)"></div>
+          <div id="hfStructure" role="status" style="margin-top:8px;white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.65;color:var(--tx2)"></div>
+          <details id="hfChanges" style="margin-top:12px;border-top:1px solid var(--ln);padding-top:10px">
+            <summary style="cursor:pointer;color:var(--a)">变更单与运行中类备份</summary>
+            <div style="display:flex;gap:10px;align-items:center;margin:10px 0;flex-wrap:wrap">
+              <button type="button" class="ib" id="hfReloadChanges">刷新记录</button>
+              <span style="color:var(--tx2)">当前连接最近 30 条 · 审核不会执行热更新</span>
+            </div>
+            <div role="status" id="hfChangeStatus"></div>
+            <div id="hfChangeList" style="max-height:410px;overflow:auto;overflow-wrap:anywhere"></div>
+          </details>
           <pre id="hfRedefineOutput" style="display:none;margin-top:12px;background:var(--bg);padding:12px;border-radius:4px;overflow-x:auto;max-height:200px;font-size:12px"></pre>
         </div>
 
@@ -1145,7 +1165,7 @@ document.addEventListener('DOMContentLoaded', function() {
         <div class="hotfix-step" style="background:var(--bg2);padding:16px;border-radius:8px">
           <h3 style="margin:0 0 12px 0;font-size:15px">✅ 步骤 5: 验证与回滚</h3>
           <div style="display:flex;gap:10px;margin-bottom:12px">
-            <button class="ib" onclick="hotfixVerify()" id="btnVerify" disabled>🔍 生成验证报告</button>
+            <button class="ib" onclick="hotfixVerify()" id="btnVerify">查看验证清单</button>
             <button class="ib" onclick="hotfixShowRollbackGuide()">🔄 回滚指引</button>
           </div>
           <div id="hfVerificationReport" style="display:none;background:var(--bg);padding:16px;border-radius:4px;max-height:500px;overflow-y:auto">
@@ -2332,7 +2352,7 @@ document.addEventListener('DOMContentLoaded', function() {
 
 <!-- 连接池 + 工作区初始化 -->
 <script src="js/components/connection-pool.js?v=20261228a"></script>
-<script src="js/components/connection-workspace.js?v=20261230a"></script>
+<script src="js/components/connection-workspace.js?v=20261231q"></script>
 <script>
 document.addEventListener('DOMContentLoaded', function() {
   // 初始化连接池和工作区

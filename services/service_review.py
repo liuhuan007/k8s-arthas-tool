@@ -100,16 +100,14 @@ def _replicas(rows, identity, target, version, start, comparison):
                 contrasts.append({"cause": cause, "metric": key, "target": current[key],
                                   "control": control[key], "pod": peers[0]["pod"]})
     if recent and other:
-        comparison["recommendations"].append({
-            "id": "release_correlation", "risk": "read_only", "requires_human_review": True,
-            "verification": review.verification_plan(),
-            "check": "核对近 30 分钟发布差异、路由分流及新旧版本请求结构。时间相关性不能单独证明发布导致故障。"})
+        comparison["recommendations"].append(review.recommendation(
+            "release_correlation", "核对近 30 分钟发布差异、路由分流及新旧版本请求结构。时间相关性不能单独证明发布导致故障。"))
         signals.append("release_correlation")
     return {"version": version, "release_at": release, "recent_release": recent,
             "healthy_count": len(peers), "controls": controls, "signals": signals, "contrasts": contrasts}
 
 
-def enrich(comparison, target, start, database, user_id):
+def enrich(comparison, target, start):
     try:
         binding = review.fetch_matrix(target, ("replica_" + RELEASE,), start, 1,
                                       lambda body: _identify(body, target, start))
@@ -127,7 +125,6 @@ def enrich(comparison, target, start, database, user_id):
 
         service = review.fetch_matrix(identity, SERVICE + REPLICAS, start + 300, 10, parse)
         comparison["service"] = service
-        service["cases"] = matching_cases(database, user_id, identity, service["signals"])
     except review.MetricsUnavailable as exc:
         comparison["service"] = {"error": str(exc)}
 
@@ -149,29 +146,110 @@ def verification(service, end):
             "assessment": review.assess_change(service, result)}
 
 
-def matching_cases(database, user_id, identity, signals):
-    if not signals:
-        return []
-    return database.fetch_all(
-        """SELECT json_extract(e.payload_json,'$.cause') AS cause,
-                  json_extract(e.payload_json,'$.change_ref') AS change_ref,
-                  json_extract(e.payload_json,'$.observed_at') AS observed_at
+def _case_evidence(previous, current, pod):
+    """Compare recorded decisions; never infer a negative from a missing window."""
+    old = {item["id"]: item for item in previous.get("candidates", [])}
+    new = {item["id"]: item for item in current.get("candidates", [])}
+    groups = {"shared": [], "current_only": [], "previous_only": [], "uncertain": []}
+    fields = {"cpu_cores", "requests_per_minute"}
+    for key in dict.fromkeys(current["service"]["signals"] + previous["service"].get("signals", [])):
+        a, b = old.get(key, {}), new.get(key, {})
+        if key == "release_correlation":
+            # Without a healthy alternate version no negative conclusion is possible.
+            shared = all(key in c["service"].get("signals", []) for c in (previous, current))
+            groups["shared" if shared else "uncertain"].append(key)
+            continue
+        fields.update(a.get("metrics", []))
+        fields.update(b.get("metrics", []))
+        states = (a.get("state"), b.get("state"))
+        group = {("signal", "signal"): "shared", ("signal", "not_observed"): "previous_only",
+                 ("not_observed", "signal"): "current_only"}.get(states, "uncertain")
+        groups[group].append(key)
+
+    def pair(record, key):
+        return [record.get(w, {}).get("metrics", {}).get(key) for w in ("before", "during")]
+
+    rows = []
+    for key in review.METRICS:
+        if key in fields:
+            after = pod.get("metrics", {}).get(key, {}).get("after", [])
+            rows.append({"key": key, "previous": pair(previous, key), "current": pair(current, key),
+                         "last": after[-1] if after else None})
+    return {**groups, "pod": rows, "pod_outcome": pod.get("outcome"),
+            "service": [{"key": k, "previous": pair(previous["service"], k),
+                         "current": pair(current["service"], k)} for k in SLIS]}
+
+
+def attach_cases(database, user_id, session_id, comparison):
+    """Derive references at read time so a later relapse can withdraw a case."""
+    service = comparison.get("service")
+    if not service or not service.get("identity"):
+        return
+    service["cases"] = []
+    service["withdrawn_cases"] = []
+    identity = service["identity"]
+    version = service.get("version")
+    if (not service.get("signals") or not version
+            or version.lower() in {"unknown", "none", "null", "latest", "undefined"}):
+        return
+    rows = database.fetch_all(
+        """WITH matched AS (
+           SELECT c.id AS comparison_id, f.id AS feedback_id, e.sequence_no AS confirmed,
+                  json_extract(e.payload_json,'$.cause') AS cause,
+                  json_extract(f.payload_json,'$.change_kind') AS change_kind,
+                  json_extract(f.payload_json,'$.change_ref') AS change_ref,
+                  json_extract(e.payload_json,'$.observed_at') AS observed_at,
+                  json_extract(v.payload_json,'$.assessment.metrics.requests_per_minute') AS rpm,
+                  json_extract(v.payload_json,'$.assessment.metrics.p95_ms') AS p95,
+                  json_extract(v.payload_json,'$.assessment.metrics.error_ratio') AS errors,
+                  (SELECT x.event_type FROM agent_events x
+                   WHERE x.session_id=e.session_id AND x.sequence_no>e.sequence_no
+                     AND json_extract(x.payload_json,'$.feedback_id')=f.id
+                     AND ((x.event_type='service_verification'
+                           AND json_extract(x.payload_json,'$.outcome') IN ('relapsed','not_recovered'))
+                       OR (x.event_type='incident_verification'
+                           AND EXISTS (SELECT 1 FROM json_each(x.payload_json,'$.assessment.signal_states')
+                                       WHERE value='signal')))
+                   ORDER BY x.sequence_no DESC LIMIT 1) AS withdrawn
            FROM agent_events e JOIN agent_sessions s ON e.session_id=s.id
-           WHERE s.user_id=? AND e.event_type='incident_cause'
+           JOIN agent_events f ON f.id=json_extract(e.payload_json,'$.feedback_id')
+                AND f.session_id=e.session_id AND f.event_type='incident_feedback'
+           JOIN agent_events c ON c.id=json_extract(f.payload_json,'$.comparison_id')
+                AND c.session_id=e.session_id AND c.event_type='incident_comparison'
+           JOIN agent_events v ON v.id=json_extract(e.payload_json,'$.verification_id')
+                AND v.session_id=e.session_id AND v.event_type='service_verification'
+           WHERE s.user_id=? AND e.event_type='incident_cause' AND e.session_id<>?
+             AND json_extract(e.payload_json,'$.alert_event_id')<>?
+             AND json_extract(e.payload_json,'$.observed_at')<?
+             AND json_extract(f.payload_json,'$.decision')='applied'
+             AND json_extract(v.payload_json,'$.feedback_id')=f.id
+             AND json_extract(v.payload_json,'$.outcome')='recovered'
+             AND json_extract(c.payload_json,'$.service.version')=?
              AND json_extract(e.payload_json,'$.identity.cluster')=?
              AND json_extract(e.payload_json,'$.identity.namespace')=?
              AND json_extract(e.payload_json,'$.identity.service_uid')=?
              AND json_extract(e.payload_json,'$.identity.service')=?
              AND json_extract(e.payload_json,'$.cause') IN (SELECT value FROM json_each(?))
-             AND NOT EXISTS (
-                 SELECT 1 FROM agent_events v
-                 WHERE v.session_id=e.session_id AND v.sequence_no>e.sequence_no
-                   AND json_extract(v.payload_json,'$.feedback_id')=json_extract(e.payload_json,'$.feedback_id')
-                   AND ((v.event_type='service_verification'
-                         AND json_extract(v.payload_json,'$.outcome') IN ('relapsed','not_recovered'))
-                     OR (v.event_type='incident_verification'
-                         AND EXISTS (SELECT 1 FROM json_each(v.payload_json,'$.assessment.signal_states')
-                                     WHERE value='signal'))))
-           ORDER BY observed_at DESC LIMIT 3""",
-        (user_id, identity["cluster"], identity["namespace"], identity["service_uid"],
-         identity["service"], json.dumps(signals)))
+         ), ranked AS (
+           SELECT *, ROW_NUMBER() OVER (PARTITION BY withdrawn IS NULL ORDER BY observed_at DESC) AS pos
+           FROM matched
+          ) SELECT r.*, c.payload_json AS previous,
+                  (SELECT json_extract(p.payload_json,'$.assessment') FROM agent_events p
+                   WHERE p.session_id=c.session_id AND p.event_type='incident_verification'
+                     AND p.sequence_no<r.confirmed AND json_extract(p.payload_json,'$.feedback_id')=r.feedback_id
+                   ORDER BY p.sequence_no DESC LIMIT 1) AS pod
+           FROM ranked r JOIN agent_events c ON c.id=r.comparison_id WHERE pos<=3 ORDER BY pos""",
+        (user_id, session_id, comparison["alert_event_id"], comparison["during"]["start"], version,
+         identity["cluster"], identity["namespace"], identity["service_uid"], identity["service"],
+         json.dumps(service["signals"])))
+    for row in rows:
+        case = {k: row[k] for k in ("cause", "change_kind", "change_ref", "observed_at")}
+        if row["withdrawn"]:
+            service["withdrawn_cases"].append({**case, "reason": row["withdrawn"]})
+        else:
+            case["metrics"] = {key: json.loads(row[col]) for key, col in
+                               (("p95_ms", "p95"), ("error_ratio", "errors"),
+                                ("requests_per_minute", "rpm")) if row[col]}
+            case["evidence"] = _case_evidence(json.loads(row["previous"]), comparison,
+                                              json.loads(row["pod"] or "{}"))
+            service["cases"].append(case)

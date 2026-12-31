@@ -51,11 +51,11 @@
     } else if (section === 'overview') {
       if (typeof window.renderDiagnosisOperationsOverview === 'function') {
         _overviewController = await window.renderDiagnosisOperationsOverview('diagnosisOverviewMount', {
-          onOpenSession: async function (sessionId) {
+          onOpenSession: async function (sessionId, reportId) {
             if (!sessionId) return;
             dcSwitchSection('agent');
             if (window.DiagnosisAgentWorkbench && typeof window.DiagnosisAgentWorkbench.switchSession === 'function') {
-              await window.DiagnosisAgentWorkbench.switchSession(sessionId);
+              await window.DiagnosisAgentWorkbench.switchSession(sessionId, reportId);
             }
           }
         });

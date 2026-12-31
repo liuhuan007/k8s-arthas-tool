@@ -93,16 +93,7 @@ def _observe(db, store, row, now, stop):
     result = service_review.verification(service, slot - 60)
     if (stop and stop.is_set()) or not _authorized(db, store, sid, owner, feedback):
         return
-    prior = db.fetch_one(
-        """SELECT id, json_extract(payload_json,'$.outcome') AS outcome FROM agent_events
-           WHERE session_id=? AND event_type='service_verification'
-             AND json_extract(payload_json,'$.feedback_id')=?
-             AND json_extract(payload_json,'$.slot') BETWEEN ? AND ?
-             AND json_extract(payload_json,'$.outcome')!='unknown'
-           ORDER BY sequence_no DESC LIMIT 1""", (sid, fid, slot - 1800, slot - 1))
-    if prior and prior["outcome"] == "recovered" and result["outcome"] == "not_recovered":
-        result.update(outcome="relapsed", prior_recovery_id=prior["id"])
-        result["assessment"]["outcome"] = "relapsed"
+    review.mark_relapse(db, sid, fid, "service_verification", slot, result)
     result.update(comparison_id=feedback["comparison_id"], change_ref=feedback["change_ref"])
     result.update(observed_at=now, slot=slot, feedback_id=fid, alert_event_id=feedback["alert_event_id"])
     try:

@@ -10,7 +10,7 @@ from typing import Any, Mapping
 from .contracts import (
     AgentEvent,
     CPU_EVIDENCE_TYPES,
-    CPU_STEP_EVIDENCE_TYPES,
+    JVM_STEP_EVIDENCE_TYPES,
     CorrelationResult,
     CorrelationStatement,
     DiagnosisPlan,
@@ -405,7 +405,7 @@ def load_evidence(
                 raise ReportContextError("corrupt_evidence_scope")
             if item.role_key != str(step.role_key) or item.hypothesis_id != str(step.hypothesis_id):
                 raise ReportContextError("corrupt_evidence_anchor")
-            expected_cpu_type = CPU_STEP_EVIDENCE_TYPES.get(item.plan_step_id)
+            expected_cpu_type = JVM_STEP_EVIDENCE_TYPES.get(item.plan_step_id)
             if expected_cpu_type and item.evidence_type != expected_cpu_type:
                 raise ReportContextError("corrupt_evidence_anchor")
             evidence.append(item)

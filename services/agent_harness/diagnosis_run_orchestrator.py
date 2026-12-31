@@ -79,6 +79,7 @@ class DiagnosisRunOrchestrator:
         trigger: str = "start",
         selected_role_key: Optional[str] = None,
         replan_evidence_ids: tuple[str, ...] = (),
+        retry_sequence: Optional[int] = None,
     ) -> DiagnosisRunState:
         trigger_name = str(trigger or "").strip().lower()
         if trigger_name not in RUN_TRIGGERS:
@@ -153,6 +154,7 @@ class DiagnosisRunOrchestrator:
                 session_id,
                 int(user_id),
                 retry_failed=trigger_name == "retry_failed",
+                **({"retry_sequence": retry_sequence} if retry_sequence is not None else {}),
             )
             _, events, plan_event, persisted_plan = load_current_plan(
                 self._session_store,
