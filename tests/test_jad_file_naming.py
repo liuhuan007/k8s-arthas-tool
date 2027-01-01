@@ -1,84 +1,71 @@
-#!/usr/bin/env python3
-"""
-测试 JAD 文件命名使用实际类名
-
-验证:
-1. JAD 保存的文件名从类名提取 (如 JacksonRedisSerializer.java)
-2. 不再使用固定的 jad.java
-"""
-import unittest
-import re
+"""Behavioral contract for actual JAD artifact names and revision isolation."""
+import hashlib
 from pathlib import Path
+from unittest.mock import Mock
+
+import pytest
+
+from services.hotfix_service import HotfixService
 
 
-class TestJadFileNaming(unittest.TestCase):
-    """测试 JAD 文件命名"""
-
-    def setUp(self):
-        self.root = Path(__file__).resolve().parents[1]
-        self.hotfix_service_py = (self.root / 'services' / 'hotfix_service.py').read_text(encoding='utf-8')
-
-    def test_jad_uses_simple_class_name(self):
-        """测试 JAD 使用简单类名作为文件名"""
-        # 应该从类名提取简单类名
-        self.assertIn("simple_class_name = class_name.split('.')[-1]", self.hotfix_service_py,
-                     "❌ 应该从完整类名提取简单类名")
-        
-        # 应该使用简单类名作为文件名
-        self.assertIn('f"{simple_class_name}.java"', self.hotfix_service_py,
-                     "❌ 应该使用简单类名作为文件名")
-
-    def test_jad_not_using_fixed_name(self):
-        """测试 JAD 不再使用固定的 jad.java"""
-        # 不应该有固定的 "jad.java"
-        if 'artifact_dir / "jad.java"' in self.hotfix_service_py:
-            self.fail("❌ 仍在使用固定的 jad.java 文件名")
-
-    def test_jad_file_naming_logic(self):
-        """测试 JAD 文件命名逻辑"""
-        # 应该提取简单类名
-        self.assertIn("class_name.split('.')[-1]", self.hotfix_service_py,
-                     "❌ 应该使用 split('.')[-1] 提取简单类名")
-        
-        # 应该使用 f-string 构建文件名
-        self.assertIn('f"{simple_class_name}.java"', self.hotfix_service_py,
-                     "❌ 应该使用 f-string 构建文件名")
-
-    def test_example_class_name_extraction(self):
-        """测试类名提取逻辑 (模拟)"""
-        # 模拟类名提取
-        test_cases = [
-            ("com.seeyon.boot.starter.cache.JacksonRedisSerializer", "JacksonRedisSerializer.java"),
-            ("com.example.UserService", "UserService.java"),
-            ("org.apache.commons.lang3.StringUtils", "StringUtils.java"),
-            ("SimpleClass", "SimpleClass.java"),
-        ]
-        
-        for full_name, expected_file in test_cases:
-            simple_name = full_name.split('.')[-1]
-            actual_file = f"{simple_name}.java"
-            self.assertEqual(actual_file, expected_file,
-                           f"❌ 类名 {full_name} 应该提取为 {expected_file}, 实际为 {actual_file}")
-
-    def test_complete_jad_naming_flow(self):
-        """测试完整的 JAD 文件命名流程"""
-        issues = []
-        
-        # 1. 应该提取简单类名
-        if "simple_class_name = class_name.split('.')[-1]" not in self.hotfix_service_py:
-            issues.append("❌ 未提取简单类名")
-        
-        # 2. 应该使用简单类名作为文件名
-        if 'f"{simple_class_name}.java"' not in self.hotfix_service_py:
-            issues.append("❌ 未使用简单类名作为文件名")
-        
-        # 3. 不应该使用固定的 jad.java
-        if 'artifact_dir / "jad.java"' in self.hotfix_service_py:
-            issues.append("❌ 仍在使用固定的 jad.java")
-        
-        if issues:
-            self.fail("JAD 文件命名流程存在问题:\n" + "\n".join(issues))
+CONNECTION = "qa/orders/pod-a"
 
 
-if __name__ == '__main__':
-    unittest.main()
+def _jad_response(source):
+    return {"state": "SUCCEEDED", "body": {"results": [
+        {"type": "status", "statusCode": 0}, {"source": source},
+    ]}}
+
+
+@pytest.mark.parametrize("class_name,filename", [
+    ("com.seeyon.boot.starter.cache.JacksonRedisSerializer", "JacksonRedisSerializer.java"),
+    ("com.example.UserService", "UserService.java"),
+    ("org.apache.commons.lang3.StringUtils", "StringUtils.java"),
+    ("SimpleClass", "SimpleClass.java"),
+])
+def test_jad_uses_actual_simple_class_name_and_utf8_bytes(tmp_path, class_name, filename):
+    service = HotfixService(str(tmp_path))
+    conn = Mock()
+    source = "// 中文注释\nclass " + filename.removesuffix(".java") + " {}"
+    conn.http_client.exec_once.return_value = _jad_response(source)
+
+    result = service.execute_jad(conn, class_name, CONNECTION, 1)
+
+    assert result["ok"], result
+    artifact = Path(result["artifact_path"])
+    assert artifact.name == filename and artifact.name != "jad.java"
+    assert artifact.is_relative_to(tmp_path / CONNECTION)
+    assert artifact.read_bytes() == source.encode("utf-8")
+    assert result["sha256"] == hashlib.sha256(source.encode()).hexdigest()
+    assert result["class_name"] == class_name and result["source_code"] == source
+    conn.http_client.exec_once.assert_called_once_with("jad --source-only " + class_name)
+
+
+def test_same_simple_name_does_not_overwrite_other_revision(tmp_path):
+    service = HotfixService(str(tmp_path))
+    conn = Mock()
+    conn.http_client.exec_once.side_effect = [
+        _jad_response("package one; class Demo {}"),
+        _jad_response("package two; class Demo {}"),
+    ]
+
+    first = service.execute_jad(conn, "one.Demo", CONNECTION, 1)
+    second = service.execute_jad(conn, "two.Demo", CONNECTION, 1)
+
+    assert first["ok"] and second["ok"]
+    a, b = Path(first["artifact_path"]), Path(second["artifact_path"])
+    assert a.name == b.name == "Demo.java" and a != b
+    assert a.read_text(encoding="utf-8") == "package one; class Demo {}"
+    assert b.read_text(encoding="utf-8") == "package two; class Demo {}"
+    assert not list(tmp_path.rglob("jad.java"))
+
+
+@pytest.mark.parametrize("class_name", ["qa.*", "qa.Demo;version", "../Demo"])
+def test_invalid_class_does_not_send_jad_or_create_artifact(tmp_path, class_name):
+    service = HotfixService(str(tmp_path))
+    conn = Mock()
+
+    result = service.execute_jad(conn, class_name, CONNECTION, 1)
+
+    assert not result["ok"] and not list(tmp_path.rglob("*.java"))
+    conn.http_client.exec_once.assert_not_called()

@@ -1,143 +1,111 @@
-#!/usr/bin/env python3
-"""
-测试 MC 编译文件上传修复
+"""Exercise the actual MC transfer through the already-configured connection.
 
-验证:
-1. 不创建 KubectlExecutor (避免 kubeconfig 错误)
-2. 使用正确的属性名 pod_conn (而非 pod_connection)
-3. 直接从 pod_conn.target 获取 container
+The old source-string contract required a duplicate kubectl command builder and
+cluster-config reread in HotfixService. The governed service instead uses the
+connection's executor. These tests validate the command arguments and byte
+integrity at that real boundary, with subprocess and Arthas fixture responses.
 """
-import unittest
+import hashlib
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import pytest
+
+from backend import app_context
+from services.hotfix_service import HotfixService
+from tests.test_hotfix_candidate import BYTECODE, response
 
 
-class TestMcUploadFix(unittest.TestCase):
-    """测试 MC 编译文件上传修复"""
-
-    def setUp(self):
-        self.root = Path(__file__).resolve().parents[1]
-        self.hotfix_service = (self.root / 'services' / 'hotfix_service.py').read_text(encoding='utf-8')
-
-    def test_no_kubectl_executor_init(self):
-        """测试不创建 KubectlExecutor 实例"""
-        # 不应有 executor = KubectlExecutor()
-        self.assertNotIn('executor = KubectlExecutor()', self.hotfix_service,
-                        "❌ 不应创建 KubectlExecutor 实例")
-        
-        # 不应有 KubectlExecutor() 调用
-        self.assertNotIn('KubectlExecutor()', self.hotfix_service,
-                        "❌ 不应调用 KubectlExecutor()")
-
-    def test_uses_correct_attribute_pod_conn(self):
-        """测试使用正确的属性名 pod_conn"""
-        # 应使用 pod_conn 而非 pod_connection
-        self.assertIn('connection.pod_conn', self.hotfix_service,
-                     "❌ 应使用 connection.pod_conn")
-        
-        # 不应使用 pod_connection
-        self.assertNotIn('connection.pod_connection', self.hotfix_service,
-                        "❌ 不应使用 connection.pod_connection")
-
-    def test_gets_container_from_target(self):
-        """测试从 target 获取 container"""
-        # 应从 pod_conn.target 获取 container
-        self.assertIn('pod_conn.target.container', self.hotfix_service,
-                     " 应从 pod_conn.target.container 获取容器名")
-        
-    def test_looks_up_context_from_clusters_json(self):
-        """测试从 clusters.json 查找实际的 kubectl context"""
-        # 应读取 clusters.json
-        self.assertIn('clusters.json', self.hotfix_service,
-                     " 应读取 clusters.json 文件")
-            
-        # 应使用 cluster.get('context') 获取实际 context
-        self.assertIn("cluster.get('context'", self.hotfix_service,
-                     " 应使用 cluster.get('context') 获取实际 context")
-            
-        # 应有日志输出 context 映射
-        self.assertIn('找到集群 context', self.hotfix_service,
-                     " 应有日志输出 context 映射关系")
-            
-        # ✅ 应获取 kubeconfig 文件路径
-        self.assertIn("cluster.get('kubeconfig'", self.hotfix_service,
-                     " 应获取 kubeconfig 文件路径")
-            
-        # 应使用 --kubeconfig 参数
-        self.assertIn("['--kubeconfig', kubeconfig_path]", self.hotfix_service,
-                     " 应使用 --kubeconfig 参数")
-
-    def test_direct_kubectl_cp_usage(self):
-        """测试直接使用 kubectl cp 命令"""
-        # 应有 subprocess.run 直接执行 kubectl cp
-        self.assertIn("subprocess.run(", self.hotfix_service,
-                     " 应直接使用 subprocess.run 执行 kubectl cp")
-            
-        # 应有 kubectl cp 命令构建
-        self.assertIn("cp_cmd = ['kubectl', 'cp']", self.hotfix_service,
-                     " 应构建 kubectl cp 命令")
-            
-        # 应有 namespace 参数
-        self.assertIn("cp_cmd.extend(['-n', namespace])", self.hotfix_service,
-                     " 应添加 -n namespace 参数")
-            
-        # 不应在 Pod 名称中包含 namespace
-        self.assertNotIn("namespace}/{pod_name}", self.hotfix_service,
-                        " 不应在 Pod 名称中包含 namespace")
-        
-    def test_uses_utf8_encoding(self):
-        """测试使用 UTF-8 编码避免 Windows GBK 错误"""
-        # 应指定 encoding='utf-8'
-        self.assertIn("encoding='utf-8'", self.hotfix_service,
-                     " 应指定 UTF-8 编码避免 Windows GBK 错误")
-
-    def test_no_kubeconfig_error(self):
-        """测试不会触发 kubeconfig 错误"""
-        # 不应有 KubectlExecutor 初始化 (会导致 kubeconfig 错误)
-        if 'KubectlExecutor()' in self.hotfix_service:
-            self.fail("❌ 仍在使用 KubectlExecutor(),会导致 kubeconfig 错误")
-
-    def test_complete_upload_flow(self):
-        """测试完整的文件上传流程"""
-        issues = []
-        
-        # 1. 不创建 KubectlExecutor
-        if 'KubectlExecutor()' in self.hotfix_service:
-            issues.append("❌ 创建了 KubectlExecutor 实例")
-        
-        # 2. 使用正确的属性名
-        if 'connection.pod_connection' in self.hotfix_service:
-            issues.append("❌ 使用了错误的属性名 pod_connection")
-        
-        # 3. 从 target 获取 container
-        if 'pod_conn.target.container' not in self.hotfix_service:
-            issues.append("❌ 未从 pod_conn.target.container 获取容器名")
-        
-        # 4. 直接使用 subprocess
-        if 'subprocess.run(' not in self.hotfix_service:
-            issues.append("❌ 未使用 subprocess.run 执行命令")
-        
-        # 5. 使用 UTF-8 编码
-        if "encoding='utf-8'" not in self.hotfix_service:
-            issues.append("❌ 未指定 UTF-8 编码,会导致 Windows GBK 错误")
-        
-        # 6. 从 clusters.json 查找 context
-        if 'clusters.json' not in self.hotfix_service:
-            issues.append("❌ 未从 clusters.json 查找实际的 kubectl context")
-        
-        if 'cluster.get' not in self.hotfix_service:
-            issues.append("❌ 未使用 cluster.get('context') 获取实际 context")
-        
-        # 7. 使用 namespace 参数
-        if "['-n', namespace]" not in self.hotfix_service:
-            issues.append("❌ 未添加 -n namespace 参数")
-        
-        # 8. 不应在 Pod 名称中包含 namespace
-        if 'namespace}/{pod_name}' in self.hotfix_service:
-            issues.append("❌ 在 Pod 名称中包含了 namespace (应使用 -n 参数)")
-        
-        if issues:
-            self.fail("文件上传流程存在问题:\n" + "\n".join(issues))
+CONNECTION = "qa/orders/orders-1"
+SOURCE = "// 中文注释\npackage qa; public class Demo {}".encode("utf-8")
 
 
-if __name__ == '__main__':
-    unittest.main()
+@pytest.mark.parametrize("fault", [None, "upload_failed", "digest_mismatch"])
+def test_compile_uses_configured_connection_executor_and_exact_source_bytes(tmp_path, monkeypatch, fault):
+    kubeconfig = str(tmp_path / "fixture-kubeconfig")
+    load = Mock(return_value=[
+        {"name": "wrong", "kubeconfig": "wrong-config", "context": "wrong-context"},
+        {"name": "qa", "kubeconfig": kubeconfig, "context": "actual-context"},
+    ])
+    monkeypatch.setattr(app_context, "load_clusters", load)
+    executor, error = app_context.make_runner("qa")
+    assert executor is not None and not error
+    # If compilation tries to reconstruct a runner after the connection was
+    # established, fail before any unexpected command is executed.
+    load.side_effect = AssertionError("do not reload cluster configuration during MC")
+    conn = Mock()
+    conn.executor = executor
+    conn.target = SimpleNamespace(namespace="orders", pod_name="orders-1", container="app")
+    conn.profiler_identity.return_value = {"pod_uid": "uid", "pid": 11, "start_ticks": 10}
+    conn.matches_profiler_identity.return_value = True
+    info = {"classInfo": {"name": "qa.Demo", "classLoaderHash": "abc1"}}
+    conn.http_client.exec_once.side_effect = [
+        response(info), response({"type": "status", "statusCode": 0}), response(info),
+    ]
+    uploads = []
+    remote_calls = []
+
+    def transfer(command, capture_output, timeout):
+        assert capture_output and timeout == 180
+        assert command[:6] == ["kubectl", "--kubeconfig", kubeconfig, "--context", "actual-context", "cp"]
+        assert Path(command[6]).read_bytes() == SOURCE
+        assert command[7].startswith("orders-1:/tmp/arthas-mc-") and command[7].endswith("/Demo.java")
+        assert command[8:] == ["-n", "orders", "-c", "app"]
+        uploads.append(command)
+        return SimpleNamespace(returncode=int(fault == "upload_failed"),
+                               stdout="已上传".encode("utf-8"), stderr=b"")
+
+    def execute(ns, pod, container, command, **kwargs):
+        assert (ns, pod, container) == ("orders", "orders-1", "app")
+        remote_calls.append(command)
+        if command.startswith("find "):
+            return 0, command.split()[1] + "/qa/Demo.class", ""
+        if command.startswith("wc "):
+            return 0, str(len(BYTECODE)), ""
+        if command.startswith("sha256sum "):
+            data = SOURCE if command.endswith(".java") else BYTECODE
+            if fault == "digest_mismatch" and command.endswith(".java"):
+                data = b"wrong source"
+            return 0, hashlib.sha256(data).hexdigest(), ""
+        return 0, "", ""
+
+    def download(ns, pod, container, remote, local):
+        assert (ns, pod, container) == ("orders", "orders-1", "app")
+        assert remote.endswith("/qa/Demo.class")
+        Path(local).write_bytes(BYTECODE)
+        return 0, "", ""
+
+    monkeypatch.setattr("subprocess.run", transfer)
+    monkeypatch.setattr(executor, "exec_pod", execute)
+    monkeypatch.setattr(executor, "cp_from_pod", download)
+    service = HotfixService(str(tmp_path / "managed"))
+    source = service.upload_file(CONNECTION, SOURCE, "Demo.java", 1)
+    result = service.execute_mc(conn, source["file_path"], CONNECTION, 1,
+                                source_sha256=source["sha256"], expected_class_name="qa.Demo")
+
+    assert load.call_count == 1 and len(uploads) == 1
+    remote_dir = uploads[0][7].split(":", 1)[1].rsplit("/", 1)[0]
+    assert remote_calls[-1] == "rm -rf -- " + remote_dir
+    if fault:
+        assert not result["ok"] and not result.get("class_file")
+        assert not list(service.output_base.rglob("*.class"))
+        assert conn.http_client.exec_once.call_count == 1  # SC only, never mc
+    else:
+        assert result["ok"], result
+        assert Path(result["class_file_path"]).read_bytes() == BYTECODE
+        assert result["sha256"] == hashlib.sha256(BYTECODE).hexdigest()
+        command = conn.http_client.exec_once.call_args_list[1].args[0]
+        assert command.startswith("mc -c abc1 -d /tmp/arthas-mc-") and command.endswith("/Demo.java")
+
+
+def test_configured_executor_decodes_utf8_for_transfer_errors(tmp_path, monkeypatch):
+    from backend.core.kubectl import KubectlExecutor
+    file_path = tmp_path / "Demo.java"
+    file_path.write_bytes(SOURCE)
+    error = "容器文件传输失败"
+    monkeypatch.setattr("subprocess.run", lambda *args, **kwargs: SimpleNamespace(
+        returncode=1, stdout=b"", stderr=error.encode("utf-8"),
+    ))
+    executor = KubectlExecutor("fixture-kubeconfig", "fixture-context")
+    assert executor.cp_to_pod("orders", "orders-1", "app", str(file_path), "/tmp/Demo.java") == (1, "", error)
