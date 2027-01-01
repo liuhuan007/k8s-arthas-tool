@@ -55,7 +55,6 @@ const ConnectionStore = {
       autoReconnect: false,
       tab: 'monitor',
       pmTab: 'ov',
-      sampSt: null,
       viewMode: 'compact',
       lastUsed: Date.now(),
       lastHb: 0,
@@ -166,7 +165,7 @@ const ConnectionStore = {
       const raw = localStorage.getItem('k8s_pool');
       if (!raw) return;
       const data = JSON.parse(raw);
-      this._state.connections = (data.connections || []).map(c => ({
+      this._state.connections = (data.connections || []).map(({sampSt, ...c}) => ({
         ...c,
         state: ConnectionState.DISCONNECTED,
         level: 'disconnected',
@@ -175,7 +174,6 @@ const ConnectionStore = {
         autoReconnect: c.autoReconnect ?? false,
         tab: c.tab || 'monitor',
         pmTab: c.pmTab || 'ov',
-        sampSt: null,
         viewMode: c.viewMode || 'compact',
         lastUsed: c.lastUsed || Date.now(),
         lastHb: 0,

@@ -153,12 +153,14 @@ class TestDiagnosisCenterIntegration:
     """T04: Profiler 已迁移到独立 profiler 页面"""
 
     def test_has_profiler_dialog(self):
-        src = _read('static/js/components/profiler.js')
-        assert 'Profiler' in src or 'profiler' in src
+        src = _read('static/js/app-ui.js')
+        assert 'async function pfStart()' in src
+        assert 'async function requestProfilerStart(' in src
 
     def test_has_show_profiler_dialog(self):
-        src = _read('static/js/components/profiler.js')
-        assert 'profiler' in src.lower()
+        html = _read('static/index.html')
+        assert 'onclick="pfStart()"' in html
+        assert 'components/profiler.js' not in html
 
 
 # ── T05: Agent Chat 接入 ──────────────────────────────────────────────

@@ -1658,7 +1658,7 @@ def get_profile_status(task_id: str):
     """获取任务状态 + 关联日志（供前端轮询使用）"""
     from services.profiler_service import get_profiler_service
 
-    _, denied = checked_task(task_id)
+    bound, denied = checked_task(task_id)
     if denied:
         return denied
     svc = get_profiler_service()
@@ -1667,6 +1667,15 @@ def get_profile_status(task_id: str):
         return jsonify({"error": result.get('message', '任务不存在'), "status": "failed"}), 404
 
     task = result['task']
+    if task.get("id") != task_id or task.get("connection_id") != bound.get("connection_id"):
+        return jsonify(error="采样任务绑定已变化，请刷新"), 409
+    current, denied = checked_task(task_id)
+    if denied:
+        return denied
+    if (current.get("connection_id") != task.get("connection_id")
+            or (current.get("run_id") or "") != (task.get("run_id") or "")
+            or svc.public_status(current) != task.get("status")):
+        return jsonify(error="采样任务状态或绑定已变化，请刷新"), 409
     logs = []
     workflow_logs = task.get('workflow_logs') or []
     if workflow_logs:
@@ -1688,10 +1697,26 @@ def get_profile_status(task_id: str):
         }]
 
     output_file = None
-    if task.get('output_path'):
-        output_file = Path(task['output_path']).name or task['output_path']
+    if task["status"] == "completed":
+        row = db.fetch_one(ARTIFACT_QUERY + " WHERE pt.id = ?", (task_id,))
+        if not row or not ProfilerAccess(current_user).allows(row):
+            return jsonify(error="采样任务不可访问"), 403
+        if (row["connection_id"] != task["connection_id"] or row["status"] != "completed"
+                or (row.get("run_id") or "") != (task.get("run_id") or "")
+                or row["output_path"] != task.get("output_path")):
+            return jsonify(error="采样任务状态或绑定已变化，请刷新"), 409
+        try:
+            path = artifact_path(OUTPUT_DIR, row)
+        except ValueError:
+            path = None
+        # Existence and recorded binding only; actual download still verifies
+        # the publication receipt and integrity rather than hashing on every poll.
+        if path:
+            output_file = path.name
 
-    return jsonify({
+    response = jsonify({
+        "task_id": task["id"],
+        "connection_id": task["connection_id"],
         "status": task['status'],
         "recovery_required": task.get("recovery_required", False),
         "type": task.get('type', ''),
@@ -1706,6 +1731,8 @@ def get_profile_status(task_id: str):
         "created_at": task.get('created_at', ''),
         "updated_at": task.get('updated_at', ''),
     })
+    response.headers["Cache-Control"] = "private, no-store"
+    return response
 
 
 @app.route('/api/profile/status', methods=['POST'])
@@ -1801,6 +1828,7 @@ def get_profiler_logs(connection_id):
     )
     tasks = [row for row in rows if access.allows(row)]
     return jsonify({
+        "connection_id": connection_id,
         "tasks": tasks or [],
         "count": len(tasks) if tasks else 0,
     })

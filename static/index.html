@@ -50,7 +50,6 @@ document.addEventListener('DOMContentLoaded', function() {
 <script src="js/components/connections.js?v=20260411i"></script>
 <script src="js/app-terminal.js"></script>
 <script src="js/components/monitor.js"></script>
-<script src="js/components/profiler.js?v=20261229a"></script>
 <script src="js/components/sampling-history.js?v=20261230d"></script>
 <script src="js/components/filebrowser.js?v=20261228b"></script>
 <script src="js/components/pod-file-browser.js?v=20270101a"></script>
@@ -1357,6 +1356,7 @@ document.addEventListener('DOMContentLoaded', function() {
               <span><span style="color:var(--tx3)">进度:</span> <span id="pfInfoProgress" style="color:var(--a);font-weight:600">-</span></span>
               <span><span style="color:var(--tx3)">状态:</span> <span id="pfInfoStatus" role="status">-</span></span>
               <button type="button" id="pfStopBtn" class="ib" style="display:none;color:var(--a5)" onclick="pfStop()">中断采样</button>
+              <button type="button" id="pfRetryStatusBtn" class="ib" style="display:none" onclick="pfRetryStatus()">重新核实</button>
               <button type="button" id="pfRecoveryBtn" class="ib" style="display:none" onclick="openSamplingHistory()">查看采样历史</button>
               <span id="pfInfoDownloadWrap" style="display:none"><button id="pfInfoDownloadBtn" class="btn btn-dl" style="padding:3px 10px;font-size:11px;cursor:pointer">↓ 下载结果</button></span>
             </div>

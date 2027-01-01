@@ -293,7 +293,8 @@ class TestProfilerFrontendPolling(unittest.TestCase):
 
         assert 'function profilerTargetPayload' in src
         assert '_currentConnId || window._currentConnId' in src
-        assert 'profilerTargetPayload(t)' in src
+        assert 'profilerTargetPayload(getCurrentPodTarget())' in src
+        assert 'body:JSON.stringify({...target, ...params})' in src
 
     def test_profiler_poll_timer_is_singleton(self):
         """启动/恢复轮询前应清理旧定时器，避免重复请求"""

@@ -15,7 +15,7 @@ class TestWorkspaceHistoryMount(unittest.TestCase):
         self.sampling_history_js = (root / 'static' / 'js' / 'components' / 'sampling-history.js').read_text(encoding='utf-8')
 
     def test_workspace_history_renders_its_own_host(self):
-        self.assertIn("case 'history': renderWorkspaceHistory(el); break;", self.workspace_js)
+        self.assertIn("case 'history': renderWorkspaceHistory(el, c); break;", self.workspace_js)
         self.assertIn('data-history-host="workspace"', self.workspace_js)
         self.assertIn('data-history-role="panel-profiler"', self.workspace_js)
         self.assertIn('data-history-role="panel-files"', self.workspace_js)
@@ -30,8 +30,8 @@ class TestWorkspaceHistoryMount(unittest.TestCase):
         self.assertIn('if (!isHistoryViewVisible(root)) return;', self.app_ui_js)
 
     def test_sampling_history_updates_workspace_host_badges(self):
-        self.assertIn("closest('[data-history-host]') || _root.closest('#panel-history')", self.sampling_history_js)
-        self.assertIn("querySelector('[data-history-role=\"count-profiler\"]')", self.sampling_history_js)
+        self.assertIn("closest('[data-history-host]') || root.closest('#panel-history')", self.sampling_history_js)
+        self.assertIn('[data-history-role="count-profiler"], #cntPfTasks', self.sampling_history_js)
         self.assertIn("if (typeof window.updateHistoryCounts === 'function') window.updateHistoryCounts();", self.sampling_history_js)
 
 

@@ -1261,7 +1261,7 @@ function formatProfilerLogTime(timestamp) {
 }
 
 function profilerElapsedSeconds(status) {
-  const serverElapsed = Number(status && status.elapsed_seconds);
+  const serverElapsed = status?.elapsed_seconds;
   if (Number.isFinite(serverElapsed) && serverElapsed >= 0) return serverElapsed;
   const startedAt = status && status.sampling_started_at;
   if (startedAt) {
@@ -1276,7 +1276,7 @@ function profilerTargetPayload(t) {
   const focusConn = window.ConnectionStore && typeof ConnectionStore.getFocusConnection === 'function'
     ? ConnectionStore.getFocusConnection()
     : null;
-  const connectionId = _currentConnId || window._currentConnId || focusConn?.id || t.connection_id || t.conn_id || '';
+  const connectionId = currentProfilerConnection() || '';
   const connTarget = focusConn ? normalizeConnTarget(focusConn) : null;
   const payload = {
     ...t,
@@ -1291,7 +1291,11 @@ function profilerTargetPayload(t) {
 
 function sameProfilerConnection(a, b) {
   if (!a || !b) return false;
-  return a === b || String(a).split('@u')[0] === String(b).split('@u')[0];
+  return a === b;
+}
+
+function currentProfilerConnection() {
+  return window.ConnectionStore?.getFocusId ? ConnectionStore.getFocusId() : (_currentConnId || window._currentConnId || null);
 }
 
 function resetProfilerPollTimer() {
@@ -1353,6 +1357,8 @@ function _initConnectionStore() {
     _runtimeInfo = newState.runtimeInfo;
     _connHealth = newState.connHealth || {};
     
+    // Focus is the single owner of the profiler panel, including pool-only switches.
+    activateProfilerConnection(newState.currentConnId);
     // 更新 UI
     if (newState.currentConnId !== oldState.currentConnId) {
       renderConnList();
@@ -1363,6 +1369,7 @@ function _initConnectionStore() {
     }
   });
   
+  activateProfilerConnection(_currentConnId);
   console.log('[app-ui] ConnectionStore synced');
 }
 
@@ -1472,6 +1479,51 @@ function _clearPersistedPfTask(connId) {
     delete store[connId];
     localStorage.setItem(key, JSON.stringify(store));
   } catch(e) {}
+}
+
+let profilerViewConnection = null;
+let profilerLogGeneration = 0;
+let profilerRecentConnection = null;
+function rememberActiveProfilerTask() {
+  if (!_pfTaskId || !_pfPollingForConn) return;
+  _pfTasksByConn[_pfPollingForConn] = {
+    taskId: _pfTaskId, startTime: _pfStart, duration: _pfDur,
+    type: _pfTaskInfo.type, event: _pfTaskInfo.event,
+    status: _pfTaskInfo.status, cancelRequested: !!_pfTaskInfo.cancelRequested
+  };
+}
+function activateProfilerConnection(connId) {
+  if (_pfTaskId && sameProfilerConnection(_pfPollingForConn, connId)) {
+    profilerViewConnection = connId;
+    return;
+  }
+  if (profilerViewConnection === connId && !(_pfTasksByConn[connId]?.taskId && !_pfTaskId)) return;
+  rememberActiveProfilerTask();
+  resetProfilerPollTimer();
+  _pfTaskId = null;
+  _pfPollingForConn = null;
+  profilerViewConnection = connId;
+  _pfLL = 0;
+  _pfLastMsg = '';
+  hidePfTaskInfo();
+  pfClearLog();
+  const cached = connId ? _pfTasksByConn[connId] : null;
+  if (cached?.submissionUnknown) {
+    _pfTaskInfo = {type:cached.type, event:cached.event, duration:cached.duration, connectionId:connId,
+      status:'unverified',progress:'提交结果未知，请先查看采样历史核实，刷新页面后再试',progressPercent:0};
+    updatePfTaskInfo();
+    return;
+  }
+  if (!cached?.taskId) return;
+  _pfTaskId = cached.taskId;
+  _pfPollingForConn = connId;
+  _pfStart = cached.startTime ?? Date.now();
+  _pfDur = cached.duration ?? 60;
+  _pfTaskInfo = { taskId: cached.taskId, connectionId: connId,
+    type: cached.type || 'profiler', event: cached.event || '-', duration: _pfDur,
+    cancelRequested:!!cached.cancelRequested, status:'unverified', progress:'正在核实后端任务', progressPercent:0 };
+  updatePfTaskInfo();
+  startProfilerPollTimer(2000);
 }
 
 function activeCommandConnId() {
@@ -1737,18 +1789,9 @@ function resolveConnectionWorkspaceTab(conn, levelOverride) {
 }
 
 function clearReconnectProfilerState(connId) {
-  const hasActivePoll = sameProfilerConnection(_pfPollingForConn, connId);
-  const hasPersistedTask = !!_pfTasksByConn[connId];
-  const hasCurrentTask = !!_pfTaskId && sameProfilerConnection(_currentConnId || window._currentConnId, connId);
-  if (!hasActivePoll && !hasPersistedTask && !hasCurrentTask) return;
-  resetProfilerPollTimer();
-  _pfTaskId = null;
-  _pfPollingForConn = null;
-  delete _pfTasksByConn[connId];
-  if (typeof _clearPersistedPfTask === 'function') _clearPersistedPfTask(connId);
-  if (sameProfilerConnection(_currentConnId || window._currentConnId, connId)) {
-    pfClearLog();
-    if (typeof renderProfilerStatus === 'function') renderProfilerStatus();
+  if (sameProfilerConnection(_pfPollingForConn, connId) ||
+      sameProfilerConnection(profilerViewConnection, connId)) {
+    activateProfilerConnection(null);
   }
 }
 
@@ -2338,23 +2381,8 @@ async function switchConnection(connId) {
     }
 
     if (d && d.ok) {
-      // 保存旧连接的采样任务状态（必须在设置 _currentConnId 之前）
       const oldConnId = _currentConnId;
-      const hadRunningTask = _pfTaskId && _pfPollTimer;
-      if (oldConnId && hadRunningTask) {
-        _pfTasksByConn[oldConnId] = {
-          taskId: _pfTaskId,
-          pollTimer: null,
-          startTime: _pfStart,
-          duration: _pfDur,
-          logLines: _pfLL,
-          status: 'running',
-          type: _pfTaskInfo.type,
-          event: _pfTaskInfo.event
-        };
-      } else if (oldConnId) {
-        delete _pfTasksByConn[oldConnId];
-      }
+      rememberActiveProfilerTask();
 
       // 设置新的当前连接
       _currentConnId = connId;
@@ -2432,11 +2460,7 @@ async function switchConnection(connId) {
       saveCommandConsoleState(oldConnId);
       resetCommandSessionState();
 
-      // 停止当前采样轮询
-      resetProfilerPollTimer();
-
-      _pfTaskId = null;
-      _pfLL = 0;
+      activateProfilerConnection(connId);
 
       // 更新 UI — 根据层级显示不同信息
       if (newLevel === 'arthas' && conn.local_port) {
@@ -2505,107 +2529,12 @@ async function switchConnection(connId) {
       // 加载该连接的命令历史
       await loadConnectionCommands(connId);
 
-      // 加载该连接的采样日志
-      const profilerTab = document.getElementById('tab-profiler');
-      if (profilerTab && profilerTab.classList.contains('on')) {
-        loadConnectionProfilerLogs(connId);
-      }
-
-      // 恢复该连接的采样任务状态（如果有缓存的 task_id）
-      const targetTask = _pfTasksByConn[connId];
-      const hasCachedTask = targetTask && targetTask.taskId;
-
-      if (hasCachedTask) {
-        // 先从后端查询任务真实状态
-        try {
-          const statusResp = await fetch(`${API}/profile/${targetTask.taskId}`);
-          const statusData = await statusResp.json();
-
-          if (statusData.status === 'running') {
-            // 任务仍在运行，恢复轮询
-            _pfTaskId = targetTask.taskId;
-            // 恢复 _pfStart：优先用缓存的 startTime，否则从 created_at 推算
-            if (targetTask.startTime) {
-              _pfStart = targetTask.startTime;
-            } else if (statusData.created_at) {
-              _pfStart = new Date(statusData.created_at).getTime();
-            } else {
-              _pfStart = Date.now();  // 兜底
-            }
-            _pfDur = targetTask.duration || statusData.duration || 60;
-            _pfLL = 0;
-            _pfPollingForConn = connId;
-
-            _pfTaskInfo = {
-              taskId: targetTask.taskId, connectionId: connId,
-              type: targetTask.type || statusData.type || 'profiler',
-              event: targetTask.event || statusData.event || '-',
-              duration: _pfDur,
-              status: 'running',
-              progress: statusData.progress ? `后端进度 ${Math.round(statusData.progress)}%` : '等待后端进度',
-              progressPercent: Math.min(Math.round(statusData.progress || 0), 95),
-              outputFile: statusData.output_file
-            };
-            updatePfTaskInfo();
-
-            startProfilerPollTimer(2000);
-
-            // 加载该连接的采样日志
-            await loadConnectionProfilerLogs(connId);
-
-          } else if (statusData.status === 'completed') {
-            // 任务已完成，显示完成状态和下载链接
-            delete _pfTasksByConn[connId];
-            _pfTaskId = null;
-            _pfPollingForConn = null;
-
-            _pfTaskInfo = {
-              taskId: targetTask.taskId, connectionId: connId,
-              type: targetTask.type || statusData.type || 'profiler',
-              event: targetTask.event || statusData.event || '-',
-              duration: statusData.duration || targetTask.duration || '-',
-              status: 'completed',
-              progress: '100%',
-              progressPercent: 100,
-              outputFile: statusData.output_file
-            };
-            updatePfTaskInfo();
-
-            // 加载该连接的采样日志和文件列表
-            await loadConnectionProfilerLogs(connId);
-            loadLocalFiles();
-
-          } else {
-            // 任务失败或取消，清理缓存
-            delete _pfTasksByConn[connId];
-            _pfTaskId = null;
-            _pfPollingForConn = null;
-            hidePfTaskInfo();
-
-            // 加载该连接的采样日志
-            await loadConnectionProfilerLogs(connId);
-          }
-        } catch (e) {
-          // 查询失败，清理缓存
-          console.error('Failed to query task status:', e);
-          delete _pfTasksByConn[connId];
-          _pfPollingForConn = null;
-          hidePfTaskInfo();
+      // Pool and legacy entries share one task restore and one poller.
+      if (sameProfilerConnection(connId, currentProfilerConnection())) {
+        activateProfilerConnection(connId);
+        if (document.getElementById('tab-profiler')?.classList.contains('on')) {
+          loadConnectionProfilerLogs(connId);
         }
-      } else {
-        // 没有缓存的任务，重置 UI
-        _pfPollingForConn = null;
-        hidePfTaskInfo();
-        const pfLogPanel = document.getElementById('pfl-panel-log');
-        const pfLogCnt = document.getElementById('pfLogCnt');
-        const pfProgFill = document.getElementById('pfProgFill');
-        const pfProgPct = document.getElementById('pfProgPct');
-        const pfProgLbl = document.getElementById('pfProgLbl');
-        if (pfProgFill) pfProgFill.style.width = '0%';
-        if (pfProgPct) pfProgPct.textContent = '0%';
-        if (pfProgLbl) pfProgLbl.textContent = '等待中...';
-        if (pfLogPanel) pfLogPanel.innerHTML = '<div class="o-dim">等待启动...</div>';
-        if (pfLogCnt) pfLogCnt.textContent = '0行';
       }
 
       // 如果当前标签是 Pod 监控，重新加载数据
@@ -5288,11 +5217,14 @@ function pfSetDur(s) {
 }
 
 let samplingPending = false;
+function profilerStartBlocked() {
+  return samplingPending || ['running','starting','recovery','cancelling','unverified'].includes(_pfTaskInfo.status);
+}
 async function pfStart() {
   if (!validateSelectedNamespace()) return;
   if (samplingPending) return;
   const btn = document.getElementById('pfBtn');
-  if (btn.disabled) return;
+  if (btn.disabled || profilerStartBlocked()) return;
   if (_pfMode === 'profiler' || _pfMode === 'jfr') {
     const prefix = _pfMode === 'jfr' ? 'jfr' : 'pf';
     const input = document.getElementById(prefix + 'DurNum');
@@ -5316,7 +5248,7 @@ async function pfStart() {
     samplingPending = false;
     btn.removeAttribute('aria-busy');
     if (_pfMode === mode) btn.innerHTML = label;
-    btn.disabled = !!_pfTaskId && _pfTaskInfo.status === 'running';
+    btn.disabled = profilerStartBlocked();
   }
 }
 
@@ -5338,180 +5270,93 @@ async function submitSampling() {
   if(_pfMode === 'jfr')   { await pfRunJfr(t);   return; }
   if(_pfMode === 'gclog') { await pfRunGcLog(t); return; }
 
-  // ── async-profiler (profiler start/stop) ──────────────────────────────────
-  _pfDur   = Math.max(30, parseInt(document.getElementById('pfDurNum')?.value || document.getElementById('pfDur')?.value) || 60);
-  _pfStart = Date.now();
-  const event  = document.getElementById('pfEvent')?.value  || 'cpu';
-  const fmt    = document.getElementById('pfFmt')?.value    || 'html';
+  const duration = Math.max(30, parseInt(document.getElementById('pfDurNum')?.value || document.getElementById('pfDur')?.value) || 60);
+  const event = document.getElementById('pfEvent')?.value || 'cpu';
+  const format = document.getElementById('pfFmt')?.value || 'html';
+  await requestProfilerStart(t, {duration, format, event}, {type:'async-profiler', event, duration},
+    `提交任务... 事件=${event} 格式=${format} 时长=${duration}s`);
+}
 
-  // 更新任务信息面板
-  _pfTaskInfo = { type: 'async-profiler', event: event, duration: _pfDur, status: 'starting', progressPercent: 0 };
+async function requestProfilerStart(target, params, meta, label, intervalMs = 2000) {
+  const connId = target.connection_id;
+  if (!sameProfilerConnection(connId, currentProfilerConnection())) {
+    toast('连接已变化，请重新选择采样目标', 'warn');
+    return;
+  }
+  profilerViewConnection = connId;
+  _pfTaskInfo = {...meta, connectionId:connId, status:'starting', progress:'提交任务', progressPercent:0};
   updatePfTaskInfo();
-
   pfClearLog();
   _pfLastMsg = '';
   _pfLastProgressLog = 0;
-  pfLog(`提交任务... 事件=${event} 格式=${fmt} 时长=${_pfDur}s`, 'dim');
+  pfLog(label, 'dim');
+  const current = () => sameProfilerConnection(connId, currentProfilerConnection());
   try {
     const r = await fetch(`${API}/profile/start`, {
-      method:'POST', headers:{'Content-Type':'application/json'},
-      body: JSON.stringify({...profilerTargetPayload(t), duration: _pfDur, format: fmt, event}),
+      method:'POST', headers:{'Content-Type':'application/json'}, credentials:'same-origin',
+      body:JSON.stringify({...target, ...params}),
     });
-    const d = await r.json(); 
-    if(!r.ok) {
-      // 409 = 已有运行中任务，恢复按钮并提示
-      if (r.status === 409) {
-        toast(d.message || '该连接已有运行中的任务', 'warn');
-        pfLog('⚠ ' + (d.message || '已有运行中的任务'), 'warn');
+    const d = await r.json();
+    if (!r.ok) {
+      if (current()) {
+        const reason = d.error || d.message || `HTTP ${r.status}`;
+        pfLog('任务未确认启动：' + reason, 'warn');
+        toast(reason, 'warn');
         hidePfTaskInfo();
-        return;
       }
-      throw new Error(d.error || d.message || '失败');
+      return;
     }
-    if(d.error) throw new Error(d.error);
+    if (!d.ok || typeof d.task_id !== 'string' || !d.task_id.trim() || d.connection_id !== connId)
+      throw new Error('启动回执缺少匹配的任务或连接编号');
+    // Bind the accepted task to its original connection even if focus changed
+    // while the POST was in flight. The user can resume from that workspace.
+    const cached = {taskId:d.task_id,startTime:Date.now(),...meta,status:'unverified'};
+    _pfTasksByConn[connId] = cached;
+    _persistPfTask(connId, d.task_id, meta);
+    if (!current()) return;
     _pfTaskId = d.task_id;
-    const profilerConnId = d.connection_id || _currentConnId;
-    Object.assign(_pfTaskInfo, {taskId: d.task_id, connectionId: profilerConnId});
-    _pfTaskInfo.status = 'running';
+    _pfPollingForConn = connId;
+    _pfStart = cached.startTime;
+    _pfDur = meta.duration;
+    profilerViewConnection = connId;
+    _pfTaskInfo = {...meta, taskId:d.task_id, connectionId:connId,
+      status:'unverified', progress:'任务已受理，等待后端确认运行状态', progressPercent:0};
     updatePfTaskInfo();
-    _persistPfTask(profilerConnId, d.task_id, { type: 'async-profiler', event, duration: _pfDur });
-    pfLog(`任务已创建: ${d.task_id}`, 'ok');
-    _pfPollingForConn = profilerConnId;
-    startProfilerPollTimer(2000);
-  } catch(e) { pfLog('失败: '+e.message, 'err'); hidePfTaskInfo(); }
+    pfLog(`任务已受理: ${d.task_id}`, 'info');
+    startProfilerPollTimer(intervalMs);
+  } catch(e) {
+    _pfTasksByConn[connId] = {...meta, submissionUnknown:true, status:'unverified'};
+    if (!current()) return;
+    _pfTaskInfo.status = 'unverified';
+    _pfTaskInfo.progress = '提交结果未知，请先查看采样历史，不要重复启动；核实后刷新页面';
+    updatePfTaskInfo();
+    pfLog('无法核实任务：' + e.message, 'warn');
+  }
 }
 
 async function pfRunJfr(t) {
-  // ── JDK JFR via Arthas jfr command ──────────────────────────────────────
-  // 正确用法: jfr start [name] [settings] → jfr stop [name] [filename]
-  // 注意: JFR 需要 JDK 11+，不同于 async-profiler 的 "profiler stop --format jfr"
-  const name     = document.getElementById('jfrName')?.value.trim() || 'arthas-jfr';
-  const dur      = Math.max(10, parseInt(document.getElementById('jfrDurNum')?.value) || 60);
+  const name = document.getElementById('jfrName')?.value.trim() || 'arthas-jfr';
+  const duration = Math.max(10, parseInt(document.getElementById('jfrDurNum')?.value) || 60);
   const settings = document.getElementById('jfrSettings')?.value || 'default';
-  const _jts    = fmtNowTs();
-  const jfrFile  = `/tmp/jfr-${name}-${_jts}.jfr`;
-
-  _pfStart = Date.now(); _pfDur = dur;
-
-  // 更新任务信息面板
-  _pfTaskInfo = { type: 'JDK JFR', event: settings, duration: dur, status: 'starting', progressPercent: 0 };
-  updatePfTaskInfo();
-
-  pfClearLog();
-  _pfLastMsg = '';
-  _pfLastProgressLog = 0;
-  pfLog(`JFR 录制: name=${name} settings=${settings} duration=${dur}s`, 'dim');
-  pfLog('注意: JFR 需要 JDK 8u262+ 或 JDK 11+', 'warn');
-
-  try {
-    const r = await fetch(`${API}/profile/start`, {
-      method:'POST', headers:{'Content-Type':'application/json'},
-      body: JSON.stringify({...profilerTargetPayload(t), mode: 'jfr', jfr_name: name,
-                            jfr_settings: settings, jfr_file: jfrFile,
-                            duration: dur, format: 'jfr', event: settings}),
-    });
-    const d = await r.json(); 
-    if(!r.ok) {
-      if (r.status === 409) {
-        toast(d.message || '该连接已有运行中的任务', 'warn');
-        pfLog('⚠ ' + (d.message || '已有运行中的任务'), 'warn');
-        hidePfTaskInfo();
-        return;
-      }
-      throw new Error(d.error || d.message || '失败');
-    }
-    if(d.error) throw new Error(d.error);
-    _pfTaskId = d.task_id;
-    const profilerConnId = d.connection_id || _currentConnId;
-    Object.assign(_pfTaskInfo, {taskId: d.task_id, connectionId: profilerConnId});
-    _pfTaskInfo.status = 'running';
-    updatePfTaskInfo();
-    pfLog(`JFR 任务已创建: ${d.task_id}`, 'ok');
-    _pfPollingForConn = profilerConnId;
-    startProfilerPollTimer(2000);
-  } catch(e) { pfLog('失败: '+e.message, 'err'); hidePfTaskInfo(); }
+  const jfrFile = `/tmp/jfr-${name}-${fmtNowTs()}.jfr`;
+  await requestProfilerStart(t, {mode:'jfr', jfr_name:name, jfr_settings:settings, jfr_file:jfrFile,
+    duration, format:'jfr', event:settings}, {type:'JDK JFR', event:settings, duration},
+    `JFR 录制: name=${name} settings=${settings} duration=${duration}s（需支持 JFR 的 JDK）`);
 }
 
 async function pfRunDump(t) {
-  // ── Dump: thread dump or heap dump ────────────────────────────────────────
   const dumpType = document.getElementById('dumpType')?.value || 'thread';
-
-  // 更新任务信息面板
-  _pfTaskInfo = { type: dumpType === 'thread' ? 'Thread Dump' : 'Heap Dump', event: '-', duration: '-', status: 'starting', progressPercent: 0 };
-  updatePfTaskInfo();
-
-  pfClearLog();
-  _pfLastMsg = '';
-  _pfLastProgressLog = 0;
-
-  if(dumpType === 'thread') {
-    pfLog('导出线程 Dump...', 'dim');
-    try {
-      const r = await fetch(`${API}/profile/start`, {
-        method:'POST', headers:{'Content-Type':'application/json'},
-        body: JSON.stringify({...profilerTargetPayload(t), mode: 'threaddump', duration: 0, format: 'html'}),
-      });
-      const d = await r.json(); 
-      if(!r.ok) {
-        if (r.status === 409) {
-          toast(d.message || '该连接已有运行中的任务', 'warn');
-          pfLog('⚠ ' + (d.message || '已有运行中的任务'), 'warn');
-          hidePfTaskInfo();
-          return;
-        }
-        throw new Error(d.error || d.message || '失败');
-      }
-      if(d.error) throw new Error(d.error);
-      _pfTaskId = d.task_id;
-      const profilerConnId = d.connection_id || _currentConnId;
-      Object.assign(_pfTaskInfo, {taskId: d.task_id, connectionId: profilerConnId});
-      _pfTaskInfo.status = 'running';
-      _pfStart = Date.now();
-      _pfDur = 0;
-      updatePfTaskInfo();
-      pfLog(`线程 Dump 任务: ${d.task_id}`, 'ok');
-      pfLog('正在采集，通常 5~10 秒完成...', 'dim');
-      _pfPollingForConn = profilerConnId;
-      startProfilerPollTimer(1500);
-    } catch(e) { pfLog('失败: '+e.message, 'err'); hidePfTaskInfo(); }
-  } else {
-    // heap dump
-    const file    = '';
-    const _hfEl = document.getElementById('dumpHeapFile');
-    if(_hfEl) _hfEl.value = file;
-    const liveOnly = document.getElementById('dumpHeapLive')?.checked ?? true;
-    pfLog(`导出 Heap Dump → ${file}`, 'dim');
-    pfLog('警告: Heap Dump 会暂停 JVM（STW），大堆可能需要数分钟', 'warn');
-    try {
-      const r = await fetch(`${API}/profile/start`, {
-        method:'POST', headers:{'Content-Type':'application/json'},
-        body: JSON.stringify({...profilerTargetPayload(t), mode: 'heapdump', heap_file: file,
-                              heap_live: liveOnly, duration: 0, format: 'hprof'}),
-      });
-      const d = await r.json(); 
-      if(!r.ok) {
-        if (r.status === 409) {
-          toast(d.message || '该连接已有运行中的任务', 'warn');
-          pfLog('⚠ ' + (d.message || '已有运行中的任务'), 'warn');
-          hidePfTaskInfo();
-          return;
-        }
-        throw new Error(d.error || d.message || '失败');
-      }
-      if(d.error) throw new Error(d.error);
-      _pfTaskId = d.task_id;
-      const profilerConnId = d.connection_id || _currentConnId;
-      Object.assign(_pfTaskInfo, {taskId: d.task_id, connectionId: profilerConnId});
-      _pfTaskInfo.status = 'running';
-      _pfStart = Date.now();
-      _pfDur = 0;
-      updatePfTaskInfo();
-      pfLog(`Heap Dump 任务: ${d.task_id}`, 'ok');
-      pfLog('采集中，请等待...', 'dim');
-      _pfPollingForConn = profilerConnId;
-      startProfilerPollTimer(2000);
-    } catch(e) { pfLog('失败: '+e.message, 'err'); hidePfTaskInfo(); }
+  if (dumpType === 'thread') {
+    await requestProfilerStart(t, {mode:'threaddump', duration:0, format:'html'},
+      {type:'Thread Dump', event:'threaddump', duration:0}, '导出线程 Dump…', 1500);
+    return;
   }
+  const liveOnly = document.getElementById('dumpHeapLive')?.checked ?? true;
+  const file = document.getElementById('dumpHeapFile');
+  if (file) file.value = '';
+  await requestProfilerStart(t, {mode:'heapdump', heap_file:'', heap_live:liveOnly, duration:0, format:'hprof'},
+    {type:'Heap Dump', event:'heapdump', duration:0},
+    '导出 Heap Dump：可能暂停 JVM（STW），大堆可能需要数分钟');
 }
 
 async function pfRunGcLog(t) {
@@ -5715,9 +5560,9 @@ function updatePfTaskInfo() {
   // Status text
   const statusText = document.getElementById('pfInfoStatus');
   if (statusText) {
-    const statusLabels = { starting: '启动中...', running: '采样中', recovery: '待核实', cancelling: '正在中断', completed: '已完成', failed: '失败', stopped: '已停止', timeout: '已超时' };
+    const statusLabels = { starting: '启动中...', running: info.samplingConfirmed ? '采样中' : '后端执行中', recovery: '待核实', unverified:'待核实', cancelling: '正在中断', completed: info.outputFile ? '已完成' : '已完成 · 无结果文件', failed: '失败', stopped: '已停止' };
     statusText.textContent = statusLabels[info.status] || info.status || '准备中...';
-    const colors = { completed: '--a3', failed: '--a5', recovery: '--a6', cancelling: '--a6', stopped: '--tx2' };
+    const colors = { completed: info.outputFile ? '--a3' : '--a6', failed: '--a5', recovery: '--a6', unverified:'--a6', cancelling: '--a6', stopped: '--tx2' };
     statusText.style.color = 'var(' + (colors[info.status] || '--a') + ')';
   }
 
@@ -5727,7 +5572,7 @@ function updatePfTaskInfo() {
   if (statusTime && info.status === 'running' && _pfStart) {
     const elapsed = Math.floor((Date.now() - _pfStart) / 1000);
     const dur = info.duration || 0;
-    statusTime.textContent = dur > 0 ? `${elapsed}s / ${dur}s` : `${elapsed}s`;
+    statusTime.textContent = dur > 0 ? `前端观察 ${elapsed}s / 配置 ${dur}s` : `前端观察 ${elapsed}s`;
   } else if (statusTime) {
     statusTime.textContent = '';
   }
@@ -5762,9 +5607,10 @@ function updatePfTaskInfo() {
   const fill = document.getElementById('pfProgFill');
   const lbl = document.getElementById('pfProgLbl');
   const pct = document.getElementById('pfProgPct');
-  if (fill) fill.style.width = (info.progressPercent || 0) + '%';
+  const unknown = ['unverified','recovery'].includes(info.status);
+  if (fill) fill.style.width = unknown ? '0%' : (info.progressPercent || 0) + '%';
   if (lbl) lbl.textContent = info.progress || '等待中...';
-  if (pct) pct.textContent = (info.progressPercent || 0) + '%';
+  if (pct) pct.textContent = unknown ? '—' : (info.progressPercent || 0) + '%';
 
   // Stop button
   const stopBtn = document.getElementById('pfStopBtn');
@@ -5772,12 +5618,14 @@ function updatePfTaskInfo() {
     stopBtn.style.display = info.status === 'running' && _pfTaskId ? 'inline-flex' : 'none';
   }
   const recoveryBtn = document.getElementById('pfRecoveryBtn');
-  if (recoveryBtn) recoveryBtn.style.display = info.status === 'recovery' ? 'inline-flex' : 'none';
+  if (recoveryBtn) recoveryBtn.style.display = ['recovery','unverified'].includes(info.status) ? 'inline-flex' : 'none';
+  const retryBtn = document.getElementById('pfRetryStatusBtn');
+  if (retryBtn) retryBtn.style.display = info.status === 'unverified' && _pfTaskId ? 'inline-flex' : 'none';
 
   // Start button state
   const startBtn = document.getElementById('pfBtn');
   if (startBtn) {
-    const isRunning = ['running', 'starting', 'recovery', 'cancelling'].includes(info.status);
+    const isRunning = profilerStartBlocked();
     startBtn.disabled = isRunning;
     startBtn.classList.toggle('running', isRunning);
   }
@@ -5786,18 +5634,15 @@ function updatePfTaskInfo() {
   const downloadWrap = document.getElementById('pfInfoDownloadWrap');
   const downloadBtn = document.getElementById('pfInfoDownloadBtn');
   if (downloadWrap && downloadBtn) {
-    if (info.status === 'completed') {
+    if (info.status === 'completed' && info.outputFile && info.taskId) {
       downloadWrap.style.display = 'inline';
-      if (info.taskId) {
-        const fname = info.outputFile || `profiler-${info.taskId}.html`;
-        downloadBtn.onclick = () => downloadProfilerTask(info.taskId, fname);
-      } else if (info.outputFile) {
-        downloadBtn.onclick = () => downloadOutputFile(info.outputFile);
-      } else {
-        downloadWrap.style.display = 'none';
-      }
+      downloadBtn.onclick = () => {
+        if (_pfTaskInfo === info && sameProfilerConnection(info.connectionId, currentProfilerConnection()))
+          downloadProfilerTask(info.taskId, info.outputFile);
+      };
     } else {
       downloadWrap.style.display = 'none';
+      downloadBtn.onclick = null;
     }
   }
 }
@@ -5811,8 +5656,8 @@ function hidePfTaskInfo() {
   // Re-enable start button
   const startBtn = document.getElementById('pfBtn');
   if (startBtn) {
-    startBtn.disabled = false;
-    startBtn.classList.remove('running');
+    startBtn.disabled = samplingPending;
+    startBtn.classList.toggle('running', samplingPending);
   }
 }
 
@@ -5867,6 +5712,7 @@ async function cancelProfilerTask(taskId) {
     if (d.ok) {
       toast('已请求中断，等待采样结束', 'info');
       if (_pfTaskId === taskId) {
+        _pfTaskInfo.cancelRequested = true;
         _pfTaskInfo.status = 'cancelling';
         _pfTaskInfo.progress = '等待后端确认停止';
         updatePfTaskInfo();
@@ -5887,139 +5733,126 @@ async function downloadOutputFile(filename) {
 }
 
 let _pfPendingPoll = null;
+function slowProfilerPoll() {
+  clearInterval(_pfPollTimer);
+  _pfPollTimer = setInterval(pfPoll, 8000);
+}
+function markProfilerUnverified(message, pause = false) {
+  _pfTaskInfo.status = 'unverified';
+  _pfTaskInfo.progress = message;
+  _pfTaskInfo.outputFile = null;
+  updatePfTaskInfo();
+  if (pause) {
+    clearInterval(_pfPollTimer);
+    _pfPollTimer = null;
+  } else slowProfilerPoll();
+}
+function pfRetryStatus() {
+  if (!_pfTaskId || _pfPendingPoll || !sameProfilerConnection(_pfPollingForConn, currentProfilerConnection())) return;
+  _pfTaskInfo.progress = '正在重新核实后端状态';
+  updatePfTaskInfo();
+  startProfilerPollTimer(2000);
+}
 async function pfPoll() {
-  if(!_pfTaskId || _pfPendingPoll) return;
+  if (!_pfTaskId || _pfPendingPoll) return;
   const taskId = _pfTaskId, connId = _pfPollingForConn;
+  if (!sameProfilerConnection(connId, currentProfilerConnection())) return;
   const poll = new AbortController();
   _pfPendingPoll = poll;
+  const owns = () => _pfPendingPoll === poll && taskId === _pfTaskId && connId === _pfPollingForConn &&
+    sameProfilerConnection(connId, currentProfilerConnection());
   const timeout = setTimeout(() => poll.abort(), 15000);
+  let pause = false;
   try {
-    const r = await fetch(`${API}/profile/${taskId}`, {signal: poll.signal}); const d = await r.json();
-    if (taskId !== _pfTaskId || connId !== _pfPollingForConn || poll.signal.aborted) return;
-
-    // 只为当前连接输出日志和更新 UI
-    if (sameProfilerConnection(_pfPollingForConn, _currentConnId || window._currentConnId)) {
-      // ── 优先消费后端 workflow logs；无 logs 时回退到单条 message ──
-      const curMsg = d.message || '';
-      const logs = Array.isArray(d.logs) ? d.logs : [];
-      const logsHaveCurMsg = !!curMsg && logs.some(l => l && l.message === curMsg);
-      if (curMsg && curMsg !== _pfLastMsg && !logsHaveCurMsg) {
-        let lv = 'info';
-        if (/失败|error|异常/i.test(curMsg)) lv = 'err';
-        else if (/完成|success|done/i.test(curMsg)) lv = 'ok';
-        else if (/warn|警告/i.test(curMsg)) lv = 'warn';
-        await pfLog(curMsg, lv, d.updated_at);
-      }
-      if (curMsg) _pfLastMsg = curMsg;
-
-      for (const l of logs.slice(_pfLL)) {
-        if (!l || !l.message) continue;
-        await pfLog(l.message, l.level || 'info', l.time || l.timestamp || d.updated_at);
-      }
-      _pfLL = logs.length;
-
-      if (d.recovery_required || (d.status === 'running' && _pfTaskInfo.status === 'cancelling')) {
-        if (d.recovery_required && _pfTaskInfo.status !== 'recovery') {
-          resetProfilerPollTimer();
-          _pfPollTimer = setInterval(pfPoll, 8000);
-          _pfTaskInfo.status = 'recovery';
-          _pfTaskInfo.progress = '请联系管理员在采样历史核实原 JVM';
-          updatePfTaskInfo();
-        }
-        return;
-      }
-      const el = profilerElapsedSeconds(d);
-      const totalDur = _pfDur || Number(d.duration) || 30;
-      const serverProgress = Number.isFinite(Number(d.progress)) ? Math.max(0, Math.min(100, Number(d.progress))) : 0;
-      const overtime = d.status === 'running' && totalDur > 0 && el > totalDur;
-      const pct = d.status === 'completed' ? 100 : d.status === 'running' ? Math.min(95, serverProgress) : serverProgress;
-      const pfFill = document.getElementById('pfProgFill');
-      const pfPct = document.getElementById('pfProgPct');
-      const pfLbl = document.getElementById('pfProgLbl');
-      if(pfFill) pfFill.style.width = pct+'%';
-      if(pfPct) pfPct.textContent = Math.round(pct)+'%';
-
-      if (d.status === 'running') {
-        if (overtime) {
-          if(pfLbl) { pfLbl.textContent = `后端仍在执行 (${Math.round(el)}s)`; pfLbl.style.color = 'var(--a3)'; }
-        } else if (serverProgress > 0) {
-          if(pfLbl) { pfLbl.textContent = `后端进度 ${Math.round(serverProgress)}% · 已采样 ${Math.round(el)}s`; pfLbl.style.color = 'var(--tx2)'; }
-        } else {
-          if(pfLbl) { pfLbl.textContent = `等待后端进度 (${Math.round(el)}s)`; pfLbl.style.color = 'var(--tx2)'; }
-        }
-      } else {
-        if(pfLbl) pfLbl.textContent = d.status;
-      }
-
-      const clientTimeout = Math.max(totalDur * 3, 180);
-      if (d.status === 'running' && el > clientTimeout) {
-        clearInterval(_pfPollTimer); _pfPollTimer = null; _pfLL = 0;
-        _pfPollingForConn = null;
-        _pfTaskInfo.status = 'timeout';
-        _pfTaskInfo.progress = `超时（已运行 ${Math.round(el)}s）`;
-        updatePfTaskInfo();
-        await pfLog(`✗ 任务超时：已运行 ${Math.round(el)}s，超过上限 ${clientTimeout}s`, 'err');
-        toast('采样超时，请检查后端日志', 'error');
-        return;
-      }
-
-      // 更新任务信息面板
-      _pfTaskInfo.status = d.status || 'running';
-      if (d.type) _pfTaskInfo.type = d.type;
-      if (d.event) _pfTaskInfo.event = d.event;
-      if (overtime && d.status === 'running') {
-        _pfTaskInfo.progress = `后端仍在执行 (${Math.round(el)}s)`;
-        _pfTaskInfo.progressPercent = Math.round(pct);
-      } else if (d.status === 'running' && serverProgress > 0) {
-        _pfTaskInfo.progress = `后端进度 ${Math.round(serverProgress)}% · 已采样 ${Math.round(el)}s`;
-        _pfTaskInfo.progressPercent = Math.round(pct);
-      } else {
-        _pfTaskInfo.progress = d.status === 'running' ? `等待后端进度 (${Math.round(el)}s)` : (d.status || '-');
-        _pfTaskInfo.progressPercent = Math.round(pct);
-      }
-      updatePfTaskInfo();
-
-      if(d.status==='completed'||d.status==='failed'||d.status==='stopped') {
-        clearInterval(_pfPollTimer); _pfPollTimer = null; _pfLL = 0;
-        _pfPollingForConn = null;
-        if(d.status==='completed') {
-          if(pfFill) pfFill.style.width='100%';
-          if(pfPct) pfPct.textContent='100%';
-          _pfTaskInfo.progress = '100%';
-          _pfTaskInfo.progressPercent = 100;
-          _pfTaskInfo.status = 'completed';
-          _pfTaskInfo.outputFile = d.output_file;
-          updatePfTaskInfo();
-          const dur = Math.round(profilerElapsedSeconds(d) || ((_pfStart ? (Date.now() - _pfStart) : 0) / 1000));
-          await pfLog(`✓ 采样完成（前端观察耗时 ${dur}s）`, 'ok', d.updated_at);
-          if (d.output_file) {
-            await pfLog(`📄 输出文件: ${d.output_file}`, 'info');
-          }
-          toast('完成！','success'); loadLocalFiles(); loadPfHistory();
-        } else if (d.status === 'stopped') {
-          await pfLog('任务已停止', 'warn');
-        } else {
-          _pfTaskInfo.status = 'failed';
-          updatePfTaskInfo();
-          await pfLog('✗ 任务失败: ' + (d.message || '未知错误'), 'err');
-          toast('失败','error');
-        }
-
-        if (_currentConnId && _pfTasksByConn[_currentConnId]) {
-          delete _pfTasksByConn[_currentConnId];
-        }
-        if (typeof _clearPersistedPfTask === 'function' && _currentConnId) {
-          _clearPersistedPfTask(_currentConnId);
-        }
-        _pfTaskId = null;
-        _pfLastMsg = '';
-        _pfLastProgressLog = 0;
-      }
-    } else {
-      _pfLL = d.logs?.length||0;
+    const r = await fetch(`${API}/profile/${encodeURIComponent(taskId)}`, {credentials:'same-origin', cache:'no-store', signal:poll.signal});
+    if (!owns()) return;
+    pause = [401,403,404].includes(r.status);
+    const d = await r.json();
+    if (!owns()) return;
+    if (poll.signal.aborted) throw new Error('查询超时');
+    if (!r.ok) throw new Error(d.error || `HTTP ${r.status}`);
+    if (d.task_id !== taskId || d.connection_id !== connId ||
+        !['running','completed','failed','stopped'].includes(d.status)) {
+      throw new Error('任务或连接回执不一致，无法核实状态');
     }
+    const curMsg = d.message || '';
+    const logs = Array.isArray(d.logs) ? d.logs : [];
+    const logsHaveCurMsg = !!curMsg && logs.some(l => l && l.message === curMsg);
+    if (curMsg && curMsg !== _pfLastMsg && !logsHaveCurMsg) {
+      let lv = 'info';
+      if (/失败|error|异常/i.test(curMsg)) lv = 'err';
+      else if (/完成|success|done/i.test(curMsg)) lv = 'ok';
+      else if (/warn|警告/i.test(curMsg)) lv = 'warn';
+      pfLog(curMsg, lv, d.updated_at);
+    }
+    if (curMsg) _pfLastMsg = curMsg;
+    for (const l of logs.slice(_pfLL)) {
+      if (l && l.message) pfLog(l.message, l.level || 'info', l.time || l.timestamp || d.updated_at);
+    }
+    _pfLL = logs.length;
+    if (d.recovery_required) {
+      _pfTaskInfo.status = 'recovery';
+      _pfTaskInfo.progress = '请联系管理员在采样历史核实原 JVM';
+      updatePfTaskInfo();
+      slowProfilerPoll();
+      return;
+    }
+    if (d.status === 'running' && (_pfTaskInfo.status === 'cancelling' || _pfTaskInfo.cancelRequested)) {
+      _pfTaskInfo.status = 'cancelling';
+      _pfTaskInfo.progress = '等待后端确认停止';
+      updatePfTaskInfo();
+      return;
+    }
+    const el = profilerElapsedSeconds(d);
+    const totalDur = _pfDur || Number(d.duration) || 30;
+    const serverProgress = Number.isFinite(Number(d.progress)) ? Math.max(0, Math.min(100, Number(d.progress))) : 0;
+    _pfTaskInfo.status = d.status;
+    if (d.type) _pfTaskInfo.type = d.type;
+    if (d.event) _pfTaskInfo.event = d.event;
+    if (d.status === 'running') {
+      const overtime = totalDur > 0 && el > totalDur;
+      const measured = Number.isFinite(d.elapsed_seconds) && d.elapsed_seconds >= 0;
+      _pfTaskInfo.samplingConfirmed = measured || !!d.sampling_started_at;
+      const elapsed = measured ? `后端采样 ${Math.round(el)}s` : `前端观察 ${Math.round(el)}s`;
+      _pfTaskInfo.progress = overtime ? `后端仍在执行（${elapsed}），请等待后端状态` :
+        serverProgress > 0 ? `后端进度 ${Math.round(serverProgress)}% · ${elapsed}` :
+        `等待后端进度（${elapsed}）`;
+      _pfTaskInfo.progressPercent = Math.round(Math.min(95, serverProgress));
+      updatePfTaskInfo();
+      return;
+    }
+    // Only an exact terminal backend receipt releases the task lock.
+    clearInterval(_pfPollTimer); _pfPollTimer = null;
+    _pfLL = 0;
+    _pfPollingForConn = null;
+    _pfTaskInfo.progress = d.status;
+    _pfTaskInfo.progressPercent = Math.round(serverProgress);
+    _pfTaskInfo.outputFile = null;
+    if (d.status === 'completed') {
+      _pfTaskInfo.progressPercent = 100;
+      _pfTaskInfo.outputFile = typeof d.output_file === 'string' && d.output_file.trim() ? d.output_file : null;
+      _pfTaskInfo.progress = _pfTaskInfo.outputFile ? '100%' : '后端已结束，未返回结果文件';
+      updatePfTaskInfo();
+      if (_pfTaskInfo.outputFile) {
+        pfLog(`✓ 后端确认采样完成 · 输出文件: ${_pfTaskInfo.outputFile}`, 'ok', d.updated_at);
+        toast('后端确认完成，可查看结果','success');
+      } else {
+        pfLog('后端任务已结束，但未返回结果文件', 'warn', d.updated_at);
+        toast('任务已结束，结果文件不可用','warn');
+      }
+      loadLocalFiles(); loadPfHistory();
+    } else {
+      updatePfTaskInfo();
+      if (d.status === 'stopped') pfLog('后端确认任务已停止', 'warn');
+      else { pfLog('✗ 任务失败: ' + (d.message || '未知错误'), 'err'); toast('失败','error'); }
+    }
+    delete _pfTasksByConn[connId];
+    _clearPersistedPfTask(connId);
+    _pfTaskId = null;
+    _pfLastMsg = '';
+    _pfLastProgressLog = 0;
   } catch(e) {
-    if (!poll.signal.aborted) console.error('[pfPoll] error:', e);
+    if (owns()) markProfilerUnverified((pause ? '无法核实后端状态，请检查权限或任务后重新核实：' : '无法核实后端状态，保留任务并继续查询：') + (poll.signal.aborted ? '查询超时' : e.message), pause);
   } finally {
     clearTimeout(timeout);
     if (_pfPendingPoll === poll) _pfPendingPoll = null;
@@ -6051,6 +5884,8 @@ async function pfLog(msg, lv='info', timestamp=null) {
   if(_cntEl) _cntEl.textContent = (el?.children.length||0) + '行';
 }
 function pfClearLog() {
+  profilerLogGeneration++;
+  profilerRecentConnection = null;
   const el = document.getElementById('pfl-panel-log');
   if(el) el.innerHTML='<div class="o-dim">等待启动...</div>';
   const c = document.getElementById('pfLogCnt'); if(c) c.textContent='0行';
@@ -6059,10 +5894,7 @@ function pfClearLog() {
   // 之前 pfClearLog() 会调用 DELETE /api/profile/logs/{conn_id}，
   // 导致该连接下所有 profiler_tasks 被删除，重复采集时历史数据丢失
 
-  // 清空当前连接的任务状态缓存（如果任务已完成或被取消）
-  if (_currentConnId && _pfTasksByConn[_currentConnId] && !_pfTaskId) {
-    delete _pfTasksByConn[_currentConnId];
-  }
+
 }
 
 // ── Profiler History (handled by SamplingHistory component) ──────────────
@@ -6149,39 +5981,41 @@ function updateHistoryFilterLabel() {
   } else label.style.display = 'none';
 }
 
-async function loadConnectionProfilerLogs(connId) {
-  // 从数据库加载连接的采样日志
+async function loadConnectionProfilerLogs(connId, reuse = false) {
   const el = document.getElementById('pfl-panel-log');
-  if (!el) return;
-
+  if (!el || !sameProfilerConnection(connId, currentProfilerConnection()) ||
+      (_pfTaskId && sameProfilerConnection(connId, _pfPollingForConn))) return;
+  if (reuse && profilerRecentConnection === connId) return;
+  profilerRecentConnection = connId;
+  const generation = ++profilerLogGeneration;
+  const current = () => generation === profilerLogGeneration &&
+    sameProfilerConnection(connId, currentProfilerConnection()) &&
+    !(_pfTaskId && sameProfilerConnection(connId, _pfPollingForConn));
+  el.textContent = '正在读取最近任务状态…';
   try {
-    const r = await fetch(`${API}/profile/logs/${connId}`);
+    const r = await fetch(`${API}/profile/logs/${connId.split('/').map(encodeURIComponent).join('/')}`, {credentials:'same-origin', cache:'no-store'});
     const d = await r.json();
-    const logs = d.logs || [];
-
-    if (logs.length === 0) {
-      el.innerHTML = '<div class="o-dim">暂无采样日志</div>';
-      const c = document.getElementById('pfLogCnt');
-      if (c) c.textContent = '0行';
-      return;
+    if (!current()) return;
+    if (!r.ok || d.connection_id !== connId || !Array.isArray(d.tasks)) throw new Error(d.error || '任务列表不可核实');
+    el.replaceChildren();
+    const label = document.createElement('div');
+    label.className = 'o-dim';
+    label.textContent = d.tasks.length ? '最近任务状态（非完整采样日志）' : '暂无采样任务';
+    el.append(label);
+    for (const task of d.tasks) {
+      const row = document.createElement('div');
+      row.className = 'o-line';
+      row.style.whiteSpace = 'pre-wrap';
+      row.textContent = [task.updated_at, task.id, task.status, task.message].filter(Boolean).join(' · ');
+      el.append(row);
     }
-
-    el.innerHTML = '';
-    logs.forEach(log => {
-      const cls = {info:'o-line',dim:'o-dim',ok:'o-ok',error:'o-err',warn:'o-warn',success:'o-ok'}[log.level]||'o-line';
-      const d = document.createElement('div');
-      d.className = cls;
-      // 使用 innerHTML 保留换行符
-      d.innerHTML = log.message.replace(/\n/g, '<br>');
-      el.appendChild(d);
-    });
-    el.scrollTop = el.scrollHeight;
-
-    const c = document.getElementById('pfLogCnt');
-    if (c) c.textContent = logs.length + '行';
+    const count = document.getElementById('pfLogCnt');
+    if (count) count.textContent = d.tasks.length + ' 项';
   } catch(e) {
-    console.error('Failed to load profiler logs:', e);
-    el.innerHTML = '<div class="o-dim">加载日志失败</div>';
+    if (current()) {
+      profilerRecentConnection = null;
+      el.textContent = '加载最近任务状态失败：' + e.message;
+    }
   }
 }
 
@@ -7560,12 +7394,6 @@ window.upgradeConnectionById = upgradeConnectionById;
 window.reconnectCurrentConnection = reconnectCurrentConnection;
 
 
-
-// 来自 components/profiler.js
-window.pfSetTask = pfSetTask;
-window.pfGetTask = pfGetTask;
-window.getPfState = getPfState;
-window.renderProfilerStatus = renderProfilerStatus;
 
 // 来自 components/monitor.js
 window.getMetrics = getMetrics;

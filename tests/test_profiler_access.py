@@ -20,6 +20,7 @@ def sample(conformant_database, tmp_path, monkeypatch):
     for module in (server, profiler, authorization_service, audit_service):
         monkeypatch.setattr(module, "db", db)
     monkeypatch.setattr("services.profiler_service.get_db", lambda: db)
+    monkeypatch.setattr("services.profiler_service._profiler_service", None)
     root = tmp_path / "custom"
     root.mkdir()
     user = SimpleNamespace(id=1, is_admin=False)
@@ -546,3 +547,58 @@ def test_cpu_compare_rechecks_first_authorization_after_reading_both(sample, mon
 def test_cpu_compare_refuses_shared_file(sample):
     result = _comparison(sample, output_path=str(sample[2].with_suffix(".collapsed")))
     assert result.status_code == 409 and "同一份文件" in result.json["error"]
+
+
+def test_status_receipt_binds_task_and_connection(sample):
+    _, task, _, _ = sample
+    response = server.get_profile_status.__wrapped__(task)
+    assert response.json["task_id"] == task
+    assert response.json["connection_id"] == "opaque"
+    assert response.json["status"] == "completed"
+
+
+def test_log_summary_receipt_binds_connection_without_fake_logs(sample):
+    _, task, _, _ = sample
+    response = server.get_profiler_logs.__wrapped__("opaque")
+    assert response.json["connection_id"] == "opaque"
+    assert [row["id"] for row in response.json["tasks"]] == [task]
+    assert "logs" not in response.json
+
+
+def test_completed_but_missing_file_is_not_advertised(sample):
+    _, task, path, _ = sample
+    response = server.get_profile_status.__wrapped__(task)
+    assert response.json["output_file"] == path.name
+    assert response.cache_control.no_store
+    path.unlink()
+    response = server.get_profile_status.__wrapped__(task)
+    assert response.json["status"] == "completed"
+    assert response.json["output_file"] is None
+
+
+def test_status_service_mismatched_identity_is_rejected(sample, monkeypatch):
+    _, task, _, _ = sample
+    service = Mock()
+    service.get_task_status.return_value = {"success": True, "task": {
+        "id": "other-task", "connection_id": "opaque", "status": "completed", "message": "foreign log"
+    }}
+    monkeypatch.setattr("services.profiler_service.get_profiler_service", lambda: service)
+    response, status = server.get_profile_status.__wrapped__(task)
+    assert status == 409
+    assert "foreign log" not in response.get_data(as_text=True)
+
+
+def test_stale_terminal_snapshot_is_not_returned_after_task_changes(sample, monkeypatch):
+    _, task, _, db = sample
+    service = ProfilerService()
+    original = service.get_task_status
+
+    def stale(task_id):
+        snapshot = original(task_id)
+        db.update("profiler_tasks", {"status": "running", "output_path": None}, "id=?", (task_id,))
+        return snapshot
+
+    monkeypatch.setattr(service, "get_task_status", stale)
+    monkeypatch.setattr("services.profiler_service.get_profiler_service", lambda: service)
+    _, status = server.get_profile_status.__wrapped__(task)
+    assert status == 409
