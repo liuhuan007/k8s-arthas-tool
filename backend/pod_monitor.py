@@ -345,6 +345,36 @@ def _poll_point(runner, ns, pod, container="", *, pod_json=None):
     }
 
 
+def _nonnegative_counter(value: str) -> Optional[int]:
+    """An inaccessible or malformed counter is unknown, never a zero."""
+    if not re.fullmatch(r"[0-9]+", value.strip()):
+        return None
+    try:
+        return int(value)
+    except ValueError:
+        return None
+
+
+def _parse_cpu_stat(text: str) -> dict:
+    """Normalize cgroup v1 ns and v2 usec to the existing ns API contract."""
+    counters = {}
+    for line in text.splitlines():
+        parts = line.split()
+        if len(parts) != 2:
+            continue
+        key, raw = parts
+        if key not in {"nr_periods", "nr_throttled", "throttled_time", "throttled_usec"}:
+            continue
+        value = _nonnegative_counter(raw)
+        if value is None:
+            continue
+        if key == "throttled_usec":
+            key, value = "throttled_time", value * 1000
+        counters.setdefault("cpu_" + key, set()).add(value)
+    # Do not silently choose between conflicting readings of the same counter.
+    return {key: next(iter(values)) for key, values in counters.items() if len(values) == 1}
+
+
 def collect_container_metrics(runner: KubectlRunner, ns: str, pod: str, container: str) -> dict:
     """在容器内执行命令采集精细指标（并发 3 次 exec，减少总耗时）"""
     import concurrent.futures
@@ -363,12 +393,14 @@ def collect_container_metrics(runner: KubectlRunner, ns: str, pod: str, containe
         "threads=$(awk '/^Threads:/{print $2}' /proc/$p/status 2>/dev/null); "
         "cmd=$(cat /proc/$p/cmdline 2>/dev/null | tr '\\0' ' ' | head -c 120); "
         "if [ -z \"$cmd\" ]; then cmd=$name; fi; "
-        "utime=0; stime=0; "
-        "if [ -f /proc/$p/stat ]; then "
-        "stat_line=$(cat /proc/$p/stat 2>/dev/null); "
-        "utime=$(echo $stat_line | awk '{print $14}'); "
-        "stime=$(echo $stat_line | awk '{print $15}'); "
-        "fi; "
+        "utime=; stime=; "
+        "if stat_line=$(cat /proc/$p/stat 2>/dev/null) && [ -n \"$stat_line\" ]; then "
+        # Fields 14/15 are positions 12/13 after the final parenthesized comm.
+        "stat_fields=${stat_line##*\") \"}; "
+        "if [ \"$stat_fields\" != \"$stat_line\" ]; then "
+        "utime=$(printf '%s\\n' \"$stat_fields\" | awk '{print $12}'); "
+        "stime=$(printf '%s\\n' \"$stat_fields\" | awk '{print $13}'); "
+        "fi; fi; "
         "echo \"$p|$name|$state|$ppid|$threads|$utime|$stime|$cmd\"; "
         "fi; done"
     )
@@ -384,13 +416,16 @@ def collect_container_metrics(runner: KubectlRunner, ns: str, pod: str, containe
             "|| cat /sys/fs/cgroup/memory.max 2>/dev/null || true; "
             "echo '===CPUSTAT==='; "
             "cat /sys/fs/cgroup/cpu/cpu.stat 2>/dev/null "
-            "|| cat /sys/fs/cgroup/cpu.stat 2>/dev/null | head -5 || true; "
+            "|| cat /sys/fs/cgroup/cpu,cpuacct/cpu.stat 2>/dev/null "
+            "|| cat /sys/fs/cgroup/cpuacct,cpu/cpu.stat 2>/dev/null "
+            "|| cat /sys/fs/cgroup/cpu.stat 2>/dev/null || true; "
             "echo '===DISK==='; "
             "df -hP 2>/dev/null | grep -v '^Filesystem' || true; "
             "echo '===DISKROOT==='; "
-            "df -hP / 2>/dev/null | tail -1 || true; "
+            "if root_df=$(df -hP / 2>/dev/null); then printf '%s\\n' \"$root_df\" | tail -1; fi; "
             "echo '===FD==='; "
-            "ls /proc/1/fd 2>/dev/null | wc -l || echo 0",
+            "if fds=$(ls -1 /proc/1/fd 2>/dev/null); then "
+            "if [ -n \"$fds\" ]; then printf '%s\\n' \"$fds\" | wc -l; else echo 0; fi; fi",
             timeout=10)
         if rc != 0:
             import logging as _log
@@ -458,19 +493,17 @@ def collect_container_metrics(runner: KubectlRunner, ns: str, pod: str, containe
             mem_limit_str = limit_parts[0].strip().splitlines()
             if mem_limit_str:
                 val = mem_limit_str[0].strip()
-                if val.isdigit() and int(val) < 2**60:
-                    result["cgroup_mem_limit_bytes"] = int(val)
+                if val == "max":
+                    result["cgroup_mem_limit_unbounded"] = True  # this cgroup, not its ancestors
+                else:
+                    limit = _nonnegative_counter(val)
+                    if limit is not None and limit < 2**60:
+                        result["cgroup_mem_limit_bytes"] = limit
 
             # CPU stat
             if len(limit_parts) > 1:
                 cpu_parts = limit_parts[1].split('===DISK===')
-                for line in cpu_parts[0].strip().splitlines():
-                    parts = line.split()
-                    if len(parts) == 2 and parts[0] in ("throttled_time", "nr_throttled", "nr_periods"):
-                        try:
-                            result[f"cpu_{parts[0]}"] = int(parts[1])
-                        except Exception:
-                            pass
+                result.update(_parse_cpu_stat(cpu_parts[0]))
 
                 # 磁盘（所有挂载点）
                 if len(cpu_parts) > 1:
@@ -514,28 +547,26 @@ def collect_container_metrics(runner: KubectlRunner, ns: str, pod: str, containe
                     fd_text = fd_parts[1] if len(fd_parts) > 1 else ''
 
                     if root_text.strip():
-                        root_line = root_text.strip().splitlines()
-                        if root_line:
-                            parts = root_line[0].split()
-                            if len(parts) >= 5:
-                                result["disk_total"] = parts[1]
-                                result["disk_used"] = parts[2]
-                                result["disk_avail"] = parts[3]
-                                result["disk_use_pct"] = parts[4]
-                    elif disk_mounts:
-                        root_m = next((m for m in disk_mounts if m["mount"] == "/"), disk_mounts[0])
-                        result["disk_total"] = root_m["size"]
-                        result["disk_used"] = root_m["used"]
-                        result["disk_avail"] = root_m["avail"]
-                        result["disk_use_pct"] = root_m["use_pct"]
+                        parts = root_text.strip().splitlines()[-1].split()
+                        if len(parts) >= 6 and parts[-1] == "/" and re.fullmatch(r"[0-9]+%", parts[-2]):
+                            result["disk_total"] = parts[-5]
+                            result["disk_used"] = parts[-4]
+                            result["disk_avail"] = parts[-3]
+                            result["disk_use_pct"] = parts[-2]
+                    if "disk_use_pct" not in result:
+                        root_m = next((m for m in disk_mounts if m["mount"] == "/"), None)
+                        if root_m is not None:
+                            result["disk_total"] = root_m["size"]
+                            result["disk_used"] = root_m["used"]
+                            result["disk_avail"] = root_m["avail"]
+                            result["disk_use_pct"] = root_m["use_pct"]
 
                     # FD
                     if fd_text.strip():
                         fd_val = fd_text.strip().splitlines()[0].strip()
-                        try:
-                            result["open_fds"] = int(fd_val)
-                        except Exception:
-                            pass
+                        count = _nonnegative_counter(fd_val)
+                        if count is not None:
+                            result["open_fds"] = count
 
     # ── 解析第二次 exec：进程列表 + 网络 ───────────────────────────────────
     if rc2 == 0 and out2:
@@ -563,22 +594,21 @@ def collect_container_metrics(runner: KubectlRunner, ns: str, pod: str, containe
                 if len(parts) < 8:
                     continue
                 pid, name, state, ppid, threads, utime, stime, cmd = parts
-                # 计算 CPU 占用（简化：utime + stime 的 tick 数）
-                try:
-                    cpu_ticks = int(utime or 0) + int(stime or 0)
-                except (ValueError, TypeError):
-                    cpu_ticks = 0
+                # CPU ticks are cumulative, not an instantaneous usage rate.
+                user_ticks, system_ticks = _nonnegative_counter(utime), _nonnegative_counter(stime)
+                cpu_ticks = user_ticks + system_ticks if user_ticks is not None and system_ticks is not None else None
+                thread_count = _nonnegative_counter(threads)
                 processes.append({
                     "pid": pid,
                     "name": name,
                     "stat": state,
                     "ppid": ppid,
-                    "threads": threads,
+                    "threads": str(thread_count) if thread_count is not None else None,
                     "cpu_ticks": cpu_ticks,
                     "cmd": cmd[:120] if cmd else name,
                 })
             # 按 CPU tick 数降序排列
-            processes.sort(key=lambda p: p.get('cpu_ticks', 0), reverse=True)
+            processes.sort(key=lambda p: (p['cpu_ticks'] is not None, p['cpu_ticks'] or 0), reverse=True)
 
         result["processes"] = processes
         if not processes:

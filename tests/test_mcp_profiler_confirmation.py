@@ -540,3 +540,35 @@ def test_legacy_direct_execution_tools_fail_closed_before_connection_lookup(
         "message": "该工具只能通过受治理的 Task Center 诊断计划执行，不能从 MCP 直连 Arthas。",
     }
     assert "internal-connection-secret" not in json.dumps(response)
+
+
+@pytest.mark.parametrize("readable", [False, True])
+def test_pod_metrics_keeps_unknown_process_count_and_normalized_throttling(monkeypatch, readable):
+    from backend import pod_monitor
+
+    class _Target:
+        namespace = "order"
+        pod_name = "order-1"
+        container = "app"
+
+    class _Connection:
+        target = _Target()
+        executor = object()
+
+    monkeypatch.setattr(mcp_server, "_get_connection", lambda conn_id: _Connection())
+    monkeypatch.setattr(pod_monitor, "collect_pod_snapshot", lambda *a: {
+        "container_metrics": {"cgroup_mem_limit_unbounded": True, "cpu_throttled_time": 1250000000,
+                              "cpu_nr_throttled": 2, "open_fds": 0},
+        "top_metrics": {"cpu_millicores": 0, "memory_bytes": 0},
+        "processes": [{"pid": "42", "cpu_ticks": 150}] if readable else [],
+        "processes_error": "" if readable else "read failed",
+    })
+    response = json.loads(_call("pod_metrics", {"connection_id": "internal-connection-secret"}))
+    assert response["cpu"] == 0 and response["memory"] == 0
+    assert response["process_count"] == (1 if readable else None)
+    assert response["process_status"] == ("observed" if readable else "unknown")
+    assert response["memory_limit_state"] == "unbounded_at_cgroup"
+    assert response["cpu_throttled_time_ns"] == 1250000000
+    assert response["cpu_nr_throttled"] == 2 and response["pid1_open_fds"] == 0
+    assert response["top_processes"] == ([{"pid": "42", "cpu": None, "mem": None, "cpu_ticks": 150}]
+                                          if readable else [])

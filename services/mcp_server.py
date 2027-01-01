@@ -618,15 +618,26 @@ async def execute_tool(tool_name: str, arguments: Dict[str, Any]) -> str:
         snapshot = collect_pod_snapshot(runner, target.namespace, target.pod_name, target.container)
         cm = snapshot.get("container_metrics", {})
         top = snapshot.get("top_metrics", {})
-        procs = snapshot.get("processes", [])
+        procs = snapshot.get("processes")
+        processes_observed = (isinstance(procs, list) and not snapshot.get("processes_error")
+                              and not cm.get("processes_error") and not snapshot.get("error"))
+        memory_limit = cm.get("cgroup_mem_limit_bytes")
         summary = {
             "cpu": top.get("cpu_millicores", "N/A"),
             "memory": top.get("memory_bytes", "N/A"),
-            "memory_limit": cm.get("cgroup_mem_limit_bytes", "N/A"),
-            "process_count": len(procs),
+            "memory_limit": memory_limit if memory_limit is not None else "N/A",
+            "memory_limit_state": ("bounded" if memory_limit is not None
+                                   else "unbounded_at_cgroup" if cm.get("cgroup_mem_limit_unbounded") is True
+                                   else "unknown"),
+            "cpu_throttled_time_ns": cm.get("cpu_throttled_time"),
+            "cpu_nr_throttled": cm.get("cpu_nr_throttled"),
+            "pid1_open_fds": cm.get("open_fds"),
+            "process_count": len(procs) if processes_observed else None,
+            "process_status": "observed" if processes_observed else "unknown",
             "top_processes": [
-                {"pid": p.get("pid"), "cpu": p.get("cpu"), "mem": p.get("mem")}
-                for p in procs[:5]
+                {"pid": p.get("pid"), "cpu": p.get("cpu"), "mem": p.get("mem"),
+                 **({"cpu_ticks": p["cpu_ticks"]} if "cpu_ticks" in p else {})}
+                for p in (procs[:5] if processes_observed else [])
             ],
         }
         return json.dumps(summary, ensure_ascii=False, indent=2)

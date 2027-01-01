@@ -6488,7 +6488,7 @@ function renderOverview(snap) {
     <div class="ic"><div class="ic-hd"><span>🏷️</span><span class="ic-tt">Labels</span></div>
     <div class="ic-bd"><div class="tagw">${Object.entries(info.labels||{}).map(([k,v])=>`<div class="ltag"><b>${esc(k)}</b>: ${esc(v)}</div>`).join('')||'<span style="color:var(--tx3)">无</span>'}</div></div></div>
     <div class="ic"><div class="ic-hd"><span>ℹ️</span><span class="ic-tt">基本信息</span></div>
-    <div class="ic-bd">${mkv('Service Account',info.service_account||'—')}${mkv('Restart Policy',info.restart_policy)}${mkv('QoS Class',info.qos_class||'—')}${cm.open_fds!=null?mkv('打开 FD 数',cm.open_fds):''}</div></div>
+    <div class="ic-bd">${mkv('Service Account',info.service_account||'—')}${mkv('Restart Policy',info.restart_policy)}${mkv('QoS Class',info.qos_class||'—')}${cm.open_fds!=null?mkv('PID 1 打开 FD 数',cm.open_fds):''}</div></div>
   </div>`;
   document.getElementById('pmp-ov').innerHTML = html;
 }
@@ -6546,10 +6546,10 @@ function renderMetrics(snap) {
     <div class="gauge-card"><div class="gauge-hd"><span class="gauge-tt">容器 · ${esc(snap.target_container || '—')}</span></div>
     <div class="gauge-in"><div class="gauge-rows" style="width:100%">
       ${gRow('cgroup 内存',monitorBytes(mu))}
-      ${gRow('cgroup 限额',monitorBytes(ml))}
-      ${gRow('打开 FD 数',cm.open_fds??'—')}
-      ${gRow('CPU 节流时间',cm.cpu_throttled_time!=null?(cm.cpu_throttled_time/1e9).toFixed(2)+'s':'—')}
-      ${gRow('CPU 节流次数',cm.cpu_nr_throttled??'—')}
+      ${gRow('cgroup 限额',cm.cgroup_mem_limit_unbounded === true ? '本层不限额（上级可能限制）' : monitorBytes(ml))}
+      ${gRow('PID 1 打开 FD 数',cm.open_fds??'—')}
+      ${gRow('CPU 累计节流时间',Number.isFinite(cm.cpu_throttled_time) && cm.cpu_throttled_time >= 0 ? (cm.cpu_throttled_time/1e9).toFixed(2)+'s':'—')}
+      ${gRow('CPU 累计节流次数',cm.cpu_nr_throttled??'—')}
       ${gRow('Pod 重启合计',snap?.pod_info?.containers?.reduce((s,c)=>s+c.restart_count,0)??'—')}
       ${gRow('Pod QoS',snap?.pod_info?.qos_class||'—')}
     </div></div></div>
@@ -6641,10 +6641,10 @@ function renderProcs(snap) {
   // 调试：打印进程数据结构
   console.log('[renderProcs] processes data:', procs.slice(0, 2));
   el.innerHTML = `<div style="background:var(--bg2);border:1px solid var(--ln);border-radius:7px;overflow:hidden;margin-bottom:8px">
-    <table class="ptbl"><thead><tr><th>PID</th><th>进程名</th><th>状态</th><th>线程</th><th>CPU ticks</th><th>命令</th></tr></thead>
+    <table class="ptbl"><thead><tr><th>PID</th><th>进程名</th><th>状态</th><th>线程</th><th>累计 CPU ticks</th><th>命令</th></tr></thead>
     <tbody>${procs.map(raw=>{ const p = normProc(raw); return `<tr><td class="ppid">${esc(p.pid)}</td><td style="color:var(--a)">${esc(p.name)}</td><td class="ps-${(p.stat||'S')[0]}">${esc(p.stat)}</td><td>${esc(String(p.threads))}</td><td>${esc(String(p.cpu_ticks))}</td><td style="max-width:300px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(p.cmd)}">${esc(p.cmd)}</td></tr>`; }).join('')}</tbody>
     </table></div>
-  <div style="font-size:10px;color:var(--tx3)">状态: <code>R</code>=运行中 <code>S</code>=睡眠 <code>D</code>=不可中断 <code>Z</code>=僵尸 <code>T</code>=停止</div>`;
+  <div style="font-size:10px;color:var(--tx3)">CPU ticks 为进程累计计数，不是当前 CPU 使用率。 状态: <code>R</code>=运行中 <code>S</code>=睡眠 <code>D</code>=不可中断 <code>Z</code>=僵尸 <code>T</code>=停止</div>`;
 }
 
 function renderNetwork(snap) {

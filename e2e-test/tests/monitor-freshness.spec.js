@@ -106,3 +106,20 @@ test('cached refresh does not renew the original collection time',async({page})=
   await expect(page.locator('#pmTs')).toContainText('已过期');
   expect(await page.evaluate(()=>workspaceMonitorState('a').snap)).toBeNull();
 });
+
+test('container telemetry explicitly states cumulative units and PID 1 scope',async({page})=>{
+  await setup(page); await show(page,snapshot(fixedTime,{container_metrics:{
+    cgroup_mem_usage_bytes:0,cgroup_mem_limit_unbounded:true,cpu_throttled_time:1250000000,
+    cpu_nr_throttled:2,open_fds:0
+  },processes:[{pid:'1',name:'java',cpu_ticks:0}]}));
+  await page.evaluate(()=>switchPm('mt'));
+  const metrics=page.locator('#pmp-mt');
+  await expect(metrics).toContainText('本层不限额（上级可能限制）');
+  await expect(metrics).toContainText('CPU 累计节流时间');
+  await expect(metrics).toContainText('1.25s');
+  await expect(metrics).toContainText('CPU 累计节流次数');
+  await expect(metrics).toContainText('PID 1 打开 FD 数');
+  await page.evaluate(()=>switchPm('pr'));
+  await expect(page.locator('#pmp-pr')).toContainText('累计 CPU ticks');
+  await expect(page.locator('#pmp-pr')).toContainText('不是当前 CPU 使用率');
+});
