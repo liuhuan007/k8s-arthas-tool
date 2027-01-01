@@ -418,3 +418,64 @@ def test_cached_monitor_snapshot_preserves_timezone_aware_collection_timestamp(m
     second = monitor.call(server.pod_snapshot)
     assert second.status_code == 200 and second.json["timestamp"] == stamp
     assert monitor.runner.get_pod_metrics.call_count == 1
+
+@pytest.mark.parametrize("view", [server.get_pod_logs, server.download_container_logs])
+def test_explicit_connected_pod_sibling_log_scope(monitor, view):
+    live = monitor.runner.get_pod_json.return_value
+    live["spec"]["containers"].append({"name": "sidecar", "image": "test"})
+    live["status"]["containerStatuses"].append({"name": "sidecar", "containerID": "ctr-b", "restartCount": 1})
+    args = dict(connection_id="c", connection_container="app", pod_uid="uid-a",
+                container="sidecar", container_id="ctr-b")
+    with monitor.call(view, **args) as result:
+        assert result.status_code == 200
+        if view == server.get_pod_logs:
+            assert result.json["connection_id"] == "c"
+            assert result.json["container_id"] == "ctr-b"
+            assert result.json["container"] == "sidecar"
+        else:
+            assert "sidecar" in result.headers["Content-Disposition"]
+    assert "-c" in monitor.runner._run.call_args.args[0]
+    assert "sidecar" in monitor.runner._run.call_args.args[0]
+    assert monitor.call(view, **{**args, "connection_container": "other"}).status_code == 409
+    assert monitor.call(view, **{**args, "pod_name": "other"}).status_code == 409
+    assert monitor.call(view, **{**args, "container_id": "old"}).status_code == 409
+    assert monitor.call(view, **{**args, "container_id": ""}).status_code == 400
+    assert monitor.call(view, **{**args, "connection_id": ""}).status_code == 400
+    # A sibling selection is an explicit log-only operation, not a change to monitoring scope.
+    assert monitor.call(server.pod_snapshot, **args).status_code == 409
+
+
+def test_log_response_includes_exact_instance_receipt(monitor):
+    result = monitor.call(server.get_pod_logs, connection_id="c", connection_container="app")
+    assert result.status_code == 200
+    assert result.json["connection_id"] == "c"
+    assert result.json["pod_uid"] == "uid-a"
+    assert result.json["container_id"] == "ctr-a"
+
+
+def test_log_connection_anchor_changed_during_read(monitor):
+    def change(*args, **kwargs):
+        monitor.db.update("connections", {"container_name": "sidecar"}, "id=?", ("c",))
+        return 0, "old log", ""
+    monitor.runner._run.side_effect = change
+    response = monitor.call(server.get_pod_logs, connection_id="c", connection_container="app")
+    assert response.status_code == 409
+    assert "old log" not in response.get_data(as_text=True)
+
+
+@pytest.mark.parametrize("table", ["user_namespaces", "user_clusters"])
+def test_sibling_log_scope_does_not_bypass_permission(monitor, table):
+    monitor.db.delete(table, "user_id=?", (1,))
+    result = monitor.call(server.get_pod_logs, connection_id="c", connection_container="app",
+                          container="sidecar", pod_uid="uid-a", container_id="ctr-b")
+    assert result.status_code == 403
+    monitor.factory.assert_not_called()
+
+
+def test_sibling_log_scope_requires_owned_connection(monitor):
+    monitor.db.insert("users", dict(id=999, username="fixture-other-owner", password_hash="unused"))
+    monitor.db.update("connections", {"owner_user_id": 999}, "id=?", ("c",))
+    result = monitor.call(server.get_pod_logs, connection_id="c", connection_container="app",
+                          container="sidecar", pod_uid="uid-a", container_id="ctr-b")
+    assert result.status_code == 403
+    monitor.factory.assert_not_called()

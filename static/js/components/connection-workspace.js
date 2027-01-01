@@ -557,9 +557,14 @@ const ConnectionWorkspace = (function() {
     });
   }
 
+  function monitorSelectionKey(vm) {
+    return JSON.stringify([vm.id, vm.podConnId, vm.cluster, vm.namespace, vm.pod, vm.container]);
+  }
+
   function scheduleMonitorSnapshot(vm) {
-    if (typeof loadSnap !== 'function' || !vm || vm.state !== 'connected') return;
-    const key = `${vm.id}:${vm.podConnId || ''}`;
+    if (!vm || vm.state !== 'connected') { leaveMonitor(); return; }
+    if (typeof loadSnap !== 'function') return;
+    const key = monitorSelectionKey(vm);
     const now = Date.now();
     if (monitorSnapshotKey === key && now - monitorSnapshotAt < 30000) return;
     monitorSnapshotKey = key;
@@ -568,7 +573,10 @@ const ConnectionWorkspace = (function() {
     monitorSnapshotTimer = setTimeout(() => {
       const focusId = ConnectionStore.getFocusId();
       const focusConn = ConnectionStore.getFocusConnection();
-      if (focusId !== vm.id || (focusConn && resolveWorkspaceTab(focusConn, normalizeConnection(focusConn)) !== 'monitor')) return;
+      if (!focusConn || focusId !== vm.id) return;
+      const current = normalizeConnection(focusConn);
+      if (current.state !== 'connected' || resolveWorkspaceTab(focusConn, current) !== 'monitor' ||
+          monitorSelectionKey(current) !== key) return;
       loadSnap(true);
     }, 80);
   }

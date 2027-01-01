@@ -1408,9 +1408,9 @@ document.addEventListener('DOMContentLoaded', function() {
                 <select id="logCtr" style="width:128px"></select>
                 <select id="logTail"><option value="200" selected>200行</option><option value="500">500行</option><option value="1000">1000行</option><option value="3000">3000行</option></select>
                 <select id="logSince"><option value="">不限时间</option><option value="5m">近5分钟</option><option value="30m">近30分钟</option><option value="1h">近1小时</option><option value="6h">近6小时</option></select>
-                <input id="logFilt" type="text" placeholder="🔍 关键词过滤...">
+                <input id="logFilt" type="text" placeholder="🔍 关键词高亮..." aria-label="高亮日志关键词">
                 <button class="btn btn-p" style="padding:4px 12px;font-size:11px" onclick="loadLogs()">加载日志</button>
-                <button class="btn btn-dl" style="padding:4px 12px;font-size:11px" onclick="downloadLogsFile()" id="btnDlLog" disabled>↓ 下载</button>
+                <button class="btn btn-dl" style="padding:4px 12px;font-size:11px" onclick="downloadLogsFile()" id="btnDlLog" title="下载当前已加载的原始日志" disabled>↓ 下载原始日志</button>
                 <button class="btn btn-g" style="padding:4px 9px;font-size:11px" onclick="toggleWrap()">换行</button>
                 <span id="logStat" style="font-size:10px;color:var(--tx3)"></span>
               </div>

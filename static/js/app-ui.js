@@ -1343,6 +1343,9 @@ function _initConnectionStore() {
   
   // 订阅状态变化
   ConnectionStore.subscribe((newState, oldState) => {
+    const lostPod = ['pod_connected', 'arthas_ready', 'arthas_upgrading'].includes(oldState.connState) &&
+      !['pod_connected', 'arthas_ready', 'arthas_upgrading'].includes(newState.connState);
+    if (newState.currentConnId !== oldState.currentConnId || lostPod) clearLogSnapshot();
     // 更新本地变量
     _connections = newState.connections;
     _currentConnId = newState.currentConnId;
@@ -1788,6 +1791,8 @@ async function reconnectConnectionById(connId, options = {}) {
   _ap = syncPodTargetFromConnection(conn) || normalizeConnTarget(conn) || getCurrentPodTarget();
   window._manualTargetDirty = false;
 
+  // A reconnect can reuse the same id and Pod name but a different live instance.
+  resetMonitor('正在重连，请等待新的实例快照');
   clearReconnectProfilerState(conn.id);
   updateReconnectConnectionState(conn.id, {
     state: 'connecting',
@@ -6247,6 +6252,7 @@ function startMonitorFreshness() {
 
 function leaveMonitorView() {
   if (monitorAddress || window._monitorSnapshotInflight) resetMonitor();
+  else clearLogSnapshot();
 }
 
 let workspaceSnapshotFailed = false;
@@ -6786,81 +6792,112 @@ function renderConfig(snap) {
 // ── Logs ──────────────────────────────────────────────────────────────────────
 let logGeneration = 0;
 let logSource = '';
+let logReceipt = null;
+let logController = null;
 function collectionTarget() {
   const t = getT();
   return JSON.stringify([_currentConnId, t.cluster_name, t.namespace, t.pod_name, t.container]);
 }
+function logTarget() {
+  if (!_currentConnId || !['pod_connected','arthas_ready','arthas_upgrading'].includes(_connState) ||
+      monitorAddress !== collectionTarget() || !_snap?.pod_uid) return null;
+  if (window.ConnectionStore?.getFocusId && ConnectionStore.getFocusId() !== _currentConnId) return null;
+  const t = getT();
+  const container = document.getElementById('logCtr')?.value;
+  const target = instancePayload(t, _snap, container);
+  if (!container || !target.container_id || _snap.pod_info?.name !== t.pod_name ||
+      _snap.pod_info?.namespace !== t.namespace) return null;
+  return {cluster_name:t.cluster_name, namespace:t.namespace, pod_name:t.pod_name,
+    container, pod_uid:target.pod_uid, container_id:target.container_id,
+    connection_id:_currentConnId, connection_container:t.container};
+}
 function logSelection() {
-  return JSON.stringify([collectionTarget(), ...['logCtr','logTail','logSince'].map(id => document.getElementById(id).value)]);
+  return JSON.stringify([logTarget(), ...['logTail','logSince'].map(id => document.getElementById(id)?.value)]);
 }
 function clearLogSnapshot() {
   ++logGeneration;
+  logController?.abort();
+  logController = null;
   _logRaw = logSource = '';
-  document.getElementById('logStat').textContent = '';
-  document.getElementById('btnDlLog').disabled = true;
-  document.getElementById('logBox').textContent = '请加载日志';
+  logReceipt = null;
+  const stat = document.getElementById('logStat');
+  const button = document.getElementById('btnDlLog');
+  const box = document.getElementById('logBox');
+  if (stat) stat.textContent = '';
+  if (button) button.disabled = true;
+  if (box) box.textContent = '请加载日志';
 }
 document.addEventListener('change', event => {
   if (['logCtr','logTail','logSince'].includes(event.target.id)) clearLogSnapshot();
 });
+document.addEventListener('input', event => {
+  if (event.target.id === 'logFilt' && logReceipt && logSource === logSelection())
+    renderLogs(_logRaw, event.target.value.trim());
+});
 async function loadLogs() {
   clearLogSnapshot();
   if (!validateSelectedNamespace()) return;
+  const target = logTarget();
+  const box = document.getElementById('logBox');
+  if (!target) {
+    box.textContent = '请先连接 Pod 并刷新监控，确认当前容器实例后加载日志';
+    return;
+  }
   const request = logGeneration;
   const source = logSelection();
-  const current = () => request === logGeneration && source === logSelection();
-  const t = getT();
-  if(!t.cluster_name || !t.pod_name) { toast('请先配置目标 Pod','warn'); return; }
-  const container = document.getElementById('logCtr').value;
+  const current = () => {
+    if (request !== logGeneration) return false;
+    if (source === logSelection()) return true;
+    clearLogSnapshot();
+    return false;
+  };
   const tail = parseInt(document.getElementById('logTail').value);
   const since = document.getElementById('logSince').value;
-  const filter = document.getElementById('logFilt').value.trim();
-  const box = document.getElementById('logBox');
-  box.innerHTML = '<div class="o-dim">加载中...</div>';
+  const controller = new AbortController();
+  logController = controller;
+  box.textContent = '加载中...';
   try {
     const r = await fetch(`${API}/monitor/logs`, {method:'POST', headers:{'Content-Type':'application/json'},
-      body: JSON.stringify({...instancePayload(t, _snap, container || t.container), tail, since})});
-    // 先检查 Content-Type，防止 server 返回 HTML 错误页被误当 JSON 解析
+      credentials:'same-origin', signal:controller.signal, body:JSON.stringify({...target, tail, since})});
     const ct = r.headers.get('content-type') || '';
-    if(!ct.includes('application/json')) {
-      const text = await r.text();
-      throw new Error(`服务器返回非 JSON 响应 (${r.status})。\n请确认 server.py 正在运行（python server.py）\n响应前100字符: ${text.slice(0,100)}`);
-    }
-    if(!r.ok) {
-      const e = await r.json();
-      throw new Error(e.error || `请求失败 (${r.status})`);
-    }
+    if (!ct.includes('application/json')) throw new Error(`服务器响应格式错误 (HTTP ${r.status})`);
     const d = await r.json();
     if (!current()) return;
-    if (d.pod_uid && _snap && d.pod_uid !== _snap.pod_uid) throw new Error('实例已变化，请刷新监控');
-    if (d.error || typeof d.logs !== 'string') throw new Error(d.error || '日志格式无效');
+    if (!r.ok || d.error) throw new Error(d.error || `请求失败 (HTTP ${r.status})`);
+    if (d.connection_id !== target.connection_id || d.pod_uid !== target.pod_uid ||
+        d.container !== target.container || d.container_id !== target.container_id)
+      throw new Error('日志实例回执不一致，请刷新监控后重试');
+    if (typeof d.logs !== 'string' || !Number.isInteger(d.count) || d.count < 0)
+      throw new Error('日志格式无效');
     _logRaw = d.logs;
     logSource = source;
-    renderLogs(_logRaw, filter);
-    document.getElementById('logStat').textContent = `${_logRaw.split('\n').length} 行`;
+    logReceipt = target;
+    renderLogs(_logRaw, document.getElementById('logFilt').value.trim());
+    document.getElementById('logStat').textContent = `${target.pod_name} / ${target.container} · ${d.count} 行`;
     document.getElementById('btnDlLog').disabled = !_logRaw;
   } catch(e) {
     if (!current()) return;
-    box.innerHTML = `<div class="o-err" style="white-space:pre-wrap;font-size:11px">加载失败: ${esc(e.message)}</div>`;
+    box.textContent = `加载失败: ${e.message}`;
+  } finally {
+    if (logController === controller) logController = null;
   }
 }
 
 function renderLogs(raw, filter) {
   const box = document.getElementById('logBox');
-  const lines = raw.split('\n');
+  if (!raw) { box.textContent = '当前范围暂无日志'; return; }
+  const lines = raw.split(/\r?\n/);
+  if (lines[lines.length - 1] === '') lines.pop();
+  const re = filter ? new RegExp('(' + filter.replace(/[.*+?^${}()|[\]\\]/g,'\\$&') + ')', 'gi') : null;
   const html = lines.map(line => {
     let cls = 'll-i';
     const ll = line.toLowerCase();
     if(ll.includes('error')||ll.includes('exception')||ll.includes('fatal')) cls='ll-e';
     else if(ll.includes('warn')) cls='ll-w';
     else if(ll.includes('debug')||ll.includes('trace')) cls='ll-d';
-    let content = esc(line), hiCls = '';
-    if(filter && line.toLowerCase().includes(filter.toLowerCase())) {
-      hiCls = ' ll-hi';
-      const re = new RegExp(filter.replace(/[.*+?^${}()|[\]\\]/g,'\\$&'), 'gi');
-      content = content.replace(re, m => `<mark style="background:rgba(251,191,36,.25);color:var(--a6)">${esc(m)}</mark>`);
-    }
-    return `<div class="${cls}${hiCls}">${content}</div>`;
+    const parts = re ? line.split(re) : [line];
+    const content = parts.map((part,i) => i % 2 ? `<mark style="background:rgba(251,191,36,.25);color:var(--a6)">${esc(part)}</mark>` : esc(part)).join('');
+    return `<div class="${cls}${parts.length > 1 ? ' ll-hi' : ''}">${content}</div>`;
   }).join('');
   box.innerHTML = html; box.scrollTop = box.scrollHeight;
 }
@@ -6871,14 +6908,12 @@ function toggleWrap() {
 }
 
 function downloadLogsFile() {
-  if (!_logRaw || logSource !== logSelection()) {
+  if (!_logRaw || !logReceipt || logSource !== logSelection()) {
     clearLogSnapshot();
     toast('请重新加载当前目标的日志', 'warn');
     return;
   }
-  const t = getT();
-  const ctr = document.getElementById('logCtr').value || 'default';
-  const fname = `logs-${t.pod_name}-${ctr||'default'}-${fmtNowTs()}.log`;
+  const fname = `logs-${logReceipt.pod_name}-${logReceipt.container}-${fmtNowTs()}.log`;
   const blob = new Blob([_logRaw], {type:'text/plain;charset=utf-8'});
   const url = URL.createObjectURL(blob); const a = document.createElement('a');
   a.href=url; a.download=fname; a.click(); URL.revokeObjectURL(url);

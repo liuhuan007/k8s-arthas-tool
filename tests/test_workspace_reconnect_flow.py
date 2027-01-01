@@ -44,7 +44,8 @@ class TestWorkspaceReconnectFlow(unittest.TestCase):
     def test_workspace_invalid_sampling_tab_cannot_keep_legacy_profiler_panel_mounted(self):
         self.assertIn("if (arthasOnlyTabs.includes(tab) && !(workspaceVm.level === 'arthas' && workspaceVm.state === 'connected')) return 'monitor';", self.workspace_js)
         self.assertIn("const activeTab = resolvedTab || resolveWorkspaceTab(c, vm);", self.workspace_js)
-        self.assertIn("resolveWorkspaceTab(focusConn, normalizeConnection(focusConn)) !== 'monitor'", self.workspace_js)
+        self.assertIn("resolveWorkspaceTab(focusConn, current) !== 'monitor'", self.workspace_js)
+        self.assertIn("monitorSelectionKey(current) !== key", self.workspace_js)
 
 
 if __name__ == '__main__':

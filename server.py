@@ -2058,17 +2058,20 @@ def _cpu_summary_response(path, task):
 # Pod 监控
 # ═══════════════════════════════════════════════════════════════════════════════
 
-def _monitor_route(view):
+def _monitor_route(view=None, *, log_scope=False):
     from functools import wraps
+
+    if view is None:
+        return lambda handler: _monitor_route(handler, log_scope=log_scope)
 
     @wraps(view)
     def handle():
         data = request.args.to_dict() if request.method == "GET" else request.get_json(silent=True)
         try:
-            target = MonitorTarget.resolve(db, current_user, data)
+            target = MonitorTarget.resolve(db, current_user, data, log_scope=log_scope)
             response = view(target, data)
             try:
-                if MonitorTarget.resolve(db, current_user, data) != target:
+                if MonitorTarget.resolve(db, current_user, data, log_scope=log_scope) != target:
                     raise MonitorError("监控目标已变化，请刷新")
             except Exception:
                 response.close()
@@ -2120,15 +2123,16 @@ def _monitor_logs(target, data, default_tail):
 
 @app.route('/api/monitor/logs', methods=['POST'])
 @login_required
-@_monitor_route
+@_monitor_route(log_scope=True)
 def get_pod_logs(target, data):
     text, identity = _monitor_logs(target, data, 100)
-    return jsonify(logs=text, count=len(text.splitlines()), pod_uid=identity[0], container=identity[1])
+    return jsonify(logs=text, count=len(text.splitlines()), connection_id=target.connection_id,
+                   pod_uid=identity[0], container=identity[1], container_id=identity[2])
 
 
 @app.route('/api/monitor/logs/download', methods=['POST'])
 @login_required
-@_monitor_route
+@_monitor_route(log_scope=True)
 def download_container_logs(target, data):
     from io import BytesIO
 

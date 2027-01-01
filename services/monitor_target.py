@@ -22,6 +22,8 @@ class MonitorTarget:
     container: str
     uid: str = ""
     container_id: str = ""
+    connection_id: str = ""
+    connection_container: str = ""
 
     def authorize(self, user):
         if not (AuthorizationService.can_access_cluster(user, self.cluster)
@@ -29,7 +31,7 @@ class MonitorTarget:
             raise MonitorError("无权访问此命名空间", 403)
 
     @classmethod
-    def resolve(cls, database, user, data):
+    def resolve(cls, database, user, data, *, log_scope=False):
         if not isinstance(data, dict):
             raise MonitorError("监控目标无效", 400)
 
@@ -42,13 +44,27 @@ class MonitorTarget:
         values = [field("cluster_name", "cluster"), field("namespace"),
                   field("pod_name", "pod"), field("container", "container_name")]
         connection = field("connection_id", "conn_id")
+        anchor = ""
+        requested_anchor = field("connection_container")
+        if requested_anchor and not connection:
+            raise MonitorError("连接容器缺少对应连接", 400)
         if connection:
             row = database.fetch_one("SELECT * FROM connections WHERE id=?", (connection,))
             if not row or not (user.is_admin or row["owner_user_id"] == user.id):
                 raise MonitorError("无权访问此连接", 403)
+            anchor = row["container_name"] or ""
+            # Logs may select an explicit sibling of the same authorized Pod.
+            # The connection's original container is still bound, even after
+            # a reconnect, and ordinary monitor routes stay container-scoped.
+            if requested_anchor and (not log_scope or requested_anchor != anchor):
+                raise MonitorError("连接容器已变化，请刷新监控")
             for i, key in enumerate(("cluster_name", "namespace", "pod_name", "container_name")):
+                sibling_log = i == 3 and log_scope and bool(requested_anchor)
                 if values[i] and row[key] and values[i] != row[key]:
-                    raise MonitorError("连接目标已变化，请重新选择")
+                    if not sibling_log:
+                        raise MonitorError("连接目标已变化，请重新选择")
+                    if not field("pod_uid") or not field("container_id"):
+                        raise MonitorError("请刷新监控以确认日志容器实例", 400)
                 values[i] = values[i] or row[key] or ""
         cluster, ns, pod, container = values
         ns = ns or "default"
@@ -56,7 +72,7 @@ class MonitorTarget:
                 or not all(_LABEL.fullmatch(part) for part in pod.split("."))
                 or (container and not _LABEL.fullmatch(container))):
             raise MonitorError("监控目标无效", 400)
-        target = cls(cluster, ns, pod, container, field("pod_uid"), field("container_id"))
+        target = cls(cluster, ns, pod, container, field("pod_uid"), field("container_id"), connection, anchor)
         target.authorize(user)
         return target
 
