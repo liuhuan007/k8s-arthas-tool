@@ -304,9 +304,11 @@ def test_gc_preview_command_runs_real_shell_bounded(tmp_path, client, stub_runne
     import subprocess
     path = tmp_path / "gc 'quoted'.log"
     path.write_text("\n".join("x" * 1000 for _ in range(200)) + "\nlast", encoding="utf-8")
+
     def configure(r):
         original = r.exec_pod
         r.cmdline = "java\0-Xloggc:" + str(path) + "\0"
+
         def run(ns, pod, ctr, cmd, timeout=30):
             if "tail -c" in cmd:
                 result = subprocess.run(["sh", "-c", cmd], capture_output=True, text=True, timeout=timeout)
@@ -354,8 +356,10 @@ def test_gc_revocation_during_copy_discards_file(client, stub_runner, monkeypatc
     allowed = True
     monkeypatch.setattr(Config, "OUTPUT_DIR", str(tmp_path / "output"))
     monkeypatch.setattr(server_module.AuthorizationService, "can_access_namespace", lambda *args: allowed)
+
     def configure(runner):
         original = runner.cp_from_pod
+
         def copy(*args):
             nonlocal allowed
             result = original(*args)
@@ -372,6 +376,7 @@ def test_gc_revocation_during_copy_discards_file(client, stub_runner, monkeypatc
 def test_gc_process_replacement_during_preview_drops_content(client, stub_runner):
     def configure(runner):
         original = runner.exec_pod
+
         def execute(*args, **kwargs):
             result = original(*args, **kwargs)
             if "tail -c" in args[3]:
@@ -386,10 +391,12 @@ def test_gc_process_replacement_during_preview_drops_content(client, stub_runner
 
 def test_gc_multiple_jvms_use_owned_connection_selected_pid(client, stub_runner):
     server_module.db.insert("connections", dict(id="gc-connection", owner_user_id=1, cluster_name="prod",
-        namespace="orders", pod_name="orders-1", container_name="app", java_pid=43))
+                                                namespace="orders", pod_name="orders-1", container_name="app", java_pid=43))
+
     def configure(runner):
         runner.pid = "43"
         original = runner.exec_pod
+
         def execute(*args, **kwargs):
             if args[3].startswith("jps "):
                 return 0, "42 com.example.First\n43 com.example.Selected\n", ""

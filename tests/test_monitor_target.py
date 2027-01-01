@@ -419,6 +419,7 @@ def test_cached_monitor_snapshot_preserves_timezone_aware_collection_timestamp(m
     assert second.status_code == 200 and second.json["timestamp"] == stamp
     assert monitor.runner.get_pod_metrics.call_count == 1
 
+
 @pytest.mark.parametrize("view", [server.get_pod_logs, server.download_container_logs])
 def test_explicit_connected_pod_sibling_log_scope(monitor, view):
     live = monitor.runner.get_pod_json.return_value

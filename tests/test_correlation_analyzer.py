@@ -769,6 +769,7 @@ def test_gc_collection_status_is_neither_support_nor_refutation(status):
     assert not result.contradicted_hypotheses
     assert result.inferences[0]["confidence"] == 0
 
+
 @pytest.mark.parametrize("claim", ["hypothesis-cpu", HOTSPOT])
 @pytest.mark.parametrize("frame", ["[unknown]", "[unknown_Java]", "[unknown_native]"])
 def test_unresolved_cpu_leaf_is_fact_but_never_business_hotspot(claim, frame):
@@ -786,11 +787,12 @@ def test_unresolved_cpu_leaf_is_fact_but_never_business_hotspot(claim, frame):
     assert issue["code"] == "claim_not_observed" and issue["field"] == "headline_top_self_method"
     assert list(issue["evidence_ids"]) == ["unknown-profile"]
 
+
 @pytest.mark.parametrize("claim", ["hypothesis-cpu", HOTSPOT])
 @pytest.mark.parametrize("top_count, expected", [(19999, False), (20000, True)])
 def test_cpu_decision_uses_exact_sample_count_not_rounded_percent(claim, top_count, expected):
     from services.evidence_parsers.cpu_profile import cpu_profile_headline, cpu_summary_facts, parse_collapsed_stacks
-    raw = f"a.Hot.run {top_count}\n" + "b 19999\nc 19999\nd 19999\ne 19999\n" + f"f {20004-top_count}\n"
+    raw = f"a.Hot.run {top_count}\n" + "b 19999\nc 19999\nd 19999\ne 19999\n" + f"f {20004 - top_count}\n"
     summary = cpu_summary_facts(raw.encode())
     assert summary["methods"][0]["percent"] == 20.0
     assert (summary["quality"] == "candidate") is expected

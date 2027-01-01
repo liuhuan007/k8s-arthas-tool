@@ -1298,8 +1298,8 @@ def test_unresolved_cpu_frame_cannot_be_promoted_to_model_root_cause(report_env,
         "recommendations": ["Immediately restart all instances"], "next_actions": ["Run another CPU profile"],
     })
     _seed_idle_cpu_run(store, session, {"headline_top_self_percent": 80.0,
-                                       "headline_top_self_method": "[unknown_Java]",
-                                       "headline_total_samples": 100, "headline_unresolved_percent": 80.0})
+                                        "headline_top_self_method": "[unknown_Java]",
+                                        "headline_total_samples": 100, "headline_unresolved_percent": 80.0})
     report = _writer(database, store, gateway).generate(session["id"], 1001)["report_json"]
     assert report["confidence"] == 0
     assert "未解析" in report["summary"]
@@ -1315,8 +1315,8 @@ def test_unresolved_cpu_frame_cannot_be_promoted_to_model_root_cause(report_env,
 def test_unresolved_profile_revalidates_cached_support_without_duplicate_events(report_env):
     database, store, session = report_env
     _seed_idle_cpu_run(store, session, {"headline_top_self_percent": 80.0,
-                                       "headline_top_self_method": "[unknown_Java]",
-                                       "headline_total_samples": 100})
+                                        "headline_top_self_method": "[unknown_Java]",
+                                        "headline_total_samples": 100})
     loader = ReportContextLoader(session_store=store)
     context = loader.load(session["id"], 1001)
     payload = {"plan_id": context.plan.plan_id, **context.correlation.to_dict()}
@@ -1345,8 +1345,8 @@ def test_rounded_cpu_threshold_cannot_produce_model_root_cause(report_env, monke
         "recommendations": ["Immediately restart all instances"], "next_actions": ["Run another CPU profile"],
     })
     _seed_idle_cpu_run(store, session, {"headline_top_self_percent": 20.0,
-                                       "headline_top_self_method": "app.Work.run",
-                                       "headline_total_samples": 100000, "headline_top_self_samples": 19999})
+                                        "headline_top_self_method": "app.Work.run",
+                                        "headline_total_samples": 100000, "headline_top_self_samples": 19999})
     report = _writer(database, store, gateway).generate(session["id"], 1001)["report_json"]
     assert report["confidence"] == 0 and "原始样本数" in report["summary"]
     assert "Confirmed service hotspot" not in json.dumps(report)
@@ -1357,8 +1357,8 @@ def test_rounded_cpu_threshold_cannot_produce_model_root_cause(report_env, monke
 def test_legacy_ambiguous_hotspot_boundary_revalidates_cached_correlation(report_env):
     database, store, session = report_env
     _seed_idle_cpu_run(store, session, {"headline_top_self_percent": 20.0,
-                                       "headline_top_self_method": "app.Work.run",
-                                       "headline_total_samples": 100000})
+                                        "headline_top_self_method": "app.Work.run",
+                                        "headline_total_samples": 100000})
     loader = ReportContextLoader(session_store=store)
     context = loader.load(session["id"], 1001)
     payload = {"plan_id": context.plan.plan_id, **context.correlation.to_dict()}

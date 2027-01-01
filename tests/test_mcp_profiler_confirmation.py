@@ -571,4 +571,4 @@ def test_pod_metrics_keeps_unknown_process_count_and_normalized_throttling(monke
     assert response["cpu_throttled_time_ns"] == 1250000000
     assert response["cpu_nr_throttled"] == 2 and response["pid1_open_fds"] == 0
     assert response["top_processes"] == ([{"pid": "42", "cpu": None, "mem": None, "cpu_ticks": 150}]
-                                          if readable else [])
+                                         if readable else [])

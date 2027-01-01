@@ -42,8 +42,10 @@ else
   echo 'other 10G 9G 1G 90%% /data'
   %s
 fi
-""" % ("echo 'overlay 20G 2G 18G 10% /'" if root_present else "exit 1",
-       "echo 'overlay 20G 2G 18G 10% /'" if root_present else ":")
+""" % (
+            "echo 'overlay 20G 2G 18G 10% /'" if root_present else "exit 1",
+            "echo 'overlay 20G 2G 18G 10% /'" if root_present else ":",
+        )
         self.write("bin/df", script).chmod(0o755)
 
     def process(self, pid, name, *, ticks=None, threads="1"):
@@ -87,7 +89,7 @@ def test_v1_v2_throttling_has_one_nanosecond_contract(runner, path, content, exp
 
 
 @pytest.mark.parametrize("field,status", [("throttled_usec", "0"), ("throttled_time", "0"),
-                                           ("throttled_usec", "-1"), ("throttled_time", "-1")])
+                                          ("throttled_usec", "-1"), ("throttled_time", "-1")])
 def test_zero_counter_distinct_from_invalid_negative(runner, field, status):
     runner.write("sys/fs/cgroup/cpu.stat", f"nr_periods 0\nnr_throttled 0\n{field} {status}\n")
     data = collect(runner)
