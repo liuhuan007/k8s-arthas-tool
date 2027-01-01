@@ -189,8 +189,12 @@ const ConnectionWorkspace = (function() {
   }
 
   function render() {
+    // The legacy shell owns its panels while it is visible. Background store
+    // notifications must not remount those panels into the hidden workspace.
+    if (window.__mainShellMode === 'legacy') return;
     if (window.ConnectionPool && typeof ConnectionPool.isAddViewOpen === 'function' && ConnectionPool.isAddViewOpen()) {
       if (typeof resetPodFileViews === 'function') resetPodFileViews();
+      if (typeof resetArtifactViews === 'function') resetArtifactViews();
       leaveMonitor();
       if (typeof window.clearWorkspaceHistoryHost === 'function') window.clearWorkspaceHistoryHost();
       const emptyEl = document.getElementById('wsEmpty');
@@ -205,6 +209,7 @@ const ConnectionWorkspace = (function() {
     const contentEl = document.getElementById('wsContent');
     if (!focusId || !conn) {
       if (typeof resetPodFileViews === 'function') resetPodFileViews();
+      if (typeof resetArtifactViews === 'function') resetArtifactViews();
       leaveMonitor();
       if (typeof window.clearWorkspaceHistoryHost === 'function') window.clearWorkspaceHistoryHost();
       if (emptyEl) emptyEl.style.display = 'flex';
@@ -352,6 +357,7 @@ const ConnectionWorkspace = (function() {
     const activeTab = resolvedTab || resolveWorkspaceTab(c, vm);
     if (activeTab !== 'monitor') leaveMonitor();
     if (activeTab !== 'files' && typeof resetPodFileViews === 'function') resetPodFileViews();
+    if (activeTab !== 'artifacts' && typeof resetArtifactViews === 'function') resetArtifactViews();
     if (activeTab !== 'history' && typeof window.clearWorkspaceHistoryHost === 'function') {
       window.clearWorkspaceHistoryHost();
     }
@@ -367,7 +373,7 @@ const ConnectionWorkspace = (function() {
         }
       }); break;
       case 'terminal': renderLegacyFeature(el, 'panel-terminal', 'terminal'); break;
-      case 'files': renderLegacyFeature(el, 'panel-filebrowser', 'filebrowser', () => { resetArtifactViews(); loadPodFiles('podFiles'); }); break;
+      case 'files': renderLegacyFeature(el, 'panel-filebrowser', 'filebrowser', () => loadPodFiles('podFiles')); break;
       case 'artifacts': renderLegacyFeature(el, 'panel-artifacts', 'artifacts', () => loadArtifacts('artifacts')); break;
       case 'history': renderWorkspaceHistory(el); break;
       case 'hotfix': renderLegacyFeature(el, 'panel-hotfix', 'hotfix'); break;

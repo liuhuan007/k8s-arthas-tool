@@ -3386,9 +3386,10 @@ function switchTab(n) {
     }
   }
 
-  if (tab === 'filebrowser' && typeof loadPodFiles === 'function') { resetArtifactViews(); loadPodFiles('podFiles'); }
-  if (tab === 'artifacts') loadArtifacts('artifacts');
+  if (tab !== 'artifacts' && typeof resetArtifactViews === 'function') resetArtifactViews();
   if (tab !== 'filebrowser' && typeof resetPodFileViews === 'function') resetPodFileViews();
+  if (tab === 'filebrowser' && typeof loadPodFiles === 'function') loadPodFiles('podFiles');
+  if (tab === 'artifacts') loadArtifacts('artifacts');
   if(tab==='history') loadHistory();
   // 刷新连接信息提示条
   if(typeof csbRefresh === 'function') csbRefresh();

@@ -16,19 +16,28 @@ function artifactRefresh(id) {
   const button = document.createElement('button');
   button.className = 'btn btn-g';
   button.textContent = '刷新采样文件';
-  button.onclick = () => loadArtifacts(id);
+  button.onclick = () => loadArtifacts(id, true);
   return button;
 }
 
-async function loadArtifacts(id) {
+async function loadArtifacts(id, force = false) {
   const root = document.getElementById(id);
   if (!root) return;
-  artifactViews.get(id)?.controller.abort();
-  const view = {key:collectionTarget(), controller:new AbortController(), selection:0};
-  artifactViews.set(id, view);
-  const current = () => artifactViews.get(id) === view && view.key === collectionTarget();
+  const key = collectionTarget();
   const target = getT();
   const connection = _currentConnId;
+  const namespaceValid = validateSelectedNamespace();
+  const previous = artifactViews.get(id);
+  // Store notifications also re-render the workspace. Do not discard a user's
+  // preview or restart an in-flight request unless its target changed or the
+  // user explicitly refreshed the panel.
+  if (!force && previous?.key === key && previous.root === root &&
+      previous.namespaceValid === namespaceValid) return;
+  previous?.controller.abort();
+  const view = {key, root, namespaceValid, controller:new AbortController(), selection:0};
+  artifactViews.set(id, view);
+  const current = () => artifactViews.get(id) === view &&
+    view.key === collectionTarget() && document.getElementById(id) === root;
   const add = (parent, tag, cls, text) => {
     const el = document.createElement(tag);
     el.className = cls;
@@ -42,7 +51,7 @@ async function loadArtifacts(id) {
   bar.append(artifactRefresh(id));
   const status = add(bar, 'span', '', '正在读取任务…');
   status.setAttribute('role', 'status');
-  if (!validateSelectedNamespace()) {
+  if (!namespaceValid) {
     status.textContent = '当前命名空间不可用，请重新选择连接';
     return;
   }
