@@ -375,15 +375,27 @@ const ConnectionWorkspace = (function() {
       case 'terminal': renderLegacyFeature(el, 'panel-terminal', 'terminal'); break;
       case 'files': renderLegacyFeature(el, 'panel-filebrowser', 'filebrowser', () => loadPodFiles('podFiles')); break;
       case 'artifacts': renderLegacyFeature(el, 'panel-artifacts', 'artifacts', () => loadArtifacts('artifacts')); break;
-      case 'history': renderWorkspaceHistory(el); break;
+      case 'history': renderWorkspaceHistory(el, c); break;
       case 'hotfix': renderLegacyFeature(el, 'panel-hotfix', 'hotfix'); break;
       case 'diag': renderLegacyFeature(el, 'panel-diag', 'diag'); break;
       default: renderMonitor(el, c, vm);
     }
   }
 
-  function renderWorkspaceHistory(el) {
+  function renderWorkspaceHistory(el, connection) {
     if (!el) return;
+    const existing = el.querySelector('[data-history-host="workspace"]');
+    const connectionId = String(connection?.id || '');
+    // Store updates must not recreate the checkbox and silently broaden the
+    // scope from the chosen Pod to global history.
+    if (existing && window.__workspaceHistoryHost === existing) {
+      const changed = existing.dataset.historyConnection !== connectionId;
+      existing.dataset.historyConnection = connectionId;
+      if (typeof updateHistoryFilterLabel === 'function') updateHistoryFilterLabel();
+      if (changed && existing.querySelector('[data-history-role="filter-checkbox"]')?.checked &&
+          typeof loadPfHistory === 'function') loadPfHistory();
+      return;
+    }
     if (typeof window.clearWorkspaceHistoryHost === 'function') window.clearWorkspaceHistoryHost();
     markLegacyTabActive('history');
     if (typeof updateWorkspaceHead === 'function') updateWorkspaceHead('history');
@@ -400,7 +412,7 @@ const ConnectionWorkspace = (function() {
           <div style="flex:1"></div>
           <label data-history-role="filter-label" style="display:none;align-items:center;gap:5px;font-size:11px;color:var(--tx2);cursor:pointer;white-space:nowrap;user-select:none">
             <input type="checkbox" data-history-role="filter-checkbox" onchange="toggleHistoryConnFilter()" style="accent-color:var(--a);cursor:pointer">
-            <span>仅当前连接</span>
+            <span title="按集群、命名空间和 Pod 名称筛选历史记录，不代表同一 JVM 实例">仅当前 Pod</span>
             <span data-history-role="filter-pod" style="color:var(--a);font-family:var(--mono);font-size:10px"></span>
           </label>
           <button class="ib" style="font-size:11px;display:flex;align-items:center;gap:3px" onclick="loadHistory()">
@@ -424,6 +436,7 @@ const ConnectionWorkspace = (function() {
         </div>
       </div>`;
     const host = el.querySelector('[data-history-host="workspace"]');
+    if (host) host.dataset.historyConnection = connectionId;
     if (host && typeof window.setWorkspaceHistoryHost === 'function') {
       window.setWorkspaceHistoryHost(host);
     }

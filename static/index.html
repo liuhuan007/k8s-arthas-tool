@@ -1443,7 +1443,7 @@ document.addEventListener('DOMContentLoaded', function() {
           <div style="flex:1"></div>
           <label id="histFilterLabel" style="display:none;align-items:center;gap:5px;font-size:11px;color:var(--tx2);cursor:pointer;white-space:nowrap;user-select:none">
             <input type="checkbox" id="histFilterConn" onchange="toggleHistoryConnFilter()" style="accent-color:var(--a);cursor:pointer">
-            <span>仅当前连接</span>
+            <span title="按集群、命名空间和 Pod 名称筛选历史记录，不代表同一 JVM 实例">仅当前 Pod</span>
             <span id="histFilterPod" style="color:var(--a);font-family:var(--mono);font-size:10px"></span>
           </label>
           <button class="ib" style="font-size:11px;display:flex;align-items:center;gap:3px" onclick="loadHistory()">

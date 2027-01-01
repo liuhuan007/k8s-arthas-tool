@@ -169,6 +169,7 @@ window.addEventListener('hashchange', applyWorkspaceDeepLink);
 
 function setMainShellMode(mode) {
   var isWorkspace = mode === 'workspace';
+  if (!isWorkspace && window.__workspaceHistoryHost) clearWorkspaceHistoryHost();
   window.__mainShellMode = isWorkspace ? 'workspace' : 'legacy';
   var pool = document.getElementById('connectionPool');
   var workspaceArea = document.getElementById('workspaceArea');
@@ -3386,6 +3387,7 @@ function switchTab(n) {
     }
   }
 
+  if (tab !== 'history' && typeof SamplingHistory !== 'undefined') SamplingHistory.destroy();
   if (tab !== 'artifacts' && typeof resetArtifactViews === 'function') resetArtifactViews();
   if (tab !== 'filebrowser' && typeof resetPodFileViews === 'function') resetPodFileViews();
   if (tab === 'filebrowser' && typeof loadPodFiles === 'function') loadPodFiles('podFiles');
@@ -3444,6 +3446,7 @@ function setWorkspaceHistoryHost(root) {
 
 function clearWorkspaceHistoryHost(root) {
   if (root && window.__workspaceHistoryHost && window.__workspaceHistoryHost !== root) return;
+  if (window.__workspaceHistoryHost && typeof SamplingHistory !== 'undefined') SamplingHistory.destroy();
   window.__workspaceHistoryHost = null;
 }
 
@@ -3471,7 +3474,8 @@ function updateHistoryCounts() {
   const pfCnt = parseInt(getHistoryViewElement('count-profiler')?.textContent) || 0;
   const fileCnt = parseInt(getHistoryViewElement('count-files')?.textContent) || 0;
   const totalEl = document.getElementById('cntHistory');
-  if (totalEl) totalEl.textContent = pfCnt + fileCnt;
+  if (totalEl) totalEl.textContent =
+    getHistoryViewElement('count-profiler')?.textContent === '—' ? '—' : pfCnt + fileCnt;
 }
 
 window.setWorkspaceHistoryHost = setWorkspaceHistoryHost;
@@ -6115,12 +6119,8 @@ function toggleHistoryConnFilter() {
   var container = getHistoryViewElement('panel-profiler');
   if (!container || typeof SamplingHistory === 'undefined') return;
 
-  if (checkbox.checked && _currentConnId) {
-    SamplingHistory.mount(container, { mode: 'global', connectionId: _currentConnId });
-  } else {
-    checkbox.checked = false;
-    SamplingHistory.mount(container, { mode: 'global' });
-  }
+  updateHistoryFilterLabel();
+  return loadPfHistory();
 }
 
 function updateHistoryFilterLabel() {
@@ -6136,7 +6136,11 @@ function updateHistoryFilterLabel() {
       return;
     }
   }
-  label.style.display = 'none';
+  const checkbox = getHistoryViewElement('filter-checkbox');
+  if (checkbox?.checked) {
+    label.style.display = 'flex';
+    if (podSpan) podSpan.textContent = '连接已失效';
+  } else label.style.display = 'none';
 }
 
 async function loadConnectionProfilerLogs(connId) {
@@ -7114,11 +7118,9 @@ async function saveCluster() {
 async function loadHistory() {
   // Update filter label visibility
   updateHistoryFilterLabel();
-  // Check if filter checkbox is active
-  var checkbox = getHistoryViewElement('filter-checkbox');
-  var filterConnId = (checkbox && checkbox.checked && _currentConnId) ? _currentConnId : null;
-  await loadPfHistory(filterConnId);
+  const sampling = loadPfHistory();
   await loadLocalFiles();
+  await sampling;
   updateHistoryCounts();
 }
 
@@ -7131,31 +7133,31 @@ function refreshHistoryIfFiltered() {
   }
 }
 
-async function loadPfHistory(connectionId) {
+async function loadPfHistory() {
   try {
     // Use the new SamplingHistory component for the global profiler tab
     const container = getHistoryViewElement('panel-profiler');
-    if (!container) return;
+    if (!container || !isHistoryViewVisible(getHistoryViewRoot())) return;
 
+    const filtered = !!getHistoryViewElement('filter-checkbox')?.checked;
+    const connectionId = filtered ? _currentConnId : null;
     if (typeof SamplingHistory !== 'undefined') {
-      var opts = { mode: 'global' };
-      if (connectionId) opts.connectionId = connectionId;
-      SamplingHistory.mount(container, opts);
-      // Count is updated internally by the component
-      window._pfTasksCount = 0; // Will be updated by component
+      await SamplingHistory.mount(container, {
+        mode: filtered ? 'inline' : 'global', connectionId,
+      });
     } else {
       // Fallback to legacy rendering if component not loaded
-      const r = await fetch(`${API}/profile/tasks`); const tasks = await r.json();
+      const r = await fetch(`${API}/profile/tasks`);
+      if (!r.ok) throw new Error('采样历史请求失败');
+      const tasks = await r.json();
       let filteredTasks = tasks;
-      if (connectionId) {
+      if (filtered) {
         const currentConn = _connections.find(c => c.id === connectionId);
-        if (currentConn) {
-          filteredTasks = tasks.filter(t =>
-            t.config.cluster === currentConn.cluster_name &&
-            t.config.namespace === currentConn.namespace &&
-            t.config.pod === currentConn.pod_name
-          );
-        }
+        filteredTasks = currentConn ? tasks.filter(t =>
+          t.config?.cluster === currentConn.cluster_name &&
+          t.config?.namespace === currentConn.namespace &&
+          t.config?.pod === currentConn.pod_name
+        ) : [];
       }
       window._pfTasksCount = filteredTasks.length;
       const countEl = getHistoryViewElement('count-profiler');

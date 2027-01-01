@@ -78,6 +78,8 @@ const SamplingHistory = (() => {
   let _focusedIndex = -1;   // keyboard focused row index
   let _showShortcuts = false; // show shortcuts panel
   let _searchInputNonce = 0;
+  let _loadGeneration = 0;
+  let _loadController = null;
 
   // ── Helpers ────────────────────────────────────────────────────────────
   const esc = s => String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
@@ -790,6 +792,7 @@ const SamplingHistory = (() => {
         _search = value.trim();
         clearTimeout(debounce);
         debounce = setTimeout(() => {
+          if (!searchInput.isConnected || _root?.querySelector('#shSearchInput') !== searchInput) return;
           render();
           const newInput = _root.querySelector('#shSearchInput');
           if (newInput) { newInput.focus(); newInput.setSelectionRange(newInput.value.length, newInput.value.length); }
@@ -1060,91 +1063,139 @@ const SamplingHistory = (() => {
   }
 
   // ── Data Loading ───────────────────────────────────────────────────────
+  function cancelLoad() {
+    _loadGeneration++;
+    _loadController?.abort();
+    _loadController = null;
+  }
+
+  function resolveScope() {
+    if (_mode !== 'inline' && !_connId) return null; // explicitly global
+    const conn = _connId && typeof _connections !== 'undefined'
+      && _connections.find(c => c.id === _connId);
+    if (!conn?.cluster_name || !conn.namespace || !conn.pod_name) {
+      throw new Error('当前连接已失效，请重新选择连接或取消仅当前 Pod 筛选。');
+    }
+    return [conn.cluster_name, conn.namespace, conn.pod_name];
+  }
+
+  function setHistoryCount(root, count) {
+    window._pfTasksCount = count;
+    const historyHost = root.closest('[data-history-host]') || root.closest('#panel-history');
+    const badge = historyHost?.querySelector('[data-history-role="count-profiler"], #cntPfTasks');
+    if (badge) badge.textContent = count ?? '—';
+    if (typeof window.updateHistoryCounts === 'function') window.updateHistoryCounts();
+  }
+
   async function loadAndRender() {
+    cancelLoad();
+    const root = _root;
+    if (!root?.isConnected) return;
+    const generation = _loadGeneration;
+    const controller = new AbortController();
+    _loadController = controller;
+    const current = () => _loadGeneration === generation && _root === root &&
+      root.isConnected && !controller.signal.aborted;
+
+    // Remove stale rows and their actions while the current scope is verified.
+    document.removeEventListener('keydown', handleKeyboardShortcuts);
+    _allTasks = [];
+    _filtered = [];
+    setHistoryCount(root, null);
+    root.innerHTML = `
+      <div class="sh-container" role="status" aria-label="正在加载采样历史">
+        <div class="sh-skeleton sh-skeleton-stat"></div>
+        <div class="sh-body" style="padding:14px">
+          <div class="sh-skeleton sh-skeleton-row"></div>
+          <div class="sh-skeleton sh-skeleton-row"></div>
+          <div class="sh-skeleton sh-skeleton-row"></div>
+        </div>
+      </div>
+    `;
     try {
-      // Show skeleton loading
-      if (_root && _allTasks.length === 0) {
-        _root.innerHTML = `
-          <div class="sh-container">
-            <div class="sh-skeleton sh-skeleton-stat"></div>
-            <div class="sh-body" style="padding:14px">
-              <div class="sh-skeleton sh-skeleton-row"></div>
-              <div class="sh-skeleton sh-skeleton-row"></div>
-              <div class="sh-skeleton sh-skeleton-row"></div>
-              <div class="sh-skeleton sh-skeleton-row"></div>
-              <div class="sh-skeleton sh-skeleton-row"></div>
-            </div>
-          </div>
-        `;
+      const scope = resolveScope();
+      const r = await fetch(`${API}/profile/tasks`, {
+        credentials: 'include', signal: controller.signal,
+      });
+      if (!current()) return;
+      if (!r.ok) {
+        if (r.status === 401) throw new Error('登录已失效，请重新登录后重试。');
+        if (r.status === 403) throw new Error('无权查看采样历史，请核对访问权限。');
+        throw new Error('采样历史请求失败（HTTP ' + r.status + '）。');
       }
-
-      const r = await fetch(`${API}/profile/tasks`, { credentials: 'include' });
       let tasks = await r.json();
-
-      // Filter by connection when connectionId is set
-      if (_connId && typeof _connections !== 'undefined') {
-        const conn = _connections.find(c => c.id === _connId);
-        if (conn) {
-          tasks = tasks.filter(t =>
-            t.config.cluster === conn.cluster_name &&
-            t.config.namespace === conn.namespace &&
-            t.config.pod === conn.pod_name
-          );
-        }
+      if (!current()) return;
+      // The selected connection may disappear or change while the request is
+      // in flight, even if no new mount notification reached this component.
+      if (JSON.stringify(resolveScope()) !== JSON.stringify(scope)) {
+        throw new Error('当前连接已变化，请刷新采样历史。');
       }
-
-      _selectedIds = new Set(tasks.filter(task => _selectedIds.has(task.id)).map(task => task.id));
+      if (!Array.isArray(tasks)) throw new Error('采样历史响应格式无效，请重试。');
+      if (scope) {
+        const [cluster, namespace, pod] = scope;
+        tasks = tasks.filter(t => t.config?.cluster === cluster &&
+          t.config?.namespace === namespace && t.config?.pod === pod);
+      }
+      _selectedIds = new Set(tasks.filter(t => _selectedIds.has(t.id)).map(t => t.id));
+      if (!tasks.some(t => t.id === _expandedId)) _expandedId = null;
       _allTasks = tasks;
       render();
-
-      window._pfTasksCount = _allTasks.length;
-      const historyHost = (_root && typeof _root.closest === 'function')
-        ? _root.closest('[data-history-host]') || _root.closest('#panel-history')
-        : null;
-      const badge = (historyHost && historyHost.querySelector('[data-history-role="count-profiler"]'))
-        || document.getElementById('cntPfTasks');
-      if (badge) badge.textContent = _allTasks.length;
-      if (typeof window.updateHistoryCounts === 'function') window.updateHistoryCounts();
+      setHistoryCount(root, tasks.length);
     } catch (e) {
+      if (!current()) return;
+      _selectedIds.clear();
+      _expandedId = null;
+      _batchMode = false;
       console.error('[SamplingHistory] Failed to load tasks:', e);
-      if (_root) {
-        _root.innerHTML = `
-          <div class="sh-empty">
-            ${ICON.x}
-            <div class="sh-empty-title">加载失败</div>
-            <div class="sh-empty-sub">${esc(e.message)}</div>
-            <button class="sh-btn-action" onclick="SamplingHistory.refresh()">重试</button>
-          </div>
-        `;
-      }
+      root.innerHTML = `
+        <div class="sh-empty" role="alert">
+          ${ICON.x}
+          <div class="sh-empty-title">加载失败</div>
+          <div class="sh-empty-sub">${esc(e.message)}</div>
+          <button class="sh-btn-action" onclick="SamplingHistory.refresh()">重试</button>
+        </div>
+      `;
+    } finally {
+      if (_loadController === controller) _loadController = null;
     }
   }
 
   // ── Public API ─────────────────────────────────────────────────────────
   function mount(container, opts = {}) {
-    _root = typeof container === 'string' ? document.querySelector(container) : container;
-    if (!_root) { console.warn('[SamplingHistory] Container not found'); return; }
-    _mode = opts.mode || 'global';
-    _connId = opts.connectionId || null;
+    const root = typeof container === 'string' ? document.querySelector(container) : container;
+    if (!root) { console.warn('[SamplingHistory] Container not found'); return; }
+    const mode = opts.mode || 'global';
+    const connId = opts.connectionId || null;
+    if (_root !== root || _mode !== mode || _connId !== connId) {
+      destroy();
+    }
+    _root = root;
+    _mode = mode;
+    _connId = connId;
     _root.classList.add('sh-host');
-    loadAndRender();
+    return loadAndRender();
   }
 
-  function refresh() { loadAndRender(); }
+  function refresh() { return loadAndRender(); }
 
   function updateConnection(connId) {
-    _connId = connId;
-    if (_mode === 'inline') loadAndRender();
+    if (_mode === 'inline' || _connId) {
+      return mount(_root, {mode:'inline', connectionId:connId});
+    }
   }
 
   function destroy() {
+    cancelLoad();
     if (_root) { _root.innerHTML = ''; _root.classList.remove('sh-host'); }
     _root = null;
+    _mode = 'global';
+    _connId = null;
     _allTasks = [];
     _filtered = [];
     _expandedId = null;
     _selectedIds.clear();
     _batchMode = false;
+    _focusedIndex = -1;
     document.removeEventListener('keydown', handleKeyboardShortcuts);
   }
 
