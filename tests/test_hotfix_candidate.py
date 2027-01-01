@@ -442,7 +442,7 @@ def test_hotfix_concurrent_decisions_are_exclusive(change_case):
         barrier.wait(timeout=10)
         try:
             return hotfix_changes.append_decision(case.db, item, case.reviewer, action, {"comment": "review"},
-                                                  {"ip_address": None, "user_agent": None})
+                                                  {"ip_address": None, "user_agent": None})["status"]
         except ValueError:
             return "conflict"
 
@@ -581,7 +581,14 @@ def test_reviewed_hotfix_prepare_confirm_and_real_adapter(change_case, monkeypat
         assert result.status_code == 200, result.json
         assert run["status"] == "success"
         assert result.json["run_id"] == run["id"] and len(class_calls) == 1
-        assert case.call("sync").json["status"] == "applied"
+        event = result.json["event"]
+        assert {key: event[key] for key in ("event_type", "status", "session_id", "action_id", "plan_step_id", "run_id")} == {
+            "event_type": "evidence", "status": "completed", "session_id": pending["session_id"],
+            "action_id": pending["action_id"], "plan_step_id": "hotfix.redefine", "run_id": run["id"],
+        }
+        assert case.call("sync").json == {
+            "ok": True, "backup_id": key["backup_id"], "status": "applied", "run_id": run["id"],
+        }
     assert call(hotfix.hotfix_redefine, payload).status_code == 409
     assert case.db.count("task_logs") == 1
     if fault is None:
@@ -598,5 +605,7 @@ def test_reviewed_hotfix_prepare_confirm_and_real_adapter(change_case, monkeypat
             "class_file_path": rollback.json["class_file_path"], "confirmed": True,
         })
         assert rolled.status_code == 200, rolled.json
-        assert case.call("sync").json["status"] == "rolled_back"
+        assert case.call("sync").json == {
+            "ok": True, "backup_id": key["backup_id"], "status": "rolled_back", "run_id": rolled.json["run_id"],
+        }
         assert len(class_calls) == case.db.count("task_logs") == 2

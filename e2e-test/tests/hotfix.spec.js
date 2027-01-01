@@ -28,11 +28,11 @@ test('reviewed hotfix prepares a fixed action, cancels safely, and shows verifie
       if (url.includes('changes?')) return respond({ok:true, changes:[record]});
       if (url.endsWith('/prepare')) return respond({ok:true, backup_id:backup, rollback:false,
         sha256:digest, session_id:'s1', action_id:'a1', class_file_path:'candidate/Demo.class'});
-      if (url.endsWith('/redefine')) return respond({success:true, run_id:'run-1', event:{event_type:'evidence'}});
+      if (url.endsWith('/redefine')) return respond({success:true, run_id:'run-1', event:{event_type:'evidence',status:'completed',session_id:'s1',action_id:'a1',run_id:'run-1',plan_step_id:'hotfix.redefine'}});
       if (url.endsWith('/changes') && payload.action === 'sync') {
-        Object.assign(record, {status:'applied', can_confirm:false, actions:['verify','regression'],
+        Object.assign(record, {status:'applied', run_id:'run-1', can_confirm:false, actions:['verify','regression'],
           timeline:[{status:'applied',actor:1,at:'2027-01-01',run_id:'run-1'}]});
-        return respond({ok:true, backup_id:backup, status:'applied'});
+        return respond({ok:true, backup_id:backup, status:'applied',run_id:'run-1'});
       }
       throw new Error('Unexpected request '+url);
     };
@@ -42,6 +42,7 @@ test('reviewed hotfix prepares a fixed action, cancels safely, and shows verifie
     document.getElementById('hfChanges').open = true;
   });
   const journal = page.locator('#hfChangeList');
+  await journal.locator('details summary').click();
   const button = journal.getByText('准备执行并确认',{exact:true});
   await expect(button).toBeVisible();
   page.once('dialog', d => d.dismiss());

@@ -396,9 +396,9 @@ async function run() {
         if(payload.action==='restore') return r.fulfill({json:{...pair,backup_id:backupId,
           original:{class_file_path:'backup/Demo.class',artifact_sha256:shape.original_sha256}}});
         if (payload.action==='sync') {
-          Object.assign(record,{status:'applied',actions:['verify','regression'],
+          Object.assign(record,{status:'applied',run_id:'qa-hotfix-run',actions:['verify','regression'],
             timeline:[{status:'applied',actor:1,at:'2026-12-30 12:34:00',run_id:'qa-hotfix-run'}]});
-          return r.fulfill({json:{ok:true,backup_id:backupId,status:'applied'}});
+          return r.fulfill({json:{ok:true,backup_id:backupId,status:'applied',run_id:'qa-hotfix-run'}});
         }
         if (payload.action==='regression') {
           Object.assign(record,{status:'regressed',actions:['request_rollback']});

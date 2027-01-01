@@ -458,9 +458,9 @@ def hotfix_changes_api():
             if action == "restore":
                 response = jsonify(ok=True, **verified, backup_id=reference, status=record["status"])
             else:
-                status = hotfix_changes.append_decision(
+                receipt = hotfix_changes.append_decision(
                     db, record, actor, action, {k: data[k].strip() for k in fields}, AuditService._get_client_info())
-                response = jsonify(ok=True, backup_id=reference, status=status)
+                response = jsonify(ok=True, backup_id=reference, **receipt)
         except PermissionError as exc:
             return jsonify(error=str(exc)), 403
         except ValueError as exc:

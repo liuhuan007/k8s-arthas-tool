@@ -226,4 +226,7 @@ def append_decision(database, record, actor, action, details, client):
                         VALUES (?, ?, 'hotfix_change', ?, ?, ?, ?)""",
                      (actor, "hotfix_change_" + result, key, json.dumps(details, ensure_ascii=False),
                       client["ip_address"], client["user_agent"]))
-    return result
+    receipt = {"status": result}
+    if action == "sync":
+        receipt["run_id"] = details["run_id"]
+    return receipt

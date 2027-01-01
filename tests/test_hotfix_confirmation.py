@@ -462,6 +462,7 @@ def test_approved_change_requires_persisted_action_and_consistent_run(hotfix_con
         return
     assert sync.status_code == 200, sync.json
     assert sync.json["status"] == ("rolled_back" if rollback else "applied")
+    assert sync.json["backup_id"] == reference and sync.json["run_id"] == "run-hotfix-1"
     assert client.post("/api/hotfix/changes", json=dict(key, action="sync")).status_code == 409
     step = "verify_rollback" if rollback else "verify"
     checked = client.post("/api/hotfix/changes", json=dict(key, action=step, comment="orders checked"))
