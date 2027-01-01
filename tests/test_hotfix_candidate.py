@@ -77,6 +77,7 @@ def test_jad_skips_non_source_rows_and_rejects_command_failure(setup):
 @pytest.mark.parametrize("fault", [
     None, "ambiguous", "wrong_class", "upload_mismatch", "command_failed", "extra_class",
     "wrong_output", "corrupt_transfer", "replacement", "no_hash_tool", "bad_magic",
+    "wrong_bytecode_name", "truncated_bytecode", "loader_changed",
 ])
 def test_compile_publishes_only_verified_candidate(setup, fault):
     service, conn = setup
@@ -85,9 +86,11 @@ def test_compile_publishes_only_verified_candidate(setup, fault):
     conn.http_client.exec_once.side_effect = [
         response(*([info] * (2 if fault == "ambiguous" else 1))),
         response({"type": "status", "statusCode": 1 if fault == "command_failed" else 0}),
+        response({"classInfo": {"name": "qa.Demo", "classLoaderHash": "abc2" if fault == "loader_changed" else "abc1"}}),
     ]
     executor = conn.executor
-    data = b"badclass" if fault == "bad_magic" else BYTECODE
+    data = {"bad_magic": b"badclass", "wrong_bytecode_name": BYTECODE.replace(b"qa/Demo", b"qa/Else"),
+            "truncated_bytecode": BYTECODE[:12]}.get(fault, BYTECODE)
 
     def execute(ns, pod, container, command, **kwargs):
         assert (ns, pod, container) == ("orders", "orders-1", "app")
@@ -117,7 +120,8 @@ def test_compile_publishes_only_verified_candidate(setup, fault):
     executor.exec_pod.side_effect = execute
     executor.cp_to_pod.return_value = (0, "", "")
     executor.cp_from_pod.side_effect = download
-    result = service.execute_mc(conn, source["file_path"], CONN, 1)
+    result = service.execute_mc(conn, source["file_path"], CONN, 1,
+                                source_sha256=source["sha256"], expected_class_name="qa.Demo")
     if fault:
         assert not result["ok"] and result["error"] and not result.get("class_file")
         assert not list(service.output_base.rglob("*.class"))
@@ -131,8 +135,10 @@ def test_compile_publishes_only_verified_candidate(setup, fault):
     assert not error and path.read_bytes() == BYTECODE
     assert result["sha256"] == hashlib.sha256(BYTECODE).hexdigest()
     assert result["class_loader"] == "abc1"
-    assert conn.http_client.exec_once.call_args.args[0].startswith("mc -c abc1 -d /tmp/arthas-mc-")
-    assert conn.http_client.exec_once.call_count == 2
+    assert conn.http_client.exec_once.call_args_list[1].args[0].startswith("mc -c abc1 -d /tmp/arthas-mc-")
+    assert conn.http_client.exec_once.call_count == 3
+    assert result["source_sha256"] == source["sha256"] and result["java_file_path"] == source["file_path"]
+    assert result["class_name"] == "qa.Demo"
 
 
 def test_compile_requires_source_in_selected_connection(setup):
@@ -609,3 +615,38 @@ def test_reviewed_hotfix_prepare_confirm_and_real_adapter(change_case, monkeypat
             "ok": True, "backup_id": key["backup_id"], "status": "rolled_back", "run_id": rolled.json["run_id"],
         }
         assert len(class_calls) == case.db.count("task_logs") == 2
+
+
+@pytest.mark.parametrize("fault", [None, "wrong_digest", "wrong_class", "missing_digest"])
+def test_compile_route_binds_source_revision_before_remote_work(setup, monkeypatch, fault):
+    from flask import Flask
+
+    service, conn = setup
+    source = service.upload_file(CONN, SOURCE, "Demo.java", 1)
+    monkeypatch.setattr(hotfix, "_hotfix_service", service)
+    monkeypatch.setattr(hotfix, "_preparation_connection", lambda _: (conn, None))
+    monkeypatch.setattr(hotfix, "current_user", SimpleNamespace(id=1))
+    monkeypatch.setattr(hotfix.AuditService, "log_event", Mock())
+    monkeypatch.setattr(service, "_receive_class", Mock(return_value=BYTECODE))
+    conn.http_client.exec_once.return_value = response({"classInfo": {"name": "qa.Demo", "classLoaderHash": "abc1"}})
+    payload = {"connection_id": CONN, "java_file_path": source["file_path"], "source_sha256": source["sha256"],
+               "expected_class_name": "qa.Demo"}
+    if fault == "wrong_digest":
+        payload["source_sha256"] = "0" * 64
+    elif fault == "wrong_class":
+        payload["expected_class_name"] = "elsewhere.Demo"
+    elif fault == "missing_digest":
+        del payload["source_sha256"]
+    app = Flask(__name__)
+    with app.test_request_context("/", method="POST", json=payload):
+        result = app.make_response(hotfix.hotfix_compile.__wrapped__())
+    if fault:
+        assert result.status_code == 400 and not result.json.get("class_file")
+        conn.http_client.exec_once.assert_not_called()
+        service._receive_class.assert_not_called()
+    else:
+        assert result.status_code == 200, result.json
+        assert result.json["class_name"] == "qa.Demo"
+        assert result.json["source_sha256"] == source["sha256"]
+        assert result.json["java_file_path"] == source["file_path"]
+        service._receive_class.assert_called_once()

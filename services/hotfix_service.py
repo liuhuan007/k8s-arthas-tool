@@ -552,7 +552,7 @@ class HotfixService:
             stored = self.upload_file(connection_id, sources[0].encode("utf-8"),
                                       class_name.split(".")[-1] + ".java", user_id)
             if stored["ok"]:
-                stored["source_code"] = sources[0]
+                stored.update(source_code=sources[0], class_name=class_name)
             return stored
         except Exception:
             log.exception("Hotfix jad failed")
@@ -709,7 +709,10 @@ class HotfixService:
         connection,
         java_file_path: str,
         connection_id: str,
-        user_id: int
+        user_id: int,
+        *,
+        source_sha256: Optional[str] = None,
+        expected_class_name: Optional[str] = None,
     ) -> Dict[str, Any]:
         """对 .java 执行 Arthas mc 编译
 
@@ -736,20 +739,33 @@ class HotfixService:
                 content = stream.read(self.MAX_ARTIFACT_BYTES + 1)
             if not content or len(content) > self.MAX_ARTIFACT_BYTES:
                 raise ValueError("源码为空或超过大小限制")
+            digest = hashlib.sha256(content).hexdigest()
+            if source_sha256 is None or source_sha256 != digest:
+                raise ValueError("源码版本摘要缺失或已变化，请重新查看或保存源码")
             text = content.decode("utf-8-sig")
             package = re.match(r"(?:\s|//[^\n]*(?:\n|$)|/\*.*?\*/)*package\s+([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)\s*;",
                                text, re.S)
             name = (package[1] + "." if package else "") + source.stem
+            if expected_class_name is not None and name != expected_class_name:
+                raise ValueError("源码包名或文件名与所选类不一致，请重新选择目标类")
             identity = connection.profiler_identity()
             if not identity or not connection.matches_profiler_identity(identity):
                 raise ValueError("JVM 身份未确认，请重新连接 Arthas")
             client = connection.http_client
             loader = self.unique_loader(client, name)
             compiled = self._receive_class(connection, client, identity, name, loader, source.name, content)
+            from services.hotfix_structure import inspect_class
+
+            if inspect_class(compiled).name != name.replace(".", "/"):
+                raise ValueError("编译产物内部类名与所选类不一致，未保存候选")
+            if (connection.http_client is not client or self.unique_loader(client, name) != loader
+                    or not connection.matches_profiler_identity(identity)):
+                raise ValueError("编译期间类加载器或 JVM 已变化，未保存候选")
             stored = self.upload_file(connection_id, compiled, source.stem + ".class", user_id)
             if stored["ok"]:
                 stored.update(class_file=stored["file_path"], class_file_path=stored["file_path"],
-                              class_name=name, class_loader=loader, output=f"已编译 {name}，尚未执行热更新")
+                              class_name=name, class_loader=loader, java_file_path=java_file_path,
+                              source_sha256=digest, output=f"已编译 {name}，尚未执行热更新")
             return stored
         except ValueError as exc:
             return {"ok": False, "error": str(exc)}

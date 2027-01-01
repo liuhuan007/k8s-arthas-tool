@@ -1,6 +1,28 @@
 // A revision is valid only while the workspace still points at its original JVM.
 let _hfState = {};
 const hfEl = id => document.getElementById(id);
+const hfDigest = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
+const hfPath = (value, suffix) => typeof value === 'string' && value.endsWith(suffix);
+function hfLockSelection(label, digest) {
+  _hfState.selection = label;
+  hfEl('hfClassName').readOnly = true;
+  hfEl('btnSwitchHotfixClass').disabled = false;
+  hfEl('hfSourceBinding').textContent = '当前选择 · ' + label + (digest ? ' · SHA256 ' + digest : '');
+}
+function hfUnlockSelection() {
+  _hfState.selection = null;
+  hfEl('hfClassName').readOnly = false;
+  hfEl('btnSwitchHotfixClass').disabled = true;
+  hfEl('hfSourceBinding').textContent = '';
+}
+function hotfixSwitchClass() {
+  syncHotfixTarget(hfContext());
+  if ((_hfState.hasUnsavedChanges || _hfState.uploadedFile || _hfState.compiledClass) &&
+      !confirm('切换将清空当前工作台的候选及未保存编辑；已保存文件和变更单仍保留。继续吗？')) return;
+  syncHotfixTarget(hfContext(), true);
+  hfEl('hfClassName').value = '';
+  hfEl('hfClassName').focus();
+}
 function hfContext() {
   return window.ConnectionWorkspace?.getDiagnosisContext?.();
 }
@@ -26,6 +48,8 @@ function syncHotfixTarget(context, reset = false) {
   hfEl('btnVerify').textContent = '查看验证清单';
   hfEl('hfEditor').value = '';
   hfEl('hfFileUpload').value = '';
+  hfEl('hfOriginalFile').value = '';
+  hfUnlockSelection();
   if (changed) hfEl('hfClassName').value = '';
   hfEl('btnEditJava').disabled = hfEl('btnCompile').disabled = true;
   hfEl('btnSaveEdit').disabled = hfEl('btnJad').disabled = false;
@@ -37,7 +61,14 @@ function syncHotfixTarget(context, reset = false) {
 
 function hfCandidate(data) {
   const path = data?.class_file || data?.file_path;
-  const valid = path?.endsWith('.class') && /^[a-f0-9]{64}$/i.test(data.sha256);
+  const valid = hfPath(path, '.class') && hfDigest(data.sha256);
+  if (valid && !_hfState.selection) {
+    if (data.class_name) {
+      _hfState.className = data.class_name;
+      hfEl('hfClassName').value = data.class_name;
+    }
+    hfLockSelection(data.class_name || data.file_name || path.split('/').pop(), data.sha256);
+  }
   _hfState.compiledClass = valid ? path : null;
   _hfState.sha256 = valid ? data.sha256 : null;
   _hfState.backupId = null;
@@ -81,6 +112,7 @@ async function hotfixJad() {
   if (_hfState.hasUnsavedChanges && !confirm('重新查看将丢弃未保存的修改，继续吗？')) return;
   syncHotfixTarget(hfContext(), true);
   const state = _hfState;
+  hfLockSelection('正在读取 ' + className);
   const btn = hfEl('btnJad');
   btn.disabled = true;
   btn.textContent = '查看中…';
@@ -91,16 +123,23 @@ async function hotfixJad() {
     });
     const data = await resp.json();
     if (!hfCurrent(state) || hfEl('hfClassName').value.trim() !== className) return;
-    if (!resp.ok || !data.ok || !data.artifact_path?.endsWith('.java')) throw new Error(data.error || '未获取源码');
+    if (!resp.ok || !data.ok || !hfPath(data.artifact_path, '.java') || !hfDigest(data.sha256) ||
+        data.class_name !== className || typeof data.source_code !== 'string' || !data.source_code.trim())
+      throw new Error(data.error || '源码、类名或版本摘要未确认');
     _hfState.uploadedFile = data.artifact_path;
+    state.sourceSha256 = data.sha256;
     state.className = className;
+    hfLockSelection(className + ' · 原始源码', data.sha256);
     state.sourceCode = data.source_code;
     hfEl('hfSourceCode').textContent = data.source_code;
     hfEl('hfSourceView').style.display = 'block';
     hfEl('btnEditJava').disabled = false;
     document.getElementById('btnCompile').disabled = false;
   } catch (error) {
-    if (hfCurrent(state)) hfEl('hfUploadStatus').textContent = '查看失败 · ' + error.message;
+    if (hfCurrent(state)) {
+      hfUnlockSelection();
+      hfEl('hfUploadStatus').textContent = '查看失败 · ' + error.message;
+    }
   } finally {
     if (state === _hfState) {
       btn.disabled = false;
@@ -180,7 +219,8 @@ async function hotfixSaveEdit() {
   const content = hfEl('hfEditor').value;
   if (!content.trim()) return alert('源码不能为空');
   syncHotfixTarget(hfContext());
-  if (!connId || connId !== _hfState.connectionId || !_hfState.uploadedFile?.endsWith('.java')) return;
+  if (!connId || connId !== _hfState.connectionId || !hfPath(_hfState.uploadedFile, '.java') ||
+      !hfDigest(_hfState.sourceSha256)) return;
   hfInvalidate();
   const state = _hfState, version = state.version;
   const btn = hfEl('btnSaveEdit'), status = hfEl('hfEditStatus');
@@ -195,14 +235,21 @@ async function hotfixSaveEdit() {
     const resp = await fetch('/api/hotfix/save-edit', {method:'POST', credentials:'include', body});
     const data = await resp.json();
     if (!hfCurrent(state, version)) return;
-    if (!resp.ok || !data.ok || !data.file_path?.endsWith('.java')) throw new Error(data.error || '无有效文件');
+    if (!resp.ok || !data.ok || !hfPath(data.file_path, '.java') ||
+        data.file_path === state.uploadedFile || !hfDigest(data.sha256))
+      throw new Error(data.error || '未取得独立保存版本及摘要');
     state.uploadedFile = data.file_path;
+    state.sourceSha256 = data.sha256;
     state.hasUnsavedChanges = false;
+    hfLockSelection((state.className || data.file_path.split('/').pop()) + ' · 已保存版本', data.sha256);
     status.textContent = '已另存修改，原始源码保留。现在可以编译。';
     status.style.color = 'var(--ok)';
     hfEl('btnCompile').disabled = false;
   } catch (err) {
-    if (hfCurrent(state, version)) status.textContent = '保存失败 · ' + err.message;
+    if (hfCurrent(state, version)) {
+      status.textContent = '保存失败 · ' + err.message;
+      status.style.color = 'var(--err)';
+    }
   } finally {
     if (hfCurrent(state, version)) btn.disabled = false;
   }
@@ -210,12 +257,14 @@ async function hotfixSaveEdit() {
 
 async function hotfixUploadFile(input) {
   const file = input.files[0];
+  input.value = '';
   const connId = getCurrentConnectionId();
   if (!file || !connId || hfContext()?.scope?.runtime_target?.connection_id !== connId) return;
   if (_hfState.hasUnsavedChanges && !confirm('上传将丢弃未保存的修改，继续吗？')) return;
   syncHotfixTarget(hfContext(), true);
   hfEl('hfClassName').value = '';
   const state = _hfState, status = hfEl('hfUploadStatus');
+  hfLockSelection('正在上传 ' + file.name);
   status.textContent = '上传中…';
   const body = new FormData();
   body.append('file', file);
@@ -224,13 +273,21 @@ async function hotfixUploadFile(input) {
     const resp = await fetch('/api/hotfix/upload', {method:'POST', credentials:'include', body});
     const data = await resp.json();
     if (!hfCurrent(state)) return;
-    if (!resp.ok || !data.ok) throw new Error(data.error || '无有效文件');
+    const extension = file.name.endsWith('.java') ? '.java' : '.class';
+    if (!resp.ok || !data.ok || !hfPath(data.file_path, extension) || !hfDigest(data.sha256) ||
+        typeof data.file_name !== 'string' || data.file_name !== file.name)
+      throw new Error(data.error || '上传文件或摘要未确认');
     state.uploadedFile = data.file_path;
+    if (extension === '.java') state.sourceSha256 = data.sha256;
+    hfLockSelection(file.name + (extension === '.class' ? ' · 实际类名待检查' : ' · 已上传源码'), data.sha256);
     status.textContent = '已上传 ' + data.file_name + ' · ' + data.file_size + ' 字节';
-    hfEl('btnCompile').disabled = !data.file_path.endsWith('.java');
+    hfEl('btnCompile').disabled = extension !== '.java';
     hfCandidate(data);
   } catch (error) {
-    if (hfCurrent(state)) status.textContent = '上传失败 · ' + error.message;
+    if (hfCurrent(state)) {
+      hfUnlockSelection();
+      status.textContent = '上传失败 · ' + error.message;
+    }
   }
 }
 
@@ -239,7 +296,8 @@ async function hotfixCompile() {
   syncHotfixTarget(hfContext());
   if (!connId || connId !== _hfState.connectionId || _hfState.hasUnsavedChanges) return;
   if (!_hfState.uploadedFile) return alert('请先查看源码或上传 Java 文件');
-  if (!_hfState.uploadedFile.endsWith('.java')) return;
+  if (!hfPath(_hfState.uploadedFile, '.java') || !hfDigest(_hfState.sourceSha256) ||
+      (_hfState.className && hfEl('hfClassName').value.trim() !== _hfState.className)) return;
   hfInvalidate();
   const state = _hfState, version = state.version;
   const output = hfEl('hfCompileOutput');
@@ -248,11 +306,16 @@ async function hotfixCompile() {
   try {
     const resp = await fetch('/api/hotfix/compile', {
       method:'POST', credentials:'include', headers:{'Content-Type':'application/json'},
-      body:JSON.stringify({connection_id:connId, java_file_path:state.uploadedFile})
+      body:JSON.stringify({connection_id:connId, java_file_path:state.uploadedFile,
+        source_sha256:state.sourceSha256, expected_class_name:state.className || undefined})
     });
     const data = await resp.json();
     if (!hfCurrent(state, version)) return;
-    if (!resp.ok || !data.ok || !data.class_file) throw new Error(data.error || '未获得候选类');
+    if (!resp.ok || !data.ok || !hfPath(data.class_file, '.class') ||
+        data.java_file_path !== state.uploadedFile || data.source_sha256 !== state.sourceSha256 ||
+        typeof data.class_name !== 'string' || !data.class_name.trim() ||
+        (state.className && data.class_name !== state.className))
+      throw new Error(data.error || '编译候选与当前源码版本或目标类不一致');
     hfCandidate(data);
     if (!state.compiledClass) throw new Error('文件或校验值缺失');
     output.textContent = data.output || '已生成候选类';
@@ -501,20 +564,19 @@ async function hotfixShowLimitations() {
 function hotfixShowRollbackGuide() {
   alert(`🔄 回滚指引:
 
-1. 准备旧版本 .class 文件
-   - 从发布包或备份中获取
-   
-2. 上传旧版本
-   - 点击"本地上传"按钮
-   - 选择旧版本 .class 文件
-   
-3. 进入诊断并确认 redefine
-   - 点击"打开诊断评估"按钮
-   - 在诊断工作台核对目标并人工确认高风险动作
-   
-4. 验证回滚
-   - 按验证清单复测并记录结果
-   - 确认功能已恢复
+1. 打开「变更单与运行中类备份」，找到本次热更新的变更单。
+   - 执行结果不明时先核对任务，不要重复执行。
+   - 已执行但未复测时，先记录复测通过或异常。
+
+2. 点击「申请回滚」，填写回滚原因和验证条件。
+   - 核对原备份 SHA256、当前 JVM 和类加载器。
+   - 由另一位管理员审核。
+
+3. 回滚审核通过后，申请人点击「准备执行并确认」。
+   - 核对变更单、目标和备份字节码，再明确确认执行。
+
+4. 核对任务和回滚结果，并按原验证计划复测业务。
+   - 记录回滚复测通过或异常；未复测不代表已恢复。
 
 注意: redefine 只影响当前 JVM,Pod 重启后将回到镜像中的代码`);
 }

@@ -255,12 +255,18 @@ def hotfix_save_edit():
 @login_required
 def hotfix_compile():
     """对 .java 执行 Arthas mc 编译"""
-    d = request.json or {}
-    conn_id = d.get('connection_id', '')
-    java_file_path = d.get('java_file_path', '')
-
-    if not conn_id or not java_file_path:
-        return jsonify({"error": "connection_id 和 java_file_path 为必填项"}), 400
+    d = request.get_json(silent=True)
+    if not isinstance(d, dict):
+        return jsonify(error="请提供已保存的源码版本"), 400
+    conn_id, java_file_path = d.get("connection_id"), d.get("java_file_path")
+    source_sha256 = d.get("source_sha256")
+    expected_class_name = d.get("expected_class_name")
+    if (not all(isinstance(value, str) and value for value in (conn_id, java_file_path, source_sha256))
+            or not re.fullmatch("[a-f0-9]{64}", source_sha256)):
+        return jsonify(error="请选择并核对已保存的源码路径和 SHA256 摘要"), 400
+    if expected_class_name is not None and (not isinstance(expected_class_name, str)
+            or not re.fullmatch(r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*", expected_class_name)):
+        return jsonify(error="请选择完整的顶层类名"), 400
 
     conn, err = _preparation_connection(conn_id)
     if err:
@@ -271,7 +277,9 @@ def hotfix_compile():
         connection=conn,
         java_file_path=java_file_path,
         connection_id=conn_id,
-        user_id=current_user.id
+        user_id=current_user.id,
+        source_sha256=source_sha256,
+        expected_class_name=expected_class_name,
     )
 
     # 记录审计

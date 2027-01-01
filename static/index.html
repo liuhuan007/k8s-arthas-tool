@@ -1086,7 +1086,7 @@ document.addEventListener('DOMContentLoaded', function() {
       <div class="hotfix-container" style="padding:20px">
         <div style="margin-bottom:20px">
           <h2 style="margin:0 0 8px 0">🔧 热修复工作台</h2>
-          <p style="color:var(--tx3);margin:0;font-size:13px">查看源码或上传文件 → 准备候选类 → 人工确认 → 验证与回滚</p>
+          <p style="color:var(--tx3);margin:0;font-size:13px">查看源码或上传文件 → 编译候选 → 备份与独立审核 → 确认执行 → 业务复测与回滚</p>
         </div>
 
         <!-- 步骤 1: 查看源码 -->
@@ -1096,13 +1096,15 @@ document.addEventListener('DOMContentLoaded', function() {
             <h3 style="margin:0;font-size:15px">📖 步骤 1: 查看源码</h3>
             <button class="ib" onclick="hotfixShowLimitations()">⚠️ redefine 限制</button>
           </div>
-          <div style="display:flex;gap:10px;margin-bottom:12px">
-            <input id="hfClassName" placeholder="类名: com.example.Service" style="flex:1;padding:8px;background:var(--bg);border:1px solid var(--border);border-radius:4px;color:var(--tx)" />
+          <div style="display:flex;gap:10px;margin-bottom:12px;flex-wrap:wrap">
+            <input id="hfClassName" aria-label="当前 Java 类名" placeholder="类名: com.example.Service" style="flex:1;min-width:180px;padding:8px;background:var(--bg);border:1px solid var(--border);border-radius:4px;color:var(--tx)" />
             <button class="ib primary" onclick="hotfixJad()" id="btnJad">🔍 查看源码</button>
+            <button class="ib" type="button" id="btnSwitchHotfixClass" onclick="hotfixSwitchClass()" disabled>切换类 / 清空候选</button>
           </div>
+          <div id="hfSourceBinding" role="status" style="margin-bottom:8px;overflow-wrap:anywhere;color:var(--tx2)"></div>
           <div id="hfSourceView" style="display:none">
             <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
-              <span style="font-size:13px;color:var(--tx3)">源码预览</span>
+              <span style="font-size:13px;color:var(--tx3)">源码预览（原始版本）</span>
               <!-- 在线编辑按钮已移至步骤 2 -->
             </div>
             <pre id="hfSourceCode" style="background:var(--bg);padding:12px;border-radius:4px;overflow-x:auto;max-height:400px;font-size:12px;line-height:1.5"></pre>
@@ -1128,7 +1130,7 @@ document.addEventListener('DOMContentLoaded', function() {
           <h3 style="margin:0 0 12px 0;font-size:15px">🔨 步骤 3: 编译 (可选)</h3>
           <div style="display:flex;gap:10px">
             <button class="ib primary" onclick="hotfixCompile()" id="btnCompile" disabled>🔨 执行 mc 编译</button>
-            <span style="color:var(--tx3)">上传 .class 后可直接申请确认</span>
+            <span style="color:var(--tx3)">上传 .class 可跳过编译；执行仍须备份并独立审核</span>
           </div>
           <pre id="hfCompileOutput" style="display:none;margin-top:12px;background:var(--bg);padding:12px;border-radius:4px;overflow-x:auto;max-height:200px;font-size:12px"></pre>
         </div>

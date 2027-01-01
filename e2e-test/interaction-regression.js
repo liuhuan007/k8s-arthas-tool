@@ -340,8 +340,8 @@ async function run() {
     await check('hotfix-candidate', async()=>{
       await tab('热修复');
       await expect(p.locator('#hfTarget')).toContainText('orders-1');
-      await route('hotfix/jad',{ok:true, source_code:'package qa; class Demo {}',artifact_path:'r1/Demo.java'});
-      await route('hotfix/save-edit',{ok:true,file_path:'r2/Demo.java'});
+      await route('hotfix/jad',{ok:true, source_code:'package qa; class Demo {}',artifact_path:'r1/Demo.java',class_name:'qa.Demo',sha256:'d'.repeat(64)});
+      await route('hotfix/save-edit',{ok:true,file_path:'r2/Demo.java',sha256:'e'.repeat(64)});
       let pending;
       await p.route('**/api/hotfix/compile',r=>{pending=r;});
       await p.fill('#hfClassName','qa.Demo');
@@ -353,7 +353,7 @@ async function run() {
       await p.click('#btnCompile');
       await expect.poll(()=>!!pending).toBe(true);
       expect(pending.request().postDataJSON().java_file_path).toBe('r2/Demo.java');
-      const candidate={ok:true,class_name:'qa.Demo',class_file:'r3/Demo.class',sha256:'a'.repeat(64)};
+      const candidate={ok:true,class_name:'qa.Demo',class_file:'r3/Demo.class',sha256:'a'.repeat(64),java_file_path:'r2/Demo.java',source_sha256:'e'.repeat(64)};
       await pending.fulfill({json:candidate});
       await expect(p.locator('#btnRedefine')).toBeEnabled();
       await expect(p.locator('#hfCandidate')).toContainText('尚未执行');
