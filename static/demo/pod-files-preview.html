@@ -34,6 +34,7 @@ const contents={
  '/app/logs/archive/application-2026-12-31.log':'2026-12-31 23:59:59 INFO  Demo archive\n',
  '/var/log/startup.log':'INFO  Demo container startup complete\n',
 };
+const demoDigests={"/app/logs/application.log":"7cc2654a2cd47d51354f3e94ae868d01ef7e8729cd4f4faf2c5ac1b6b2c0cd51","/app/logs/gc.log":"c55a79d0e666332b396016e23aedff212da48fbe135fad82a58cb7718cbb8284","/app/logs/archive/application-2026-12-31.log":"84814eaf790211f44f622d1c35346a8353d5cb8ab401607e8fc9d4bd56c096d5","/var/log/startup.log":"3dd70bdce2e63370d23196e23dfc82035d133ff5ad694b6db407ba8c83dcc679"};
 const samples=[{id:'demo-cpu',file_name:'cpu-demo.collapsed',status:'completed',has_file:true,
  config:{cluster:'demo',namespace:'orders',pod:'orders-api-01',mode:'cpu'},created_at:'2027-01-01 12:30'},
  {id:'demo-thread',file_name:'thread-demo.txt',status:'completed',has_file:true,
@@ -44,7 +45,7 @@ window.fetch=async function(url, options={}) {
  const path=String(url); const input=options.body?JSON.parse(options.body):null;
  await new Promise(r=>setTimeout(r,100));
  if(path.endsWith('/pod-file-browser/roots')) return result({ok:true,token:'demo-only',roots:['/app/logs','/var/log'],
-  namespace:'orders',pod_name:'orders-api-01',container:'app',pod_uid:'demo-uid-01'});
+  connection_id:_currentConnId,cluster_name:'demo',namespace:'orders',pod_name:'orders-api-01',container:'app',pod_uid:'demo-uid-01'});
  if(path.endsWith('/pod-file-browser/list')) {
   const entries=directories[input.path];
   return entries?result({ok:true,path:input.path,truncated:false,entries:entries.map(i=>({...i,path:input.path+'/'+i.name}))}):result({error:'演示目录不存在'},409);
@@ -52,8 +53,11 @@ window.fetch=async function(url, options={}) {
  if(path.includes('/pod-file-browser/preview') || path.includes('/pod-file-browser/download')) {
   const text=contents[input.path];
   if(text===undefined) return result({error:'该路径不在演示允许范围内'},409);
-  if(path.endsWith('/preview')) return result({ok:true,text,size:text.length,truncated:false});
-  return new Response(text,{headers:{'Content-Disposition':'attachment; filename="sample.log"','Content-Type':'application/octet-stream'}});
+  const bytes=new TextEncoder().encode(text);
+  if(path.endsWith('/preview')) return result({ok:true,path:input.path,text,size:bytes.length,truncated:false});
+  const digest=demoDigests[input.path];
+  return new Response(text,{headers:{'Content-Disposition':'attachment; filename="sample.log"','Content-Type':'application/octet-stream',
+   'Content-Length':String(bytes.length),'X-Pod-File-Path':encodeURIComponent(input.path),'X-Content-SHA256':digest}});
  }
  if(path.includes('/profile/tasks?')) return result(samples);
  if(path.includes('/profile/') && path.includes('/download')) {

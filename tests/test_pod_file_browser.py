@@ -2,6 +2,9 @@
 import json
 import os
 import subprocess
+import hashlib
+import shlex
+import shutil
 import tempfile
 from pathlib import Path
 from types import SimpleNamespace
@@ -22,6 +25,7 @@ class Executor:
         self.commands = []
         self.blocked_mounts = []
         self.change_during_exec = False
+        self.after_exec = lambda: None
 
     def get_pod_json(self, namespace, pod):
         return {"metadata": {"name": pod, "namespace": namespace, "uid": "uid1"},
@@ -36,6 +40,7 @@ class Executor:
         result = subprocess.run(["sh", "-c", command], capture_output=True, timeout=timeout)
         if self.change_during_exec:
             self.container_id = "containerd://replacement"
+        self.after_exec()
         return result.returncode, result.stdout.decode("utf-8"), result.stderr.decode("utf-8")
 
 
@@ -64,6 +69,7 @@ def target(monkeypatch):
     monkeypatch.setattr(pod_files, "get_connection_entry", lambda key: entry if key == KEY else None)
     monkeypatch.setattr(pod_files, "current_user", user)
     monkeypatch.setattr(pod_files.AuthorizationService, "can_access_namespace", lambda *_: True)
+    monkeypatch.setattr(pod_files.AuthorizationService, "can_access_cluster", lambda *_: True)
     audit = []
     monkeypatch.setattr(pod_files.AuditService, "log_event", lambda *args: audit.append(args))
     monkeypatch.setenv("POD_FILE_BROWSER_ROOTS", str(root))
@@ -120,6 +126,7 @@ def test_replaced_container_or_revoked_owner_withholds_bytes(target):
     target.executor.change_during_exec = True
     result = target.call(pod_files.download, {**context, "path": str(target.root / "app.log")})
     assert result.status_code == 409 and b"hello" not in result.data
+    assert result.json["reason_code"] == "binding_changed"
     count = len(target.executor.commands)
     target.executor.change_during_exec = False
     assert target.call(pod_files.preview, {**context, "path": str(target.root / "app.log")}).status_code == 409
@@ -140,7 +147,8 @@ def test_sensitive_mount_excluded(target):
 def test_policy_and_token_fail_closed(target, monkeypatch):
     context = opened(target)
     path = str(target.root / "app.log")
-    assert target.call(pod_files.preview, {**context, "token": "invalid", "path": path}).status_code == 409
+    expired = target.call(pod_files.preview, {**context, "token": "invalid", "path": path})
+    assert expired.status_code == 409 and expired.json["reason_code"] == "binding_changed"
     assert target.call(pod_files.preview, {**context, "path": path, "command": "cat /etc/passwd"}).status_code == 400
     monkeypatch.setattr(pod_files.AuthorizationService, "can_access_namespace", lambda *_: False)
     assert target.call(pod_files.preview, {**context, "path": path}).status_code == 403
@@ -154,3 +162,92 @@ def test_bounded_file(target, monkeypatch):
     monkeypatch.setattr(files, "PREVIEW_BYTES", 3)
     result = target.call(pod_files.preview, {**context, "path": str(target.root / "app.log")})
     assert result.json["truncated"] and result.json["text"] == "hel"
+
+
+def test_cluster_revocation_is_independent_of_namespace_grant(target, monkeypatch):
+    context = opened(target)
+    monkeypatch.setattr(pod_files.AuthorizationService, "can_access_cluster", lambda *_: False)
+    assert target.call(pod_files.roots, {"connection_id": KEY}).status_code == 403
+    result = target.call(pod_files.preview, {**context, "path": str(target.root / "app.log")})
+    assert result.status_code == 403 and not target.executor.commands
+
+
+def test_cluster_revoked_during_read_withholds_result(target, monkeypatch):
+    context = opened(target)
+    allowed = True
+    monkeypatch.setattr(pod_files.AuthorizationService, "can_access_cluster", lambda *_: allowed)
+
+    def revoke():
+        nonlocal allowed
+        allowed = False
+
+    target.executor.after_exec = revoke
+    result = target.call(pod_files.download, {**context, "path": str(target.root / "app.log")})
+    assert result.status_code == 403 and b"hello" not in result.data
+    assert len(target.executor.commands) == 1
+
+
+@pytest.mark.parametrize("mutation", ["append", "overwrite"])
+def test_download_cannot_claim_complete_file_when_modified_during_read(target, monkeypatch, tmp_path, mutation):
+    path = target.root / "app.log"
+    context = opened(target)
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    head = bindir / "head"
+    write = ">>" if mutation == "append" else ">"
+    head.write_text("#!/bin/sh\n" + shlex.quote(shutil.which("head")) + ' "$@" || exit $?\n'
+                    + f"printf 'change' {write} {shlex.quote(str(path))}\n", encoding="utf-8")
+    head.chmod(0o700)
+    monkeypatch.setenv("PATH", str(bindir) + os.pathsep + os.environ["PATH"])
+    result = target.call(pod_files.download, {**context, "path": str(path)})
+    assert result.status_code == 409 and b"hello" not in result.data
+    assert path.read_text().endswith("change")
+
+
+def test_utf8_preview_boundary_is_not_binary(target, monkeypatch):
+    path = target.root / "unicode.log"
+    path.write_text("abc中文", encoding="utf-8")
+    monkeypatch.setattr(files, "PREVIEW_BYTES", 5)
+    result = target.call(pod_files.preview, {**opened(target), "path": str(path)})
+    assert result.status_code == 200, result.json
+    assert result.json["text"] == "abc" and result.json["truncated"]
+    assert result.json["size"] == 9 and result.json["path"] == str(path)
+    # The same malformed sequence inside a complete file must not be accepted.
+    path.write_bytes(b"abc\xe4\xb8")
+    result = target.call(pod_files.preview, {**opened(target), "path": str(path)})
+    assert result.status_code == 409
+    path.write_bytes(b"ab\xff" + b"suffix")
+    result = target.call(pod_files.preview, {**opened(target), "path": str(path)})
+    assert result.status_code == 409
+
+
+def test_delivery_receipts_bind_exact_path_and_bytes(target):
+    from urllib.parse import unquote
+    response = target.call(pod_files.roots, {"connection_id": KEY})
+    assert response.json["connection_id"] == KEY and response.json["cluster_name"] == "qa"
+    context = {"connection_id": KEY, "token": response.json["token"]}
+    path = str(target.root / "app.log")
+    preview = target.call(pod_files.preview, {**context, "path": path})
+    assert preview.json["path"] == path
+    downloaded = target.call(pod_files.download, {**context, "path": path})
+    assert unquote(downloaded.headers["X-Pod-File-Path"]) == path
+    assert downloaded.headers["X-Content-SHA256"] == hashlib.sha256(b"hello\n").hexdigest()
+    assert int(downloaded.headers["Content-Length"]) == len(downloaded.data)
+
+
+def test_unavailable_identity_invalidates_view(target, monkeypatch):
+    context = opened(target)
+    monkeypatch.setattr(target.executor, "get_pod_json", lambda *_: None)
+    result = target.call(pod_files.preview, {**context, "path": str(target.root / "app.log")})
+    assert result.status_code == 409 and result.json["reason_code"] == "binding_changed"
+    assert not target.executor.commands
+
+
+def test_utf8_filename_is_bound_without_raw_unicode_header(target):
+    from urllib.parse import unquote
+    path = target.root / "请求 日志.log"
+    path.write_text("中文", encoding="utf-8")
+    result = target.call(pod_files.download, {**opened(target), "path": str(path)})
+    assert result.status_code == 200
+    assert unquote(result.headers["X-Pod-File-Path"]) == str(path)
+    assert result.data == "中文".encode("utf-8")

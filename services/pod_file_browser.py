@@ -5,6 +5,7 @@ target. All commands are fixed templates and the path policy is server-owned.
 """
 import base64
 import binascii
+import codecs
 import os
 import re
 import shlex
@@ -137,12 +138,22 @@ fd=/proc/$$/fd/3
 [ "$(readlink -f "$fd")" = "$path" ] && [ -f "$fd" ] || exit 42
 # Hard links could point to material outside a configured root.
 [ "$(stat -L -c %h "$fd")" = 1 ] || exit 42
-size=$(stat -L -c %s "$fd")
+if [ "$mode" = download ]; then
+  # Read size and mutation fingerprint in one stat, not two separate snapshots.
+  before=$(stat -L -c '%s|%d|%i|%y|%z|%h' "$fd")
+  size=${before%%|*}
+  [ "${before##*|}" = 1 ] || exit 42
+else
+  size=$(stat -L -c %s "$fd")
+fi
 case "$size" in ''|*[!0-9]*) exit 42;; esac
 if [ "$mode" = download ] && [ "$size" -gt "$limit" ]; then exit 43; fi
 printf '%s\n' "$size"
 head -c "$limit" <&3 | base64
 [ "$(readlink -f "$fd")" = "$path" ] || exit 42
+if [ "$mode" = download ]; then
+  [ "$(stat -L -c '%s|%d|%i|%y|%z|%h' "$fd")" = "$before" ] || exit 44
+fi
 '''
 
 
@@ -194,6 +205,8 @@ def read_file(connection, identity, path, roots, blocked_mounts, *, preview=Fals
         command_for(_READ_SCRIPT, path, limit, "preview" if preview else "download"), timeout=30)
     if rc == 43:
         raise FilePolicyError("文件超过 16 MiB 下载上限，请使用受管采集工具")
+    if rc == 44:
+        raise FilePolicyError("下载期间文件内容变化，请在文件稳定后重试，或使用受管采集工具")
     if rc:
         raise FilePolicyError("文件不存在、路径不安全，或容器缺少安全检查工具")
     try:
@@ -210,10 +223,12 @@ def read_file(connection, identity, path, roots, blocked_mounts, *, preview=Fals
         raise FilePolicyError("文件内容变化或传输不完整，请刷新后重试") from exc
     if preview:
         try:
-            text = data.decode("utf-8", errors="strict")
+            # A bounded prefix can stop within the last UTF-8 character.
+            # Keep strict decoding; only an incomplete trailing character is withheld.
+            text = codecs.getincrementaldecoder("utf-8")(errors="strict").decode(data, final=size <= limit)
         except UnicodeDecodeError as exc:
             raise FilePolicyError("仅支持 UTF-8 文本预览，请使用下载") from exc
         if any(ord(c) < 32 and c not in "\t\r\n" for c in text):
             raise FilePolicyError("二进制文件不支持文本预览")
-        return {"text": text, "truncated": size > limit, "size": size}
+        return {"path": path, "text": text, "truncated": size > limit, "size": size}
     return data, PurePosixPath(path).name

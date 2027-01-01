@@ -2,6 +2,7 @@
 import hashlib
 import io
 import json
+from urllib.parse import quote
 
 from flask import Blueprint, current_app, jsonify, request, send_file
 from flask_login import current_user, login_required
@@ -14,6 +15,10 @@ from services.authorization_service import AuthorizationService
 
 pod_files_bp = Blueprint("pod_files", __name__, url_prefix="/api/pod-file-browser")
 TOKEN_TTL = 600
+
+
+class BrowserBindingError(files.FilePolicyError):
+    pass
 
 
 def _serializer():
@@ -30,16 +35,28 @@ def _connection(key):
             or not (getattr(connection, "_healthy", False) or getattr(connection, "_pod_connected", False))):
         raise PermissionError("请先建立自己的有效 Pod 连接")
     target = connection.target
-    if not AuthorizationService.can_access_namespace(current_user, target.cluster_name, target.namespace):
-        raise PermissionError("当前命名空间未授权")
+    if (not AuthorizationService.can_access_cluster(current_user, target.cluster_name)
+            or not AuthorizationService.can_access_namespace(current_user, target.cluster_name, target.namespace)):
+        raise PermissionError("当前集群或命名空间未授权")
     return connection
+
+
+def _scope(connection):
+    try:
+        allowed = files.roots_from_env()
+        identity, blocked = files.pod_identity(connection)
+        allowed = tuple(root for root in allowed if not any(files.within(root, mount) for mount in blocked))
+        return identity, blocked, allowed
+    except files.FilePolicyError as exc:
+        raise BrowserBindingError(str(exc)) from exc
 
 
 def _binding(key, connection, identity, mounts, roots):
     # Bind actor, live connection object, Pod UID, container instance and server
     # policy. The signed browsing token is not a grant; every call reauthorizes.
     fingerprint = hashlib.sha256(json.dumps(
-        {"identity": identity, "mounts": mounts, "roots": roots},
+        {"identity": identity, "mounts": mounts, "roots": roots,
+         "target": [connection.target.cluster_name, connection.target.namespace, connection.target.pod_name]},
         sort_keys=True, separators=(",", ":"),
     ).encode()).hexdigest()
     return dict(user=current_user.id, connection_id=key, connection_instance=id(connection),
@@ -66,15 +83,14 @@ def roots():
     try:
         key = data["connection_id"]
         conn = _connection(key)
-        allowed = files.roots_from_env()
-        identity, blocked = files.pod_identity(conn)
-        allowed = tuple(root for root in allowed if not any(files.within(root, m) for m in blocked))
+        identity, blocked, allowed = _scope(conn)
         if _connection(key) is not conn:
             raise PermissionError("连接已变化")
         token = _serializer().dumps(_binding(key, conn, identity, blocked, allowed))
         _audit(key, "roots", "", "success")
         return _private(jsonify(ok=True, token=token, roots=list(allowed),
                                 pod_uid=identity["pod_uid"], container=identity["container"],
+                                connection_id=key, cluster_name=conn.target.cluster_name,
                                 namespace=conn.target.namespace, pod_name=conn.target.pod_name))
     except PermissionError as exc:
         return jsonify(error=str(exc)), 403
@@ -92,12 +108,10 @@ def _operate(operation):
     try:
         conn = _connection(key)
         token = _serializer().loads(data["token"], max_age=TOKEN_TTL)
-        allowed = files.roots_from_env()
-        identity, blocked = files.pod_identity(conn)
-        allowed = tuple(root for root in allowed if not any(files.within(root, m) for m in blocked))
+        identity, blocked, allowed = _scope(conn)
         binding = _binding(key, conn, identity, blocked, allowed)
         if token != binding:
-            raise files.FilePolicyError("Pod、容器、权限或浏览范围已变化，请刷新")
+            raise BrowserBindingError("Pod、容器、权限或浏览范围已变化，请刷新")
         path = files.policy_path(path, allowed, blocked)
         _audit(key, operation, path, "requested")
         audited = True
@@ -106,25 +120,31 @@ def _operate(operation):
         else:
             result = files.read_file(conn, identity, path, allowed, blocked, preview=operation == "preview")
         # Withhold all results after replacement or revocation during the read.
-        after, after_blocked = files.pod_identity(conn)
-        if (_connection(key) is not conn or after != identity or after_blocked != blocked
-                or allowed != tuple(root for root in files.roots_from_env()
-                                    if not any(files.within(root, m) for m in after_blocked))):
-            raise files.FilePolicyError("读取期间目标或授权已变化，结果已丢弃")
+        if _connection(key) is not conn:
+            raise BrowserBindingError("读取期间目标或授权已变化，结果已丢弃")
+        after, after_blocked, after_allowed = _scope(conn)
+        if (_connection(key) is not conn
+                or _binding(key, conn, after, after_blocked, after_allowed) != binding):
+            raise BrowserBindingError("读取期间目标或授权已变化，结果已丢弃")
         _audit(key, operation, path, "success")
         if operation == "download":
             content, name = result
             response = send_file(io.BytesIO(content), mimetype="application/octet-stream",
                                  as_attachment=True, download_name=name, conditional=False)
             response.headers["X-Content-SHA256"] = hashlib.sha256(content).hexdigest()
+            response.headers["X-Pod-File-Path"] = quote(path, safe="")
             return _private(response)
         return _private(jsonify(ok=True, **result))
     except BadSignature:
-        return jsonify(error="文件页已过期，请刷新"), 409
+        return jsonify(error="文件页已过期，请刷新", reason_code="binding_changed"), 409
     except PermissionError as exc:
         if audited:
             _audit(key, operation, path, "denied")
         return jsonify(error=str(exc)), 403
+    except BrowserBindingError as exc:
+        if audited:
+            _audit(key, operation, path, "failed")
+        return jsonify(error=str(exc), reason_code="binding_changed"), 409
     except files.FilePolicyError as exc:
         if audited:
             _audit(key, operation, path, "failed")
