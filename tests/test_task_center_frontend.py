@@ -293,7 +293,9 @@ def test_task_center_run_detail_can_promote_success_run_to_case_or_memory():
 def test_task_center_run_detail_shows_artifacts_and_download_links():
     assert "safeGet('/tasks/runs/' + encodeURIComponent(detailRunId) + '/artifacts'" in TASK_CENTER_V2
     assert '_renderArtifactsGuide(detailRunId, artifacts, artifactError)' in TASK_CENTER_V2
-    assert '_extractRunArtifacts(run)' in TASK_CENTER_V2
+    assert '_extractRunArtifacts(run)' not in TASK_CENTER_V2
+    assert '产物清单与所选 Run 不匹配' in TASK_CENTER_V2
+    assert '当前产物状态未知' in TASK_CENTER_V2
     assert '_renderArtifactItem(runId, artifact)' in TASK_CENTER_V2
     assert '运行产物' in TASK_CENTER_V2
     assert '下载产物' in TASK_CENTER_V2

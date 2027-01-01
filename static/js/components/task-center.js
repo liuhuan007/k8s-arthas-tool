@@ -15,14 +15,17 @@
   var _promotionGuides = {};
   var _taskPreflightResults = {};
   var _runCommandSnippets = {};
+  var _runDetailOverlay = null;
 
   // ── 公开入口 ──────────────────────────────────────────────────────────
   window.initTaskCenterV2 = async function () {
+    window.scCloseRunDetail();
     _renderContent();
     await _loadAll();
   };
 
   window.scSwitchPanel = function (panel) {
+    window.scCloseRunDetail();
     _activePanel = panel;
     // 更新主侧边栏高亮
     document.querySelectorAll('[data-nav-tab]').forEach(function (el) {
@@ -446,46 +449,94 @@
     } catch (e) { alert('操作失败: ' + e.message); }
   };
 
+  function _closeRunDetail(overlay) {
+    if (!overlay) return;
+    if (overlay._escapeListener) document.removeEventListener('keydown', overlay._escapeListener);
+    overlay.remove();
+    if (_runDetailOverlay === overlay) _runDetailOverlay = null;
+  }
+
+  window.scCloseRunDetail = function () {
+    _closeRunDetail(_runDetailOverlay);
+  };
+
+  function _runDetailHeader(runId) {
+    return '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:16px">'
+      + '<div><h3 style="font-size:14px;color:var(--tx);margin:0">运行详情</h3>'
+      + '<div style="font-size:11px;color:var(--tx3)">Run: ' + _esc(runId) + '</div></div>'
+      + '<button type="button" class="sc-btn-sm secondary" data-close-run-detail>关闭</button>'
+      + '</div>';
+  }
+
+  function _renderRunDetailBody(overlay, runId, body, busy) {
+    overlay.innerHTML = '<div class="sc-run-detail" role="dialog" aria-modal="true" aria-label="运行详情" aria-busy="'
+      + (busy ? 'true' : 'false') + '">' + _runDetailHeader(runId) + body + '</div>';
+    var close = overlay.querySelector('[data-close-run-detail]');
+    close.onclick = function () { _closeRunDetail(overlay); };
+    close.focus();
+  }
+
   window.scViewRunDetail = async function (runId, isCurrent) {
+    if (runId == null || String(runId) === '' || (isCurrent && !isCurrent())) return;
+    var detailRunId = String(runId);
+    // A single owned dialog is opened immediately, so closing or selecting
+    // another run invalidates every outstanding response for the old run.
+    window.scCloseRunDetail();
+    var overlay = document.createElement('div');
+    overlay.className = 'sc-run-detail-overlay';
+    overlay.dataset.runId = detailRunId;
+    _runDetailOverlay = overlay;
+    overlay.onclick = function (e) { if (e.target === overlay) _closeRunDetail(overlay); };
+    overlay._escapeListener = function (e) { if (e.key === 'Escape') _closeRunDetail(overlay); };
+    document.addEventListener('keydown', overlay._escapeListener);
+    document.body.appendChild(overlay);
+    _renderRunDetailBody(overlay, detailRunId, '<div role="status">正在加载运行详情与产物…</div>', true);
+    function current() {
+      if (_runDetailOverlay !== overlay || !overlay.isConnected) return false;
+      if (isCurrent && !isCurrent()) {
+        _closeRunDetail(overlay);
+        return false;
+      }
+      return true;
+    }
     try {
-      var data = await safeGet('/tasks/runs/' + encodeURIComponent(runId) + '/logs', {});
-      if (isCurrent && !isCurrent()) return;
-      var run = data.run;
+      var data = await safeGet('/tasks/runs/' + encodeURIComponent(detailRunId) + '/logs', {});
+      if (!current()) return;
+      var run = data && data.run;
       if (!run) throw new Error('运行记录不存在或无权查看');
+      if (String(run.id || run.run_id || run.execution_id || '') !== detailRunId) {
+        throw new Error('运行记录与所选 Run 不匹配');
+      }
+      var artifactError = '';
+      var artifacts = [];
+      try {
+        var artifactData = await safeGet('/tasks/runs/' + encodeURIComponent(detailRunId) + '/artifacts', {});
+        if (!current()) return;
+        if (!artifactData || artifactData.ok !== true || String(artifactData.run_id || '') !== detailRunId ||
+            !Array.isArray(artifactData.artifacts)) {
+          throw new Error('产物清单与所选 Run 不匹配');
+        }
+        artifacts = artifactData.artifacts;
+      } catch (artifactFetchError) {
+        if (!current()) return;
+        // Embedded snapshots are not proof that a file is still accessible.
+        artifactError = artifactFetchError.message || '产物清单加载失败';
+      }
+      if (!current()) return;
       var source = (run.params && run.params.execution_source) || run.execution_source || run.execution_type || '-';
       var snapshot = run.source_snapshot || run.capability_snapshot || {};
       var errorText = run.error || run.error_message || '';
       var distributionGuide = _buildDistributionGuide(run, source, snapshot, errorText);
       var sourceGuide = _buildSourceGuide(run, source, snapshot);
       var promotionGuide = _buildPromotionGuide(run, source, snapshot);
-      var artifactError = '';
-      var artifacts = _extractRunArtifacts(run);
-      var detailRunId = run.id || run.run_id || run.execution_id || runId;
-      if (detailRunId) {
-        try {
-          var artifactData = await safeGet('/tasks/runs/' + encodeURIComponent(detailRunId) + '/artifacts', {});
-          if (artifactData && Array.isArray(artifactData.artifacts)) {
-            artifacts = artifactData.artifacts;
-          }
-        } catch (artifactFetchError) {
-          artifactError = artifactFetchError.message || '产物清单加载失败';
-        }
-      }
-      if (isCurrent && !isCurrent()) return;
-      var overlay = document.createElement('div');
-      overlay.className = 'sc-run-detail-overlay';
-      overlay.onclick = function (e) { if (e.target === overlay) overlay.remove(); };
-      overlay.innerHTML = '<div class="sc-run-detail">'
-        + '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:16px">'
-        + '  <h3 style="font-size:14px;color:var(--tx);margin:0">运行详情</h3>'
-        + '  <button class="sc-btn-sm secondary" onclick="this.closest(\'.sc-run-detail-overlay\').remove()">关闭</button>'
-        + '</div>'
-        + '<div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:16px;font-size:12px">'
+      var statusClass = ['success', 'failed', 'running', 'pending', 'cancelled'].includes(run.status) ? run.status : '';
+      _renderRunDetailBody(overlay, detailRunId,
+        '<div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:16px;font-size:12px">'
         + '  <div><span style="color:var(--tx3)">任务:</span> ' + _esc(run.task_name || run.task_id) + '</div>'
-        + '  <div><span style="color:var(--tx3)">状态:</span> <span class="sc-run-status ' + run.status + '">' + _statusText(run.status) + '</span></div>'
+        + '  <div><span style="color:var(--tx3)">状态:</span> <span class="sc-run-status ' + statusClass + '">' + _esc(_statusText(run.status)) + '</span></div>'
         + '  <div><span style="color:var(--tx3)">触发:</span> ' + _esc(run.execution_mode || '-') + '</div>'
         + '  <div><span style="color:var(--tx3)">来源:</span> ' + _esc(_sourceLabel(source)) + '</div>'
-        + '  <div><span style="color:var(--tx3)">退出码:</span> ' + (run.exit_code != null ? run.exit_code : '-') + '</div>'
+        + '  <div><span style="color:var(--tx3)">退出码:</span> ' + _esc(run.exit_code != null ? run.exit_code : '-') + '</div>'
         + '  <div><span style="color:var(--tx3)">工具:</span> ' + _esc(snapshot.name || snapshot.label || '-') + '</div>'
         + '</div>'
         + _renderSourceGuide(sourceGuide)
@@ -495,10 +546,11 @@
         + _renderPromotionGuide(promotionGuide)
         + (run.stdout ? '<div style="margin-bottom:12px"><div style="font-size:11px;color:var(--tx3);margin-bottom:4px">STDOUT</div><pre>' + _esc(run.stdout) + '</pre></div>' : '')
         + (run.stderr ? '<div style="margin-bottom:12px"><div style="font-size:11px;color:var(--tx3);margin-bottom:4px">STDERR</div><pre style="border-color:var(--err)">' + _esc(run.stderr) + '</pre></div>' : '')
-        + (errorText ? '<div style="margin-bottom:12px"><div style="font-size:11px;color:var(--err);margin-bottom:4px">ERROR</div><pre style="border-color:var(--err)">' + _esc(errorText) + '</pre></div>' : '')
-        + '</div>';
-      document.body.appendChild(overlay);
-    } catch (e) { if (!isCurrent || isCurrent()) alert('加载失败: ' + e.message); }
+        + (errorText ? '<div style="margin-bottom:12px"><div style="font-size:11px;color:var(--err);margin-bottom:4px">ERROR</div><pre style="border-color:var(--err)">' + _esc(errorText) + '</pre></div>' : ''), false);
+    } catch (e) {
+      if (current()) _renderRunDetailBody(overlay, detailRunId,
+        '<div role="alert">加载失败: ' + _esc(e.message) + '</div>', false);
+    }
   };
 
   window.scOpenToolDistribution = function (runId) {
@@ -507,8 +559,7 @@
       if (typeof toast === 'function') toast('未找到工具分发上下文', 'warn');
       return;
     }
-    var overlay = document.querySelector('.sc-run-detail-overlay');
-    if (overlay) overlay.remove();
+    window.scCloseRunDetail();
     var renderPromise = null;
     if (typeof showToolbox === 'function') {
       showToolbox();
@@ -536,8 +587,7 @@
       return;
     }
     if (guide.source === 'tool_package') {
-      var overlay = document.querySelector('.sc-run-detail-overlay');
-      if (overlay) overlay.remove();
+      window.scCloseRunDetail();
       var renderPromise = null;
       if (typeof showToolbox === 'function') {
         showToolbox();
@@ -789,7 +839,7 @@
     return d.innerHTML;
   }
   function _escAttr(s) {
-    return _esc(s).replace(/'/g, '&#39;');
+    return _esc(s).replace(/'/g, '&#39;').replace(/"/g, '&quot;');
   }
   function _copyTextToClipboard(text, successMessage) {
     text = String(text || '');
@@ -892,17 +942,12 @@
     _promotionGuides[String(runId)] = guide;
     return guide;
   }
-  function _extractRunArtifacts(run) {
-    run = run || {};
-    var result = run.result || {};
-    if (Array.isArray(result.artifacts)) return result.artifacts;
-    if (Array.isArray(run.artifacts)) return run.artifacts;
-    return [];
-  }
   function _renderArtifactsGuide(runId, artifacts, errorText) {
     artifacts = Array.isArray(artifacts) ? artifacts : [];
     var body = '';
-    if (artifacts.length) {
+    if (errorText) {
+      body = '<div class="sc-artifacts-empty">当前产物状态未知，请重新打开运行详情重试；未提供下载。</div>';
+    } else if (artifacts.length) {
       body = '<div class="sc-artifacts-list">'
         + artifacts.map(function (artifact) { return _renderArtifactItem(runId, artifact); }).join('')
         + '</div>';
@@ -915,7 +960,7 @@
       + '<div class="sc-artifacts-title">运行产物</div>'
       + '<div class="sc-artifacts-subtitle">归属当前 run，可作为报告、案例和服务记忆证据。</div>'
       + '</div>'
-      + '<span class="sc-artifacts-count">' + artifacts.length + ' 个文件</span>'
+      + '<span class="sc-artifacts-count">' + (errorText ? '—' : artifacts.length + ' 个文件') + '</span>'
       + '</div>'
       + (errorText ? '<div class="sc-artifacts-error">产物清单刷新失败：' + _esc(errorText) + '</div>' : '')
       + body
@@ -931,22 +976,21 @@
     if (artifact.pod_path) meta.push('Pod: ' + artifact.pod_path);
     return '<div class="sc-artifact-item">'
       + '<div class="sc-artifact-main">'
-      + '<div class="sc-artifact-name" title="' + _esc(name) + '">' + _esc(name) + '</div>'
+      + '<div class="sc-artifact-name" title="' + _escAttr(name) + '">' + _esc(name) + '</div>'
       + '<div class="sc-artifact-meta">' + _esc(meta.join(' · ') || '本地归档') + '</div>'
       + (artifact.sha256 ? '<div class="sc-artifact-sha">sha256: ' + _esc(_compactText(artifact.sha256, 28)) + '</div>' : '')
       + '</div>'
       + (href
-        ? '<a class="sc-btn-sm primary sc-artifact-download" href="' + _esc(href) + '" download>下载产物</a>'
+        ? '<a class="sc-btn-sm primary sc-artifact-download" href="' + _escAttr(href) + '" download>下载产物</a>'
         : '<button class="sc-btn-sm secondary" disabled>不可下载</button>')
       + '</div>';
   }
   function _artifactDownloadHref(runId, artifact) {
+    var id = String((artifact || {}).id || '');
+    if (!/^[A-Za-z0-9_-]+$/.test(String(runId)) || !/^[A-Za-z0-9_-]+$/.test(id)) return '';
+    var expected = '/api/tasks/runs/' + encodeURIComponent(runId) + '/artifacts/' + encodeURIComponent(id) + '/download';
     var url = String((artifact || {}).download_url || '').trim();
-    if (url && url.indexOf('/api/tasks/runs/') === 0) return url;
-    if (runId && artifact && artifact.id) {
-      return '/api/tasks/runs/' + encodeURIComponent(runId) + '/artifacts/' + encodeURIComponent(artifact.id) + '/download';
-    }
-    return '';
+    return !url || url === expected ? expected : '';
   }
   function _formatBytes(value) {
     var bytes = Number(value || 0);
