@@ -362,6 +362,7 @@ def test_proxy_requires_explicit_context_and_valid_service(options):
 
 @pytest.mark.parametrize("extra", [
     {"uri": "/health"}, {"status": "200"}, {"le": "5"}, {"quantile": "0.9"},
+    {"container": "sidecar"}, {"container_id": "sidecar-id"}, {"instance": "sidecar:8080"},
     {"kubernetes_namespace": "other"}, {"kubernetes_pod_name": "api-2"}, {"kubernetes_pod_uid": "old"},
 ])
 def test_inconsistent_or_partial_scope_cannot_prove_recovery(extra):
@@ -405,3 +406,39 @@ def test_summary_preserves_zero_missing_middle_and_change_binding():
     record["change_ref"] = "A-2"
     summary = review.review_summary(events)
     assert "pod" not in summary and not summary["pod_windows"]["metrics"]["error_ratio"]["after"]
+
+
+@pytest.mark.parametrize("missing,breach,value", [
+    ("p95_ms", "error_ratio", .03),
+    ("error_ratio", "p95_ms", 400),
+])
+def test_known_breach_with_valid_traffic_is_not_hidden_by_missing_other_sli(missing, breach, value):
+    rows = [dict(BASE) for _ in range(15)]
+    for row in rows[-5:]:
+        row.pop(missing)
+        row[breach] = value
+    data = review.samples(matrix(1800, rows), LABELS)
+    result = review.verify(data, 1800, 300)
+    last = result["windows"][-1]
+    assert result["outcome"] == last["state"] == "not_recovered"
+    assert set(last["reasons"]) == {"missing_" + missing, "high_" + breach}
+
+    # An isolated measurement with insufficient traffic is not proof of business deterioration.
+    for row in rows[-5:]:
+        row["requests_per_minute"] = 10
+    result = review.verify(review.samples(matrix(1800, rows), LABELS), 1800, 300)
+    assert result["outcome"] == "unknown"
+
+
+def test_partial_container_jvm_series_cannot_clear_original_signal():
+    incident = dict(BASE, gc_cpu_ratio=.4)
+    comparison = review.compare(review.samples(matrix(900, [BASE] * 5 + [incident] * 5), LABELS), 600)
+    body = matrix(2400, [BASE] * 15)
+    for series in body["data"]["result"]:
+        if series["metric"]["__name__"] == "aiops:gc_cpu_ratio":
+            series["metric"]["container"] = "healthy-sidecar"
+    result = review.verify(review.samples(body, LABELS), 2400, 300)
+    assessment = review.assess_change(comparison, result, "gc_cpu_pressure")
+    assert result["outcome"] == "recovered"  # business SLI remains independent
+    assert assessment["outcome"] == "unknown"
+    assert assessment["signal_states"] == ["unknown"] * 3

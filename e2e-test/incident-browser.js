@@ -182,6 +182,12 @@ async function main() {
       await expect(effect).toContainText('复测 3 · 截至');
       await expect(effect).toContainText(outcome === '故障复发' ? '业务越线 · 流量为基线的' : '业务达标 · 流量为基线的');
       await expect(page.locator('#service-watch .assessment')).toContainText('复测 3 · 截至');
+      if (outcome === '故障复发') {
+        const serviceEffect = page.locator('#service-watch .assessment');
+        await expect(serviceEffect).toContainText('缺少 P95 数据');
+        await expect(serviceEffect).toContainText('错误率未达标');
+        await expect(serviceEffect).toContainText('业务越线');
+      }
     }
     await page.reload();
     await expect(timeline).toContainText('故障复发');

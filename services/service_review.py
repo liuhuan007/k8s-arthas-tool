@@ -41,9 +41,8 @@ def _identify(body, target, start):
 
 def _slis(rows, identity):
     # Never turn a single Pod's data into a service aggregate.
-    dimensions = {
-        "pod", "pod_uid", "version", "instance", "kubernetes_pod_name", "kubernetes_pod_uid",
-        "container", "container_id",
+    dimensions = review._PARTIAL_POD_DIMENSIONS | {
+        "pod", "pod_uid", "version", "kubernetes_pod_name", "kubernetes_pod_uid",
     }
     aggregated = [row for row in rows if dimensions.isdisjoint(row["metric"])]
     return review.parse_rows(aggregated, identity, "aiops:service_", SLIS)

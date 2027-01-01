@@ -16,6 +16,8 @@ from services.agent_harness.contracts import AgentEvent
 METRICS = ("cpu_cores", "requests_per_minute", "gc_cpu_ratio", "throttle_ratio",
            "blocked_threads", "hot_method_ratio", "p95_ms", "error_ratio")
 BUSINESS_METRICS = ("requests_per_minute", "error_ratio", "p95_ms")
+# A single container or scrape instance cannot establish a Pod-wide observation.
+_PARTIAL_POD_DIMENSIONS = frozenset({"container", "container_id", "instance"})
 # A single route, response code, or bucket is not an aggregate business signal.
 _REQUEST_DIMENSIONS = frozenset({"uri", "route", "method", "status", "outcome", "le", "quantile"})
 _TARGET_ALIASES = {
@@ -110,6 +112,8 @@ def parse_rows(rows, labels, prefix="aiops:", names=METRICS):
             result.pop(key, None)
             continue
         seen.add(key)
+        if not _PARTIAL_POD_DIMENSIONS.isdisjoint(metric):
+            continue
         if key in BUSINESS_METRICS and not _REQUEST_DIMENSIONS.isdisjoint(metric):
             continue
         if any(alias in metric and canonical in metric and metric[alias] != metric[canonical]
@@ -270,16 +274,17 @@ def verify(values, end, baseline_rpm):
             reasons.append("insufficient_requests")
         elif baseline_rpm and rpm < POLICY["min_traffic_ratio"] * baseline_rpm:
             reasons.append("low_traffic")
+        traffic_ok = not reasons
+        breaches = []
         for key in ("p95_ms", "error_ratio"):
             if key not in metrics:
                 reasons.append("missing_" + key)
-        if reasons:
-            state = "unknown"
-        else:
-            for key in ("p95_ms", "error_ratio"):
-                if metrics[key] >= POLICY[key]:
-                    reasons.append("high_" + key)
-            state = "not_recovered" if reasons else "recovered"
+            elif traffic_ok and metrics[key] >= POLICY[key]:
+                breaches.append("high_" + key)
+        # Missing a separate SLI prevents proving recovery, but must not mask
+        # an independently complete, over-threshold SLI under comparable traffic.
+        reasons.extend(breaches)
+        state = "not_recovered" if breaches else "unknown" if reasons else "recovered"
         window["state"] = state
     states = {window["state"] for window in windows}
     outcome = next(s for s in ("not_recovered", "unknown", "recovered") if s in states)

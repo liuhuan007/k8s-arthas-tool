@@ -257,7 +257,9 @@ def service_metrics(monkeypatch):
         rows = []
 
         def emit(key, extra, value):
-            if getattr(state, "missing_service_p95", False) and key == "service_p95_ms" and minutes == 10:
+            if key == "service_p95_ms" and (
+                    (getattr(state, "missing_service_p95", False) and minutes == 10)
+                    or (getattr(state, "missing_watch_p95", False) and minutes == 15)):
                 return
             if key in names:
                 rows.append({"metric": {"__name__": "aiops:" + key, **extra},
@@ -661,6 +663,7 @@ def test_incident_browser(receiver, monkeypatch, tmp_path, service_metrics):
         service_metrics.now = start + elapsed
         service_metrics.gc = .25 if elapsed == 1020 else .01
         service_metrics.degraded = elapsed > 1500
+        service_metrics.missing_watch_p95 = service_metrics.degraded
         tick(db, service_metrics.now)
         return "", 204
 
@@ -794,3 +797,37 @@ def test_resolved_first_and_automation_off(receiver, monkeypatch):
     monkeypatch.setenv("EVIDENCE_AUTOMATION_ENABLED", "0")
     assert send(dict(alert, fingerprint="1" * 16)).json["results"] == ["recorded"]
     assert not read.called and not calls
+
+
+def test_watch_unknown_does_not_hide_a_confirmed_relapse(receiver, monkeypatch, service_metrics):
+    from services.service_watch import tick
+
+    state = service_metrics
+    client, url, *_ = _operator_client(receiver, monkeypatch)
+    sid = client.post(url).json["session_id"]
+    endpoint = f"/api/agent/sessions/{sid}/incident-review"
+    comparison = client.post(endpoint, json={"action": "compare"}).json
+    applied = client.post(endpoint, json={
+        "action": "feedback", "comparison_id": comparison["event_id"],
+        "recommendation": "gc_cpu_pressure", "decision": "applied", "change_ref": "OPS-89",
+    }).json
+    state.now = applied["result"]["service_watch"]["first"]
+    state.notify.reset_mock()
+
+    def observe():
+        tick(db, state.now)
+        result = client.get(endpoint).json["events"][0]["result"]
+        state.now += 300
+        return result
+
+    assert observe()["outcome"] == "recovered"
+    state.missing_watch_p95 = True
+    assert observe()["outcome"] == "unknown"
+    state.notify.assert_not_called()
+    state.degraded = True
+    result = observe()
+    assert result["outcome"] == "relapsed"
+    assert {"missing_p95_ms", "high_error_ratio"} <= set(result["windows"][-1]["reasons"])
+    state.notify.assert_called_once()
+    assert observe()["outcome"] == "not_recovered"
+    state.notify.assert_called_once()

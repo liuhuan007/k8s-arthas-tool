@@ -48,7 +48,7 @@
 
 以变更单为单位复测。第一次可复测时间为记录处置后 17 分钟，预留 1 分钟稳定时间、15 分钟观测和 1 分钟指标写入。手动复测只接受本次调查最新的已处置记录。若已有更新变更，接口返回 HTTP 409 和 `change_superseded`，刷新工作台后再复测。
 
-工作台分别列出告警前、告警时及处置后三个 5 分钟窗口。前两列锚定告警时间，不能当成变更执行前的即时快照。每窗至少需要 1000 次请求，每分钟都有流量，平均请求量达到基线的 80%，最高 P95 低于 300 ms，最高错误率低于 0.5%。表中缺失值不能按零处理。
+工作台分别列出告警前、告警时及处置后三个 5 分钟窗口。前两列锚定告警时间，不能当成变更执行前的即时快照。每窗至少需要 1000 次请求，每分钟都有流量，平均请求量达到基线的 80%，最高 P95 低于 300 ms，最高错误率低于 0.5%。表中缺失值不能按零处理。流量满足要求时，任一完整业务指标越线即判定未恢复，即使另一业务指标缺失；缺失原因与越线原因同时保留。无有效可比流量时仍为待验证。
 
 业务达标情况由原有 `outcome` 表示。处置效果另见 `assessment.outcome`。针对 GC 压力、CPU 限流、阻塞线程、业务方法热点和流量增长，系统用原告警前基线和相同判定规则逐窗复核所选信号。
 
@@ -139,7 +139,7 @@ python tools/check_incident_metrics.py --cluster prod --namespace orders --pod a
 ## 配置
 
 - 设置 `AIOPS_PROMETHEUS_URL` 为只读 Prometheus 基地址，例如 `https://prometheus.example.com`，本机回环地址允许 HTTP。按需以 `AIOPS_PROMETHEUS_TOKEN` 配置只读 Bearer 密钥。禁用重定向。客户端不能指定服务端地址、查询表达式、时间或目标。
-- 每个记录规则间隔 1 分钟，必须有 cluster、namespace、pod、pod_uid 四个标签，且对应每个 Pod 只有一条序列。业务指标应消除 uri、route、method、status、outcome、le、quantile 等分组维度。别名与标准标签冲突时，该项不参与恢复判断。先确保所有原始序列都有这些标签。对多副本采集器应先去重。Pod UID 改变后旧调查不会读取新实例。
+- 每个记录规则间隔 1 分钟，必须有 cluster、namespace、pod、pod_uid 四个标签，且对应每个 Pod 只有一条序列。所有 Pod 指标应消除 container、container_id、instance 等容器或抓取实例维度，业务指标还应消除 uri、route、method、status、outcome、le、quantile 等分组维度。即使仅返回一条带这些维度的序列，也不能当作整个 Pod 的指标。别名与标准标签冲突时，该项不参与恢复判断。先确保所有原始序列都有这些标签。对多副本采集器应先去重。Pod UID 改变后旧调查不会读取新实例。
 - 使用 [Prometheus 即时查询](https://prometheus.io/docs/prometheus/latest/querying/api/#instant-queries) 和[范围向量](https://prometheus.io/docs/prometheus/latest/querying/basics/#range-vector-selectors)获取带原始时间戳的样本。每个五分钟窗口要求五个不同分钟各一个有效样本。缺失、重复、负值、无穷大和不合法比例使相应指标不可判定。响应上限 512 KiB。
 
 | 记录规则 | 单位与含义 |
