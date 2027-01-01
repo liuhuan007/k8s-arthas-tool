@@ -30,7 +30,7 @@ import logging
 from datetime import datetime
 from pathlib import Path
 from typing import List, Dict
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 log = logging.getLogger(__name__)
 
@@ -2245,134 +2245,188 @@ def monitor_events(target, data):
 # GC 日志
 # ═══════════════════════════════════════════════════════════════════════════════
 
-def _discover_gc_log_config(runner, namespace: str, pod_name: str, container: str) -> Dict:
-    """Discover GC log paths from the selected JVM, never from caller paths."""
-    if not pod_name:
-        raise ValueError('pod_name 必填')
+GC_PREVIEW_BYTES = 65536
+GC_PREVIEW_LINES = 100
+GC_ANALYSIS_BYTES = 32 * 1024 * 1024
 
-    rc, jps_out, _ = runner.exec_pod(
+
+def _gc_start_ticks(runner, namespace, pod, container, pid):
+    rc, output, _ = runner.exec_pod(namespace, pod, container,
+                                      f"cat /proc/{pid}/stat", timeout=5)
+    head, sep, tail = output.strip().rpartition(")")
+    fields = tail.split()
+    actual, opening, _ = head.partition(" (")
+    if (rc != 0 or not sep or not opening or actual != pid or len(fields) < 20
+            or not fields[19].isdigit() or int(fields[19]) <= 0):
+        raise MonitorError("无法核实 JVM 进程实例，请重新探测")
+    return fields[19]
+
+
+def _discover_gc_log_config(runner, namespace: str, pod_name: str, container: str, selected_pid: str = '') -> Dict:
+    """Discover only GC destinations from an unambiguous Java process."""
+    rc, output, _ = runner.exec_pod(
         namespace, pod_name, container,
-        "jps -l 2>/dev/null || ps -ef 2>/dev/null | grep java | grep -v grep",
+        "jps -l 2>/dev/null || ps -eo pid,args 2>/dev/null | grep java | grep -v grep",
         timeout=8,
     )
-    pid = None
-    skip = {"arthas", "jps", "sun.tools.jps"}
+    pids = []
     if rc == 0:
-        for line in jps_out.strip().splitlines():
+        for line in output.splitlines():
             parts = line.strip().split(None, 1)
-            if len(parts) >= 1 and parts[0].isdigit():
-                desc = (parts[1] if len(parts) > 1 else "").lower()
-                if not any(key in desc for key in skip):
-                    pid = parts[0]
-                    break
-    if not pid:
-        raise ValueError('未找到 Java 进程')
-
-    _, cmdline, _ = runner.exec_pod(
-        namespace, pod_name, container,
-        f"cat /proc/{pid}/cmdline 2>/dev/null | tr '\\0' ' '",
-        timeout=5,
+            if len(parts) != 2 or not parts[0].isdigit():
+                continue
+            if not any(word in parts[1].lower() for word in ("arthas", "jps", "sun.tools.jps")):
+                pids.append(parts[0])
+    pids = list(dict.fromkeys(pids))
+    if not pids:
+        raise MonitorError("未找到 Java 进程", 400)
+    if selected_pid:
+        if selected_pid not in pids:
+            raise MonitorError("连接的 JVM 已变化，请重新连接")
+        pid = selected_pid
+    elif len(pids) == 1:
+        pid = pids[0]
+    else:
+        raise MonitorError("容器内存在多个 JVM，请建立明确 JVM 的 Arthas 连接后重试")
+    start_ticks = _gc_start_ticks(runner, namespace, pod_name, container, pid)
+    rc, cmdline, _ = runner.exec_pod(
+        namespace, pod_name, container, f"cat /proc/{pid}/cmdline", timeout=5,
     )
-    gc_flags = []
-    log_paths = []
-    stdout_gc = False
-    patterns = [
-        (r'(-Xloggc:(\S+))', 2),
-        (r'(-Xlog:[^:]*:file=([^:,\s]+))', 2),
-        (r'(-Xlog:[^:]*:(stdout|stderr))', 2),
-        (r'(-XX:\+Print\w*GC\w*)', None),
-        (r'(-verbose:gc)', None),
-    ]
-    for pattern, path_group in patterns:
-        for match in re.finditer(pattern, cmdline):
-            gc_flags.append(match.group(1).strip())
-            if path_group:
-                value = match.group(path_group)
-                if value in ('stdout', 'stderr'):
-                    stdout_gc = True
-                elif '/' in value:
-                    log_paths.append(value.strip())
+    if rc != 0 or not cmdline.strip() or "\0" not in cmdline:
+        raise MonitorError("无法读取完整 JVM GC 启动配置", 502)
+    if _gc_start_ticks(runner, namespace, pod_name, container, pid) != start_ticks:
+        raise MonitorError("JVM 进程实例已变化，请重新探测")
+    flags, paths = [], []
+    stdout = False
+    for arg in cmdline.split("\0"):
+        destination = ""
+        if arg.startswith("-Xloggc:"):
+            destination = arg[len("-Xloggc:"):]
+        elif arg.startswith("-Xlog:"):
+            parts = arg[len("-Xlog:"):].split(":")
+            selectors = parts[0].split(",")
+            if not any("gc" in selector.split("=")[0].replace("*", "").split("+")
+                       and not selector.endswith("=off") for selector in selectors):
+                continue
+            destination = parts[1] if len(parts) > 1 else "stdout"
+            if destination.startswith("file="):
+                destination = destination[5:]
+        elif arg == "-verbose:gc" or re.fullmatch(r"-XX:\+Print\w*GC\w*", arg):
+            flags.append(arg)
+            continue
+        else:
+            continue
+        if destination in ("stdout", "stderr", ""):
+            stdout = True
+            flags.append(arg)
+        elif (destination.startswith("/") and not destination.startswith("//")
+              and ".." not in destination.split("/")
+              and not any(ord(c) < 32 or ord(c) == 127 for c in destination)):
+            paths.append(destination)
+            flags.append(arg)
+        else:
+            # Never guess a working directory or expand JVM filename templates.
+            flags.append("存在未支持的 GC 日志路径（仅支持明确绝对路径）")
+    paths = list(dict.fromkeys(path for path in paths if "%" not in path))
+    if flags and not paths and not stdout and all(
+        flag == "-verbose:gc" or flag.startswith("-XX:+Print") for flag in flags
+    ):
+        stdout = True
+    return {"pid": pid, "start_ticks": start_ticks, "gc_flags": flags, "log_paths": paths, "stdout_gc": stdout}
 
-    if not log_paths and not stdout_gc:
-        scan_patterns = [
-            '/app/logs/gc*.log', '/app/logs/gc.log',
-            '/logs/gc*.log', '/var/log/gc.log',
-            '/tmp/gc*.log', '/home/admin/logs/gc.log',
-        ]
-        for pattern in scan_patterns:
-            rc2, out2, _ = runner.exec_pod(
-                namespace, pod_name, container,
-                f"ls {pattern} 2>/dev/null | head -3", timeout=5,
-            )
-            if rc2 == 0 and out2.strip():
-                log_paths.extend(out2.strip().splitlines())
-                break
 
-    return {
-        'pid': pid,
-        'cmdline': cmdline,
-        'gc_flags': gc_flags,
-        'log_paths': list(dict.fromkeys(log_paths)),
-        'stdout_gc': stdout_gc,
-    }
+def _gc_verify(target, data, runner, identity, config=None):
+    if MonitorTarget.resolve(db, current_user, data) != target:
+        raise MonitorError("GC 日志目标已变化，请重新探测")
+    if not identity[2]:
+        raise MonitorError("容器实例未就绪，请重新连接")
+    target.verify(runner, identity)
+    if config and _gc_start_ticks(runner, target.namespace, target.pod, identity[1],
+                                  config["pid"]) != config["start_ticks"]:
+        raise MonitorError("JVM 进程实例已变化，请重新探测")
+
+
+def _gc_context(target, data, *, require_path=False):
+    runner = _monitor_runner(target)
+    identity, _ = target.read(runner)
+    if not identity[2]:
+        raise MonitorError("容器实例未就绪，请重新连接")
+    row = (db.fetch_one("SELECT java_pid FROM connections WHERE id=?", (target.connection_id,))
+           if target.connection_id else None)
+    selected_pid = str((row or {}).get("java_pid") or "")
+    config = _discover_gc_log_config(runner, target.namespace, target.pod, identity[1], selected_pid)
+    _gc_verify(target, data, runner, identity, config)
+    if (data.get("pid") not in (None, "", config["pid"])
+            or data.get("start_ticks") not in (None, "", config["start_ticks"])):
+        raise MonitorError("JVM PID 或进程实例已变化，请重新探测 GC 日志")
+    path = data.get("log_path")
+    if require_path:
+        if not isinstance(path, str) or not path:
+            raise MonitorError("log_path 必填", 400)
+        if path not in config["log_paths"]:
+            return runner, identity, config, None
+    return runner, identity, config, path
+
+
+def _gc_receipt(target, identity, config, path=""):
+    return {"cluster_name": target.cluster, "namespace": target.namespace,
+            "pod_name": target.pod, "connection_id": target.connection_id,
+            "pod_uid": identity[0], "container": identity[1],
+            "container_id": identity[2], "pid": config["pid"],
+            "start_ticks": config["start_ticks"], "log_path": path}
+
+
+def _gc_read_preview(runner, target, identity, path):
+    quoted = shlex.quote(path)
+    rc, content, _ = runner.exec_pod(
+        target.namespace, target.pod, identity[1],
+        f"test -f {quoted} && test ! -L {quoted} && tail -c {GC_PREVIEW_BYTES + 1} {quoted}",
+        timeout=15,
+    )
+    if rc != 0:
+        raise MonitorError("GC 日志文件不可读", 502)
+    raw = content.encode("utf-8")
+    truncated = len(raw) > GC_PREVIEW_BYTES
+    lines = raw[-GC_PREVIEW_BYTES:].decode("utf-8", errors="ignore").splitlines()
+    truncated = truncated or len(lines) > GC_PREVIEW_LINES
+    return {"content": "\n".join(lines[-GC_PREVIEW_LINES:]), "truncated": truncated}
+
+
+def _gc_forbidden():
+    return app.make_response((jsonify(error="GC log path is not configured for the selected JVM.",
+                                      reason_code="managed_path_forbidden"), 403))
 
 
 @app.route('/api/gc/info', methods=['POST'])
 @login_required
-def gc_info():
-    """探测 JVM GC 日志配置"""
-    d = request.json or {}
-    runner, err = _make_runner(d.get('cluster_name', ''))
-    if err:
-        return jsonify({"error": err}), 400
+@_monitor_route
+def gc_info(target, data):
+    """Probe GC configuration without disclosing unrelated JVM arguments."""
+    runner, identity, config, _ = _gc_context(target, data)
+    paths = config["log_paths"]
+    enabled = bool(config["gc_flags"] or paths or config["stdout_gc"])
+    hint = ""
+    if not enabled:
+        hint = ("未检测到 GC 日志配置。启用参数示例（按变更流程评估）：\n"
+                "JDK 8: -Xloggc:/app/logs/gc.log -XX:+PrintGCDetails -XX:+PrintGCDateStamps\n"
+                "JDK 9+: -Xlog:gc*:file=/app/logs/gc.log:time,tags")
+    elif not paths and not config["stdout_gc"]:
+        hint = "检测到 GC 参数，但未发现可读取的明确绝对日志路径。"
+    return jsonify(**config, **{k: v for k, v in _gc_receipt(target, identity, config).items()
+                               if k not in ("pid", "start_ticks")}, gc_enabled=enabled, hint=hint)
 
-    ns = d.get('namespace', 'default')
-    pod = d.get('pod_name', '')
-    ctr = d.get('container', '')
-    try:
-        config = _discover_gc_log_config(runner, ns, pod, ctr)
-    except ValueError as exc:
-        return jsonify({"error": str(exc), "gc_flags": [], "log_paths": []}), 400
 
-    pid = config['pid']
-    cmdline = config['cmdline']
-    gc_flags = config['gc_flags']
-    log_paths = config['log_paths']
-    stdout_gc = config['stdout_gc']
-    log_content = ""
-    log_path_used = ""
-
-    if stdout_gc:
-        log_content = "GC 输出到 stdout，请使用「Pod 监控 → 日志」标签查看容器日志"
-        log_path_used = "stdout"
-    elif log_paths:
-        log_path_used = log_paths[0]
-        rc3, content_out, _ = runner.exec_pod(
-            ns, pod, ctr,
-            f"tail -500 {shlex.quote(log_path_used)} 2>/dev/null || echo '__FILE_NOT_FOUND__'",
-            timeout=15,
-        )
-        if rc3 == 0 and "__FILE_NOT_FOUND__" not in content_out:
-            log_content = content_out
-        else:
-            log_content = f"文件不可读: {log_path_used}"
-
-    gc_enabled = bool(gc_flags or log_paths or stdout_gc)
-    return jsonify({
-        "pid": pid,
-        "gc_flags": gc_flags,
-        "log_paths": log_paths,
-        "log_path_used": log_path_used,
-        "stdout_gc": stdout_gc,
-        "gc_enabled": gc_enabled,
-        "log_content": log_content,
-        "cmdline_snippet": cmdline.strip()[:500],
-        "hint": "" if gc_enabled else (
-            "未检测到 GC 日志配置。\n"
-            "JDK 8  启用: -Xloggc:/app/logs/gc.log -XX:+PrintGCDetails -XX:+PrintGCDateStamps\n"
-            "JDK 9+ 启用: -Xlog:gc*:file=/app/logs/gc.log:time,tags"
-        ),
-    })
+@app.route('/api/gc/preview', methods=['POST'])
+@login_required
+@_monitor_route
+def gc_preview(target, data):
+    """Read only a discovered GC log, bounded by both bytes and lines."""
+    runner, identity, config, path = _gc_context(target, data, require_path=True)
+    if path is None:
+        return _gc_forbidden()
+    preview = _gc_read_preview(runner, target, identity, path)
+    _gc_verify(target, data, runner, identity, config)
+    return jsonify(ok=True, **preview, **_gc_receipt(target, identity, config, path))
 
 
 def _scratch_dir(prefix: str) -> Path:
@@ -2416,114 +2470,107 @@ def _send_scratch_file(local_path, tmp_dir: Path, download_name: str, mimetype: 
     return Response(_stream(), mimetype=mimetype, headers=headers, direct_passthrough=True)
 
 
-def _fetch_gc_log_to_temp(d: dict):
-    """Copy a GC log out of a Pod into a temp dir.
-
-    Returns (local_path, tmp_dir, error_response); exactly one of the first two
-    pairs or the error is set.
-    """
-    runner, err = _make_runner(d.get('cluster_name', ''))
-    if err:
-        return None, None, (jsonify({"error": err}), 400)
-
-    log_path = d.get('log_path', '')
-    if not isinstance(log_path, str) or not log_path.strip():
-        return None, None, (jsonify({"error": "log_path 必填"}), 400)
-
-    namespace = d.get('namespace', 'default')
-    pod_name = d.get('pod_name', '')
-    container = d.get('container', '')
-    try:
-        config = _discover_gc_log_config(runner, namespace, pod_name, container)
-    except ValueError as exc:
-        return None, None, (jsonify({"error": str(exc)}), 400)
-    if log_path.strip() not in config['log_paths']:
-        return None, None, (jsonify({
-            "error": "GC log path is not configured for the selected JVM.",
-            "reason_code": "managed_path_forbidden",
-        }), 403)
-
-    filename = os.path.basename(log_path.strip())
+def _fetch_gc_log_to_temp(target, data, *, analyze=False):
+    """Copy only a configured GC file, discarding results if scope changes."""
+    runner, identity, config, path = _gc_context(target, data, require_path=True)
+    if path is None:
+        return None
+    quoted = shlex.quote(path)
+    rc, size, _ = runner.exec_pod(target.namespace, target.pod, identity[1],
+                                 f"test -f {quoted} && test ! -L {quoted} && stat -c %s {quoted}",
+                                 timeout=10)
+    if rc != 0 or not size.strip().isdigit():
+        raise MonitorError("GC 日志文件不可读或类型不支持", 502)
+    if analyze and int(size.strip()) > GC_ANALYSIS_BYTES:
+        raise MonitorError("GC 日志超过分析上限（32 MiB），请下载后离线分析", 413)
+    _gc_verify(target, data, runner, identity, config)
     ts = datetime.now().strftime("%Y%m%d%H%M%S")
-    pod_name_safe = pod_name[:40] if pod_name else "pod"
-    local_name = f"gc-{pod_name_safe}-{ts}{Path(filename).suffix or '.log'}"
+    local_name = f"gc-{target.pod[:40]}-{ts}.log"
     tmp_dir = _scratch_dir("gc_dl_")
-    local_path = str(tmp_dir / local_name)
-
-    rc, out, err2 = runner.cp_from_pod(namespace, pod_name, container, log_path.strip(), local_path)
-    if rc != 0 or not os.path.exists(local_path):
+    local_path = tmp_dir / local_name
+    try:
+        rc, _, _ = runner.cp_from_pod(target.namespace, target.pod, identity[1], path, str(local_path))
+        if rc != 0 or not local_path.is_file() or local_path.is_symlink():
+            raise MonitorError("GC 日志下载失败", 502)
+        _gc_verify(target, data, runner, identity, config)
+        return local_path, tmp_dir, _gc_receipt(target, identity, config, path), runner, identity
+    except BaseException:
         shutil.rmtree(str(tmp_dir), ignore_errors=True)
-        return None, None, (jsonify({"error": f"下载失败: {err2 or out}"}), 500)
-    return local_path, tmp_dir, None
+        raise
 
 
 @app.route('/api/gc/download', methods=['POST'])
 @login_required
-def gc_download():
-    """下载 GC 日志文件"""
-    d = request.json or {}
-    local_path, tmp_dir, error = _fetch_gc_log_to_temp(d)
-    if error:
-        return error
-
-    local_name = os.path.basename(local_path)
-    from services.audit_service import AuditService
-    AuditService.log_gc_download(
-        int(current_user.id), str(d.get('cluster_name') or ''),
-        str(d.get('namespace') or 'default'), str(d.get('pod_name') or ''),
-        local_name,
-    )
-    resp = _send_scratch_file(local_path, tmp_dir, local_name, "text/plain; charset=utf-8")
-    return resp
+@_monitor_route
+def gc_download(target, data):
+    """Download the selected configured log from the bound container."""
+    fetched = _fetch_gc_log_to_temp(target, data)
+    if fetched is None:
+        return _gc_forbidden()
+    local_path, tmp_dir, receipt, runner, identity = fetched
+    try:
+        from services.audit_service import AuditService
+        AuditService.log_gc_download(int(current_user.id), target.cluster, target.namespace,
+                                     target.pod, local_path.name)
+        _gc_verify(target, data, runner, identity, receipt)
+        response = _send_scratch_file(local_path, tmp_dir, local_path.name, "text/plain; charset=utf-8")
+        response.headers["X-GC-Receipt"] = quote(json.dumps(receipt, ensure_ascii=True), safe="")
+        response.call_on_close(lambda: shutil.rmtree(str(tmp_dir), ignore_errors=True))
+        return response
+    except BaseException:
+        shutil.rmtree(str(tmp_dir), ignore_errors=True)
+        raise
 
 
 @app.route('/api/gc/analyze', methods=['POST'])
 @login_required
-def gc_analyze():
-    """把 Pod 内 GC 日志解析为结构化事实（B2 的采集缝）。
-
-    与 /api/gc/download 取同一份文件，但不落盘留存：解析完即删。解析失败返回
-    status=corrupt 与原因，而不是空事实——空会被误读为「GC 正常」。
-    """
-    d = request.json or {}
-    local_path, tmp_dir, error = _fetch_gc_log_to_temp(d)
-    if error:
-        return error
+@_monitor_route
+def gc_analyze(target, data):
+    """Parse GC log facts; never interpret a parse failure as GC health."""
+    fetched = _fetch_gc_log_to_temp(target, data, analyze=True)
+    if fetched is None:
+        return _gc_forbidden()
+    local_path, tmp_dir, receipt, runner, identity = fetched
     try:
         from services.evidence_parsers import GcLogParseError, parse_gc_log
         from services.audit_service import AuditService
-        # 分析同样要把日志取出发，审计口径与下载一致
-        AuditService.log_gc_download(
-            int(current_user.id), str(d.get('cluster_name') or ''),
-            str(d.get('namespace') or 'default'), str(d.get('pod_name') or ''),
-            os.path.basename(local_path),
-        )
-        text = Path(local_path).read_text(encoding="utf-8", errors="replace")
+        AuditService.log_gc_download(int(current_user.id), target.cluster, target.namespace,
+                                     target.pod, local_path.name)
+        if local_path.stat().st_size > GC_ANALYSIS_BYTES:
+            raise MonitorError("GC 日志超过分析上限（32 MiB），请下载后离线分析", 413)
         try:
-            facts = parse_gc_log(text)
-        except GcLogParseError as exc:
-            return jsonify({
-                "status": "corrupt",
-                "reason": getattr(exc, "reason", "malformed"),
-                "error": str(exc)[:200],
-            }), 200
+            facts = parse_gc_log(local_path.read_text(encoding="utf-8", errors="strict"))
+        except (GcLogParseError, UnicodeError) as exc:
+            _gc_verify(target, data, runner, identity, receipt)
+            return jsonify(status="corrupt", reason=getattr(exc, "reason", "malformed"),
+                           error="GC 日志无法解析", **receipt)
+        _gc_verify(target, data, runner, identity, receipt)
         facts_dict = facts.to_dict()
-        resp_payload = {"status": "success", "facts": facts_dict}
-        session_id = str(d.get('session_id') or '').strip()
+        payload = {"status": "success", "facts": facts_dict, **receipt}
+        session_id = str(data.get("session_id") or "").strip()
         if session_id:
             try:
                 from services.agent_harness.evidence_hub import get_evidence_hub
+                from services.agent_harness.session_store import AgentSessionStore
+                session = AgentSessionStore(database=db).get_session(session_id, user_id=int(current_user.id))
+                scope = session.get("scope") or {}
+                runtime = scope.get("runtime_target") or {}
+                bindings = {"pod_uid": receipt["pod_uid"], "container_name": receipt["container"],
+                            "container": receipt["container"], "container_id": receipt["container_id"],
+                            "java_pid": receipt["pid"], "pid": receipt["pid"],
+                            "start_ticks": receipt["start_ticks"], "connection_id": receipt["connection_id"]}
+                if (scope.get("scope_type") != "pod"
+                        or any(scope.get(key) != receipt[key] for key in ("cluster_name", "namespace", "pod_name"))
+                        or any(value not in (None, "") and str(value) != str(bindings[key])
+                               for source in (scope, runtime) for key, value in source.items() if key in bindings)):
+                    raise ValueError("GC evidence scope mismatch")
                 recorded = get_evidence_hub(database=db).record_gc_facts(
-                    session_id,
-                    int(current_user.id),
-                    facts_dict,
-                    log_path=str(d.get('log_path') or ''),
-                )
-                resp_payload["evidence_id"] = recorded["evidence_id"]
-                resp_payload["run_id"] = recorded["run_id"]
-            except Exception as rec_exc:
-                resp_payload["evidence_record_warning"] = str(rec_exc)
-        return jsonify(resp_payload), 200
+                    session_id, int(current_user.id), facts_dict, log_path=receipt["log_path"])
+                payload.update(evidence_id=recorded["evidence_id"], run_id=recorded["run_id"],
+                               governed=False)
+            except Exception:
+                payload["evidence_record_warning"] = "GC 事实未写入：会话目标不匹配或证据存储失败"
+        return jsonify(payload)
     finally:
         shutil.rmtree(str(tmp_dir), ignore_errors=True)
 

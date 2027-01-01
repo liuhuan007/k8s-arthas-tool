@@ -282,7 +282,7 @@ class TestProfilerFrontendPolling(unittest.TestCase):
     def test_gc_probe_does_not_start_profiler_poll_timer(self):
         """GC 探测只执行一次接口调用，不应启动采样任务轮询"""
         src = _read('static/js/app-ui.js')
-        gc_fn = src[src.index('async function pfRunGcLog'):src.index('async function gcDownloadPath')]
+        gc_fn = src[src.index('async function pfRunGcLog'):src.index('async function gcReadPath')]
 
         assert 'setInterval(pfPoll' not in gc_fn
         assert '_pfPollTimer' not in gc_fn

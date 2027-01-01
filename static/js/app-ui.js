@@ -1349,7 +1349,10 @@ function _initConnectionStore() {
   ConnectionStore.subscribe((newState, oldState) => {
     const lostPod = ['pod_connected', 'arthas_ready', 'arthas_upgrading'].includes(oldState.connState) &&
       !['pod_connected', 'arthas_ready', 'arthas_upgrading'].includes(newState.connState);
-    if (newState.currentConnId !== oldState.currentConnId || lostPod) clearLogSnapshot();
+    if (newState.currentConnId !== oldState.currentConnId || lostPod) {
+      clearLogSnapshot();
+      clearGcView(true);
+    }
     // 更新本地变量
     _connections = newState.connections;
     _currentConnId = newState.currentConnId;
@@ -1484,6 +1487,7 @@ function _clearPersistedPfTask(connId) {
 let profilerViewConnection = null;
 let profilerLogGeneration = 0;
 let profilerRecentConnection = null;
+let gcView = null;
 function rememberActiveProfilerTask() {
   if (!_pfTaskId || !_pfPollingForConn) return;
   _pfTasksByConn[_pfPollingForConn] = {
@@ -1493,6 +1497,7 @@ function rememberActiveProfilerTask() {
   };
 }
 function activateProfilerConnection(connId) {
+  if (gcView && gcView.target.connection_id !== connId) clearGcView(true);
   if (_pfTaskId && sameProfilerConnection(_pfPollingForConn, connId)) {
     profilerViewConnection = connId;
     return;
@@ -3501,6 +3506,7 @@ function syncPodTargetFromConnection(conn) {
   if (typeof resetPodFileViews === 'function') resetPodFileViews(true);
   if (monitorAddress && monitorAddress !== collectionTarget()) resetMonitor();
   if (logSource && logSource !== logSelection()) clearLogSnapshot();
+  if (gcView && !gcCurrent(gcView)) clearGcView(true);
   _ap = t;
   return t;
 }
@@ -3545,6 +3551,7 @@ function getCurrentPodTarget() {
 }
 
 function resetConnectionFlowForTargetChange() {
+  clearGcView(true);
   resetMonitor();
   resetArtifactViews();
   if (typeof resetPodFileViews === 'function') resetPodFileViews();
@@ -5167,10 +5174,11 @@ const PF_MODE_DESC = {
   profiler: 'async-profiler: 低开销采样分析，支持 CPU/内存/锁等事件，生成火焰图。适用所有 JDK 版本。',
   jfr:      'JDK JFR (Java Flight Recorder): JDK 内置事件录制，需要 JDK 11+。通过 Arthas jfr 命令控制，生成 .jfr 文件，用 JDK Mission Control 分析。',
   dump:     '快照导出: 线程 Dump 分析死锁/卡顿；Heap Dump 分析内存泄漏/OOM。文件自动下载到本地。',
-  gclog:    'GC 日志分析: 自动探测 JVM 的 GC 日志配置（-Xloggc / -Xlog:gc），读取日志内容，支持下载。无 GC 日志配置时给出启用建议。',
+  gclog:    'GC 日志分析: 自动探测当前容器的 GC 日志配置，支持受控预览、下载和结构化分析。无明确日志路径时给出提示。',
 };
 
 function pfSetMode(mode) {
+  if (_pfMode === 'gclog' && mode !== 'gclog') clearGcView(true);
   _pfMode = mode;
   ['profiler','jfr','dump','gclog'].forEach(m => {
     const btn = document.getElementById(`pfMode-${m}`);
@@ -5359,135 +5367,194 @@ async function pfRunDump(t) {
     '导出 Heap Dump：可能暂停 JVM（STW），大堆可能需要数分钟');
 }
 
-async function pfRunGcLog(t) {
-  // 更新任务信息面板
-  _pfTaskInfo = { type: 'GC日志', event: 'gc探测', duration: '-', status: 'starting', progressPercent: 0 };
-  updatePfTaskInfo();
+const GC_TARGET_FIELDS = ['cluster_name','namespace','pod_name','container','connection_id'];
+const GC_RECEIPT_FIELDS = [...GC_TARGET_FIELDS,'pod_uid','container_id','pid','start_ticks'];
 
-  pfClearLog();
-  _pfLastMsg = '';
-  _pfLastProgressLog = 0;
-  pfLog('探测 GC 日志配置...', 'dim');
+function gcKey(target) {
+  return JSON.stringify(GC_TARGET_FIELDS.map(key => target[key] || ''));
+}
 
-  const gcInfo = document.getElementById('gcLogInfo');
-  const gcHint = document.getElementById('gcHint');
-  if(gcInfo) gcInfo.style.display = 'none';
-  if(gcHint) gcHint.style.display = 'none';
+function gcCurrent(view) {
+  if (!view || gcView !== view || _pfMode !== 'gclog' ||
+      currentProfilerConnection() !== view.target.connection_id ||
+      !['pod_connected','arthas_ready','arthas_upgrading'].includes(_connState)) return false;
+  try { return gcKey(profilerTargetPayload(getT())) === view.key; }
+  catch (_) { return false; }
+}
 
-  try {
-    const r = await fetch(`${API}/gc/info`, {
-      method:'POST', headers:{'Content-Type':'application/json'},
-      body: JSON.stringify(t),
-    });
-    const d = await r.json();
-    if(!r.ok || d.error) throw new Error(d.error || '探测失败');
+function clearGcView(clearLog = false) {
+  const old = gcView;
+  gcView = null;
+  old?.controller?.abort();
+  for (const id of ['gcFlagsDisplay','gcPathList','gcHint']) {
+    const el = document.getElementById(id);
+    if (el) el.replaceChildren();
+  }
+  for (const id of ['gcLogInfo','gcHint']) {
+    const el = document.getElementById(id);
+    if (el) el.style.display = 'none';
+  }
+  if (old?.probeInfo === _pfTaskInfo) hidePfTaskInfo();
+  if (old && clearLog) pfClearLog();
+}
 
-    pfLog(`进程 PID: ${d.pid}`, 'dim');
+function gcReceiptMatches(view, result, path) {
+  if (!result || path !== result.log_path || !result.container || !result.pod_uid ||
+      !result.container_id || !/^\d+$/.test(String(result.pid)) || !/^\d+$/.test(String(result.start_ticks))) return false;
+  const expected = view.receipt || view.target;
+  const fields = view.receipt ? GC_RECEIPT_FIELDS : GC_TARGET_FIELDS.filter(key => expected[key]);
+  return fields.every(key => result[key] === expected[key]);
+}
 
-    if(d.gc_enabled) {
-      // ── 左侧：显示 GC 参数 + 文件路径列表 ─────────────────────────────
-      const flagsEl = document.getElementById('gcFlagsDisplay');
-      if(flagsEl) flagsEl.textContent = d.gc_flags?.join('\n') || '（未发现具名 GC 参数）';
+function gcHintMessage(message) {
+  const hint = document.getElementById('gcHint');
+  if (hint) { hint.textContent = message; hint.style.display = message ? 'block' : 'none'; }
+}
 
-      // 构建路径列表（支持多个路径 + stdout）
-      const pathListEl = document.getElementById('gcPathList');
-      if(pathListEl) {
-        const paths = d.stdout_gc ? ['stdout'] : (d.log_paths || []);
-        if(paths.length === 0 && d.log_path_used) paths.push(d.log_path_used);
-
-        pathListEl.innerHTML = paths.map(p => `
-          <div style="display:flex;gap:5px;align-items:center">
-            <input class="fi" value="${esc(p)}" readonly
-              style="flex:1;font-size:11px;color:var(--a);font-family:var(--mono)">
-            ${p !== 'stdout' ? `
-              <button class="ib" onclick="gcDownloadPath('${esc(p)}')"
-                style="font-size:11px;padding:3px 8px;white-space:nowrap">↓ 下载</button>
-              <button class="ib" onclick="gcPreviewPath('${esc(p)}')"
-                style="font-size:11px;padding:3px 8px;white-space:nowrap">👁 预览</button>
-            ` : `<span style="font-size:11px;color:var(--a4)">→ Pod监控日志</span>`}
-          </div>`).join('');
-      }
-      if(gcInfo) gcInfo.style.display = 'block';
-
-      // ── 右侧日志面板：显示探测结果 ──────────────────────────────────────
-      if(d.gc_flags?.length) {
-        pfLog(`GC 参数 (${d.gc_flags.length}个):`, 'ok');
-        d.gc_flags.forEach(f => pfLog(`  ${f}`, 'info'));
-      }
-      if(d.stdout_gc) {
-        pfLog('GC 输出到 stdout → 请在「Pod 监控 → 日志」查看', 'warn');
-      } else if(d.log_path_used) {
-        pfLog(`✓ 日志文件: ${d.log_path_used}`, 'ok');
-        if(d.log_content && !d.log_content.startsWith('文件不可读')) {
-          const lines = d.log_content.split('\n').filter(l => l.trim());
-          pfLog(`最后 ${Math.min(lines.length, 30)} 行:`, 'dim');
-          lines.slice(-30).forEach(l => pfLog(l, 'info'));
-        } else {
-          pfLog(d.log_content || '无法读取内容', 'warn');
-        }
-      }
-    } else {
-      pfLog('⚠ 未检测到 GC 日志配置', 'warn');
-      if(gcHint) { gcHint.textContent = d.hint || ''; gcHint.style.display = 'block'; }
-      pfLog('启用 GC 日志需要重启 JVM，添加启动参数（见左侧提示框）', 'dim');
+function renderGcPaths(view, result) {
+  const host = document.getElementById('gcPathList');
+  if (!host) return;
+  host.replaceChildren();
+  for (const path of view.paths) {
+    const row = document.createElement('div');
+    row.style.cssText = 'display:flex;gap:5px;align-items:center;flex-wrap:wrap';
+    const input = document.createElement('input');
+    input.className = 'fi';
+    input.value = path;
+    input.readOnly = true;
+    input.style.cssText = 'flex:1;min-width:120px;font-size:11px;color:var(--a);font-family:var(--mono)';
+    row.append(input);
+    for (const [label, operation] of [['预览','preview'],['下载','download'],['分析','analyze']]) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'ib';
+      button.textContent = label;
+      button.style.cssText = 'font-size:11px;padding:3px 8px;white-space:nowrap';
+      button.addEventListener('click', () => gcReadPath(view, path, operation));
+      row.append(button);
     }
-
-    if(d.cmdline_snippet) {
-      pfLog(`cmdline: ${d.cmdline_snippet.slice(0, 200)}`, 'dim');
-    }
-
-  } catch(e) {
-    pfLog('探测失败: ' + e.message, 'err');
-  } finally {
-    hidePfTaskInfo();
+    host.append(row);
+  }
+  if (result.stdout_gc) {
+    const label = document.createElement('div');
+    label.textContent = 'stdout / stderr → 请在 Pod 监控 → 日志 查看';
+    host.append(label);
   }
 }
 
-async function gcDownloadPath(path) {
-  const t = getT();
-  if(!t.pod_name) { toast('请先配置 Pod', 'warn'); return; }
-  pfLog(`下载: ${path}`, 'dim');
+async function pfRunGcLog(t) {
+  clearGcView(true);
+  if (!t.connection_id || !t.pod_name) { toast('请先建立当前 Pod 连接','warn'); return; }
+  const view = {target:{...t},key:gcKey(t),controller:new AbortController(),receipt:null,paths:[]};
+  gcView = view;
+  if (!gcCurrent(view)) { clearGcView(); toast('连接目标已变化，请重新探测','warn'); return; }
+  view.probeInfo = _pfTaskInfo = {type:'GC日志',event:'gc探测',duration:'-',status:'starting',progressPercent:0};
+  updatePfTaskInfo();
+  pfClearLog();
+  pfLog('探测 GC 日志配置...', 'dim');
   try {
-    const r = await fetch(`${API}/gc/download`, {
-      method:'POST', headers:{'Content-Type':'application/json'},
-      body: JSON.stringify({...t, log_path: path}),
-    });
-    if(!r.ok) { const e = await r.json(); throw new Error(e.error||'下载失败'); }
-    const blob = await r.blob();
-    const ts   = new Date().toISOString().replace(/[:.]/g,'-').slice(0,19);
-    const fname = `gc-${t.pod_name}-${fmtNowTs()}.log`;
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href=url; a.download=fname; a.click();
-    URL.revokeObjectURL(url);
-    toast('GC 日志已下载', 'success');
-    pfLog(`✓ 已下载: ${fname}`, 'ok');
-  } catch(e) { toast(e.message, 'error'); pfLog('下载失败: '+e.message, 'err'); }
+    const response = await fetch(API + '/gc/info', {method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify(t),signal:view.controller.signal});
+    const result = await response.json();
+    if (!gcCurrent(view)) return;
+    if (!response.ok) throw new Error(result.error || '探测失败');
+    if (!gcReceiptMatches(view,result,'')) throw new Error('GC 日志目标回执不匹配，请重新探测');
+    view.receipt = Object.fromEntries(GC_RECEIPT_FIELDS.map(key => [key,result[key]]));
+    view.paths = Array.isArray(result.log_paths) ? result.log_paths.filter(path => typeof path === 'string' && path.startsWith('/')) : [];
+    const flags = document.getElementById('gcFlagsDisplay');
+    if (flags) flags.textContent = (Array.isArray(result.gc_flags) ? result.gc_flags.join('\n') : '') || '（未发现具名 GC 参数）';
+    renderGcPaths(view,result);
+    const panel = document.getElementById('gcLogInfo');
+    if (panel) panel.style.display = result.gc_enabled ? 'block' : 'none';
+    gcHintMessage(result.hint || '');
+    pfLog('进程 PID: ' + result.pid, 'dim');
+    if (result.stdout_gc) pfLog('GC 输出到 stdout / stderr，请查看 Pod 日志','warn');
+    if (view.paths.length) pfLog('已发现 ' + view.paths.length + ' 个明确 GC 日志路径，请选择预览、下载或分析','ok');
+    else if (!result.stdout_gc) pfLog(result.hint || '没有可读取的 GC 日志路径','warn');
+  } catch (error) {
+    if (gcCurrent(view)) {
+      clearGcView();
+      pfLog('探测失败: ' + error.message,'error');
+    }
+  } finally {
+    if (_pfTaskInfo === view.probeInfo) hidePfTaskInfo();
+    if (gcView === view && !gcCurrent(view)) clearGcView(true);
+  }
 }
 
-async function gcPreviewPath(path) {
-  const t = getT();
-  if(!t.pod_name) { toast('请先配置 Pod', 'warn'); return; }
-  pfLog(`预览: ${path}`, 'dim');
+async function gcReadPath(view,path,operation) {
+  if (!gcCurrent(view) || !view.receipt || !view.paths.includes(path)) {
+    if (gcView === view) clearGcView(true);
+    toast('GC 日志目标已变化，请重新探测','warn'); return;
+  }
+  view.controller?.abort();
+  const controller = view.controller = new AbortController();
+  const owns = () => gcCurrent(view) && view.controller === controller;
+  const labels = {preview:'预览',download:'下载',analyze:'分析'};
+  pfLog(labels[operation] + ': ' + path,'dim');
   try {
-    const d = await safePost(`${API}/pod/files/tail`, {...t, path, lines: 100});
-    if(d.error) { pfLog('预览失败: '+d.error, 'err'); return; }
-    const lines = (d.content||'').split('\n');
-    pfLog(`── GC 日志末尾 ${lines.length} 行 ──────────────────────────`, 'dim');
-    lines.forEach(l => {
-      const cls = /pause|stop-the-world|full gc|gc overhead/i.test(l) ? 'err'
-                : /young|minor/i.test(l) ? 'ok' : 'info';
-      pfLog(l || ' ', cls);
-    });
-  } catch(e) { pfLog('预览失败: '+e.message, 'err'); }
+    const response = await fetch(API + '/gc/' + operation, {method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({...view.receipt,log_path:path}),signal:controller.signal});
+    if (!owns()) return;
+    if (!response.ok) {
+      const error = await response.json().catch(()=>({}));
+      if (!owns()) return;
+      if ([401,403,409].includes(response.status)) clearGcView(true);
+      pfLog(labels[operation] + '失败: ' + (error.error || '请重新探测'),'error');
+      return;
+    }
+    if (operation === 'download') {
+      let receipt;
+      try { receipt = JSON.parse(decodeURIComponent(response.headers.get('X-GC-Receipt') || '')); }
+      catch (_) {}
+      if (!gcReceiptMatches(view,receipt,path)) throw new Error('目标回执不匹配');
+      const blob = await response.blob();
+      if (!owns()) return;
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = 'gc-' + view.receipt.pod_name + '-' + fmtNowTs() + '.log';
+      link.click();
+      URL.revokeObjectURL(url);
+      pfLog('已下载: ' + link.download,'ok');
+      toast('GC 日志已下载','success');
+      return;
+    }
+    const result = await response.json();
+    if (!owns()) return;
+    if (!gcReceiptMatches(view,result,path)) throw new Error('目标回执不匹配');
+    if (operation === 'preview') {
+      if (!result.ok || typeof result.content !== 'string') throw new Error('预览不可用');
+      pfLog('GC 日志末尾 · ' + (result.truncated ? '已截断（最多100行 / 64 KiB）' : '当前预览'),'dim');
+      if (result.content) result.content.split('\n').forEach(line => pfLog(line,'info'));
+      else pfLog('日志当前为空','warn');
+    } else {
+      if (result.status !== 'success' || !result.facts) {
+        pfLog('GC 日志无法解析，不能判断 GC 是否正常','warn'); return;
+      }
+      const f = result.facts;
+      const measured = (value,unit='') => typeof value === 'number' && Number.isFinite(value) ? value + unit : '未知';
+      pfLog('GC 日志分析（仅当前文件，不代表 JVM 整体健康）','ok');
+      pfLog('停顿次数: ' + measured(f.pause_count) + ' · Full GC: ' + measured(f.full_gc_count),'info');
+      pfLog('P95 停顿: ' + measured(f.pause_ms_p95,' ms') + ' · 最大: ' + measured(f.pause_ms_max,' ms'),'info');
+      pfLog('吞吐率: ' + measured(f.throughput_percent,'%'),'info');
+    }
+  } catch (error) {
+    if (owns()) pfLog(labels[operation] + '失败: ' + error.message,'error');
+  } finally {
+    if (gcView === view && !gcCurrent(view)) clearGcView(true);
+  }
 }
 
-// 兼容旧版 gcDownload 调用
-async function gcDownload() {
+// Compatibility callers must still use the currently discovered and bound path.
+function gcDownloadPath(path) { return gcReadPath(gcView,path,'download'); }
+function gcPreviewPath(path) { return gcReadPath(gcView,path,'preview'); }
+function gcDownload() {
   const path = document.getElementById('gcLogPath')?.value;
-  if(path) { await gcDownloadPath(path); }
-  else { toast('未检测到 GC 日志路径', 'warn'); }
+  if (path) return gcDownloadPath(path);
+  toast('未检测到 GC 日志路径','warn');
 }
+
 
 // 更新任务信息面板
 // A detached status node also invalidates an in-flight response on task switch.

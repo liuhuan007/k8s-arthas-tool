@@ -899,7 +899,9 @@ k8s-arthas-tool/
 | GET | `/api/profile/<id>` | 任务状态 + 日志 |
 | GET | `/api/profile/<id>/download` | 下载结果 |
 | POST | `/api/gc/info` | GC 日志探测 |
+| POST | `/api/gc/preview` | 已探测 GC 日志预览（100 行 / 64 KiB） |
 | POST | `/api/gc/download` | GC 日志下载 |
+| POST | `/api/gc/analyze` | 结构化 GC 日志分析（32 MiB 上限） |
 
 ---
 

@@ -62,7 +62,7 @@ document.addEventListener('DOMContentLoaded', function() {
 
 <!-- 应用入口 -->
 <script src="js/core/runtime-health.js?v=20261228b"></script>
-<script src="js/app-ui.js?v=20270102b"></script>
+<script src="js/app-ui.js?v=20270102c"></script>
 <script src="js/app.js?v=20261228b"></script>
 
 <!-- ✅ 新增: 统一状态管理 -->
@@ -1315,7 +1315,7 @@ document.addEventListener('DOMContentLoaded', function() {
           <div id="pfCfg-gclog" style="display:none">
             <div class="sec-lbl">GC 日志分析</div>
             <div style="padding:7px 10px;background:var(--bg3);border:1px solid var(--ln);border-radius:5px;font-size:11px;color:var(--tx2);margin-bottom:10px;line-height:1.6">
-              自动从 JVM 启动参数中探测 GC 日志路径，支持 JDK 8 (-Xloggc) 和 JDK 9+ (-Xlog:gc)
+              自动探测当前 JVM 的 GC 日志路径，支持 JDK 8 / JDK 9+。预览最多 100 行 / 64 KiB，分析上限 32 MiB；切换连接后需重新探测。
             </div>
             <div id="gcLogInfo" style="display:none;margin-bottom:8px">
               <div class="fg"><label class="fl">检测到的 GC 参数</label>

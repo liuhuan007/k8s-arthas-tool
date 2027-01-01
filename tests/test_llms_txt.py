@@ -84,6 +84,7 @@ DOCUMENTED_ROUTES = (
     ("POST", "/api/gc/analyze"),
     ("POST", "/api/gc/download"),
     ("POST", "/api/gc/info"),
+    ("POST", "/api/gc/preview"),
     ("POST", "/api/agent/sessions"),
     ("GET", "/api/agent/sessions"),
     ("POST", "/api/agent/sessions/<session_id>/run"),
