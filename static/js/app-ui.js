@@ -3516,6 +3516,7 @@ function switchPm(n) {
   // Fix logs panel flex
   const lg = document.getElementById('pmp-lg');
   if(lg && n==='lg') lg.style.display = 'flex'; // override block
+  if (monitorAddress && monitorAddress !== collectionTarget()) resetMonitor('正在读取当前实例');
   if(n==='fb') loadArtifacts('artifactsMon');
   if(n==='mt' && _snap) renderMetrics(_snap);
   if(n==='dk' && _snap) renderDisk(_snap);
@@ -6208,6 +6209,41 @@ function stopMonitorBackendPolling() {
 
 let monitorAddress = '';
 let historyError = '';
+let monitorFreshnessTimer = null;
+const MONITOR_STALE_AFTER_MS = 60000;
+
+function monitorFreshness(snap) {
+  const timestamp = snap?.timestamp;
+  // A server-local timestamp without an offset cannot establish freshness
+  // on a browser in a different timezone. Never replace it with receipt time.
+  const at = typeof timestamp === 'string' && /(?:Z|[+-]\d{2}:\d{2})$/i.test(timestamp)
+    ? Date.parse(timestamp) : NaN;
+  if (!Number.isFinite(at) || at > Date.now() + 5000) return {state:'unknown', at:null};
+  return {state:Date.now() - at >= MONITOR_STALE_AFTER_MS ? 'stale' : 'fresh', at};
+}
+
+function updateMonitorFreshness() {
+  const el = document.getElementById('pmTs');
+  if (!el || !_snap || monitorAddress !== collectionTarget()) return;
+  const {state, at} = monitorFreshness(_snap);
+  const previous = el.dataset.freshness;
+  const label = state === 'unknown' ? '采集时间未知' :
+    (state === 'stale' ? '已过期 · ' : '') + '快照采集 ' + fmtTs(at);
+  if (el.textContent !== label) el.textContent = label;
+  el.dataset.freshness = state;
+  const panel = document.getElementById('panel-monitor');
+  if (panel) panel.dataset.snapshotFreshness = state;
+  el.style.color = state === 'fresh' ? 'var(--tx3)' : 'var(--a4)';
+  el.title = state === 'fresh' ? '采集开始时间，非请求返回时间' :
+    '当前读数仅供历史参考，请刷新后再判断 JVM 状态';
+  if (previous !== state) window.ConnectionWorkspace?.refreshGuide?.();
+}
+
+function startMonitorFreshness() {
+  clearInterval(monitorFreshnessTimer);
+  updateMonitorFreshness();
+  monitorFreshnessTimer = setInterval(updateMonitorFreshness, 5000);
+}
 
 function leaveMonitorView() {
   if (monitorAddress || window._monitorSnapshotInflight) resetMonitor();
@@ -6216,12 +6252,14 @@ function leaveMonitorView() {
 let workspaceSnapshotFailed = false;
 window.workspaceMonitorState = function(id) {
   if (id !== _currentConnId) return {};
-  const snap = monitorAddress && monitorAddress === collectionTarget() ? _snap : null;
+  const currentSnap = monitorAddress && monitorAddress === collectionTarget() ? _snap : null;
+  const freshness = currentSnap ? monitorFreshness(currentSnap).state : null;
+  const snap = freshness === 'fresh' ? currentSnap : null;
   const info = _pfTaskInfo;
   const task = info?.connectionId === id && info.taskId && info.status !== '-' ?
     [info.type, info.event !== '-' && info.event, document.getElementById('pfInfoStatus')?.textContent,
       info.status === 'running' && info.progress].filter(Boolean).join(' · ') : '';
-  return {snap, task, failed:workspaceSnapshotFailed};
+  return {snap, task, failed:workspaceSnapshotFailed, freshness};
 };
 
 function resetMonitor(message = '请选择目标并刷新监控', type = 'info') {
@@ -6230,6 +6268,16 @@ function resetMonitor(message = '请选择目标并刷新监控', type = 'info')
   window.ConnectionWorkspace?.refreshGuide?.();
   window._monitorSnapshotInflight = null;
   window._monitorSnapshotLast = { key:'', at:0 };
+  clearInterval(monitorFreshnessTimer);
+  monitorFreshnessTimer = null;
+  const panel = document.getElementById('panel-monitor');
+  if (panel) delete panel.dataset.snapshotFreshness;
+  const timestampEl = document.getElementById('pmTs');
+  if (timestampEl) {
+    delete timestampEl.dataset.freshness;
+    timestampEl.title = '';
+    timestampEl.style.color = 'var(--tx3)';
+  }
   clearInterval(window._histTimer);
   window._histTimer = null;
   stopMonitorBackendPolling();
@@ -6341,7 +6389,7 @@ async function loadSnap(silent = false) {
     workspaceSnapshotFailed = false;
     window.ConnectionWorkspace?.refreshGuide?.();
     window._monitorSnapshotLast = { key: snapKey, at: Date.now() };
-    document.getElementById('pmTs').textContent = new Date().toLocaleTimeString('zh-CN',{hour12:false});
+    startMonitorFreshness();
     renderOverview(result); renderProcs(result); renderNetwork(result); renderDisk(result);
     renderEvents(result); renderConfig(result);
     observeHistory(payload, key);
@@ -6384,8 +6432,8 @@ function renderOverview(snap) {
   const info = snap.pod_info, top = snap.top_metrics||{}, cm = snap.container_metrics||{};
   const ctrs = info.containers||[];
   const readyN = ctrs.filter(c=>c.ready).length, restN = ctrs.reduce((s,c)=>s+c.restart_count,0);
-  const dp = cm.disk_use_pct ? parseInt(cm.disk_use_pct) : 0;
-  const dc = dp>85?'var(--a5)':dp>70?'var(--a4)':'var(--a3)';
+  const dp = monitorDiskPercent(cm.disk_use_pct);
+  const dc = monitorGaugeColor(dp, 'var(--a3)');
   // 获取当前 Arthas 版本
   const curConn = _connections.find(c => c.id === _currentConnId);
   const arthasVer = curConn?.arthas_version || '';
@@ -6401,7 +6449,7 @@ function renderOverview(snap) {
     <div class="sc" style="--sc-ac:var(--a)"><div class="sc-lbl">节点</div><div class="sc-val" style="font-size:13px">${info.node_name||'—'}</div><div class="sc-sub">HostIP: ${info.host_ip||'—'}</div></div>
     <div class="sc" style="--sc-ac:var(--a6)"><div class="sc-lbl">Pod IP</div><div class="sc-val" style="font-size:14px">${info.pod_ip||'—'}</div><div class="sc-sub">QoS: ${info.qos_class||'—'}</div></div>
     <div class="sc" style="--sc-ac:var(--a3)"><div class="sc-lbl">运行时长</div><div class="sc-val">${info.age||'—'}</div><div class="sc-sub">${fmtTs(info.creation_timestamp)}</div></div>
-    <div class="sc" style="--sc-ac:${dc}"><div class="sc-lbl">磁盘 /</div><div class="sc-val" style="color:${dc}">${cm.disk_use_pct||'—'}</div><div class="sc-sub">${cm.disk_used||''}/${cm.disk_total||''}${cm.disk_mounts?.length?' · '+cm.disk_mounts.length+'挂载点':''}</div></div>
+    <div class="sc" style="--sc-ac:${dc}"><div class="sc-lbl">磁盘 /</div><div class="sc-val" style="color:${dc}">${usageLabel(dp)}</div><div class="sc-sub">${cm.disk_used||''}/${cm.disk_total||''}${cm.disk_mounts?.length?' · '+cm.disk_mounts.length+'挂载点':''}</div></div>
     ${arthasVerHtml}
   </div>`;
 
@@ -6446,8 +6494,21 @@ function renderOverview(snap) {
 }
 function toggleCtr(i) { const el = document.getElementById(`ctrbd${i}`); if(el) el.classList.toggle('open'); }
 
+function monitorDiskPercent(value) {
+  if (typeof value === 'string' && /^\d+(?:\.\d+)?%$/.test(value.trim())) value = Number(value.trim().slice(0, -1));
+  return Number.isFinite(value) && value >= 0 ? value : null;
+}
+
+function monitorGaugeColor(value, normal) {
+  return !Number.isFinite(value) || value < 0 ? 'var(--tx3)' : value > 85 ? 'var(--a5)' : value > 70 ? 'var(--a4)' : normal;
+}
+
+function monitorBytes(value) {
+  return Number.isFinite(value) && value >= 0 ? (value === 0 ? '0 B' : fmtSz(value)) : '—';
+}
+
 function usageLabel(value) {
-  if (!Number.isFinite(value)) return '—';
+  if (!Number.isFinite(value) || value < 0) return '—';
   if (value > 0 && value < 0.1) return '低于 0.1%';
   return Number(value.toFixed(1)) + '%';
 }
@@ -6459,35 +6520,37 @@ function podLimitCaption(percent) {
 function renderMetrics(snap) {
   const cm = snap?.container_metrics||{}, top = snap?.top_metrics||{};
   const mu = cm.cgroup_mem_usage_bytes, ml = cm.cgroup_mem_limit_bytes;
-  const dp = cm.disk_use_pct ? parseInt(cm.disk_use_pct) : 0;
+  const dp = monitorDiskPercent(cm.disk_use_pct);
   const cp = top.cpu_percent, mp = top.memory_percent;
   const cpuLimit = Number.isFinite(top.cpu_limit_millicores) ? top.cpu_limit_millicores + 'm' : '—';
-  const memLimit = Number.isFinite(top.memory_limit_bytes) ? fmtSz(top.memory_limit_bytes) : '—';
-  const cc = cp>85?'var(--a5)':cp>70?'var(--a4)':'var(--a)';
-  const mc = mp>85?'var(--a5)':mp>70?'var(--a4)':'var(--a2)';
-  const dc = dp>85?'var(--a5)':dp>70?'var(--a4)':'var(--a3)';
+  const memLimit = monitorBytes(top.memory_limit_bytes);
+  const cc = monitorGaugeColor(cp, 'var(--a)');
+  const mc = monitorGaugeColor(mp, 'var(--a2)');
+  const dc = monitorGaugeColor(dp, 'var(--a3)');
+  const metricState = pct => Number.isFinite(pct) && pct >= 0 ? 'measured' : 'unknown';
+  const live = pct => metricState(pct) === 'measured' ? '<div class="gauge-live"></div>' : '<span title="使用率未知">—</span>';
   const gauge = (pct,color,lbl,unit) => {
-    const r=30,cx=38,cy=38,ci=2*Math.PI*r,fill=ci*(1-Math.min(Number.isFinite(pct) ? pct : 0,100)/100);
+    const r=30,cx=38,cy=38,ci=2*Math.PI*r,fill=ci*(1-Math.min(metricState(pct) === 'measured' ? pct : 0,100)/100);
     return `<div class="gauge-ring"><svg viewBox="0 0 76 76"><circle class="gr-bg" cx="${cx}" cy="${cy}" r="${r}"/><circle class="gr-f" cx="${cx}" cy="${cy}" r="${r}" stroke="${color}" stroke-dasharray="${ci}" stroke-dashoffset="${fill}"/></svg><div class="gauge-lbl"><span class="gauge-pct" style="color:${color}">${lbl}</span><span class="gauge-unit">${unit}</span></div></div>`;
   };
   let html = `<div class="ch-grid">
-    <div class="gauge-card"><div class="gauge-hd"><div class="gauge-live"></div><span class="gauge-tt">Pod CPU</span><span class="gauge-bv" style="color:${cc}">${esc(top.cpu_raw||'—')}</span></div>
+    <div class="gauge-card" data-metric-state="${metricState(cp)}"><div class="gauge-hd">${live(cp)}<span class="gauge-tt">Pod CPU</span><span class="gauge-bv" style="color:${cc}">${esc(top.cpu_raw||'—')}</span></div>
     <div class="gauge-in">${gauge(cp,cc,usageLabel(cp),'CPU')}<div class="gauge-rows">${gRow('当前',top.cpu_raw||'—')}${gRow('Pod 限额',cpuLimit)}${gRow('使用率',usageLabel(cp))}</div></div></div>
 
-    <div class="gauge-card"><div class="gauge-hd"><div class="gauge-live"></div><span class="gauge-tt">Pod 内存</span><span class="gauge-bv" style="color:${mc}">${esc(top.memory_raw||'—')}</span></div>
+    <div class="gauge-card" data-metric-state="${metricState(mp)}"><div class="gauge-hd">${live(mp)}<span class="gauge-tt">Pod 内存</span><span class="gauge-bv" style="color:${mc}">${esc(top.memory_raw||'—')}</span></div>
     <div class="gauge-in">${gauge(mp,mc,usageLabel(mp),'MEM')}<div class="gauge-rows">${gRow('当前',top.memory_raw||'—')}${gRow('Pod 限额',memLimit)}${gRow('使用率',usageLabel(mp))}</div></div></div>
 
-    <div class="gauge-card"><div class="gauge-hd"><div class="gauge-live"></div><span class="gauge-tt">磁盘 /</span><span class="gauge-bv" style="color:${dc}">${cm.disk_use_pct||'—'}</span></div>
-    <div class="gauge-in">${gauge(dp,dc,cm.disk_use_pct||'—','DISK')}<div class="gauge-rows">${gRow('总量',cm.disk_total||'—')}${gRow('已用',cm.disk_used||'—')}${gRow('可用',cm.disk_avail||'—')}</div></div></div>
+    <div class="gauge-card" data-metric-state="${metricState(dp)}"><div class="gauge-hd">${live(dp)}<span class="gauge-tt">磁盘 /</span><span class="gauge-bv" style="color:${dc}">${usageLabel(dp)}</span></div>
+    <div class="gauge-in">${gauge(dp,dc,usageLabel(dp),'DISK')}<div class="gauge-rows">${gRow('总量',cm.disk_total||'—')}${gRow('已用',cm.disk_used||'—')}${gRow('可用',cm.disk_avail||'—')}</div></div></div>
 
     <div class="gauge-card"><div class="gauge-hd"><span class="gauge-tt">容器 · ${esc(snap.target_container || '—')}</span></div>
     <div class="gauge-in"><div class="gauge-rows" style="width:100%">
-      ${gRow('cgroup 内存',Number.isFinite(mu) ? fmtSz(mu) : '—')}
-      ${gRow('cgroup 限额',ml ? fmtSz(ml) : '—')}
+      ${gRow('cgroup 内存',monitorBytes(mu))}
+      ${gRow('cgroup 限额',monitorBytes(ml))}
       ${gRow('打开 FD 数',cm.open_fds??'—')}
       ${gRow('CPU 节流时间',cm.cpu_throttled_time!=null?(cm.cpu_throttled_time/1e9).toFixed(2)+'s':'—')}
       ${gRow('CPU 节流次数',cm.cpu_nr_throttled??'—')}
-      ${gRow('Pod 重启合计',snap?.pod_info?.containers?.reduce((s,c)=>s+c.restart_count,0)||0)}
+      ${gRow('Pod 重启合计',snap?.pod_info?.containers?.reduce((s,c)=>s+c.restart_count,0)??'—')}
       ${gRow('Pod QoS',snap?.pod_info?.qos_class||'—')}
     </div></div></div>
   </div>`;
@@ -6505,7 +6568,7 @@ function renderMetrics(snap) {
     const last = _histData[_histData.length-1];
     const cv = document.getElementById('hcv'), mv = document.getElementById('hmv');
     if(cv) cv.textContent = Number.isFinite(last.cpu_m) ? (last.cpu_raw || Math.round(last.cpu_m)+'m') : '暂无数据';
-    if(mv) mv.textContent = Number.isFinite(last.mem_bytes) ? (last.mem_raw || fmtSz(last.mem_bytes)) : '暂无数据';
+    if(mv) mv.textContent = Number.isFinite(last.mem_bytes) ? (last.mem_raw || monitorBytes(last.mem_bytes)) : '暂无数据';
     drawSpark('chCpu', _histData.map(d=>d.cpu_m), '#38bdf8');
     drawSpark('chMem', _histData.map(d=>d.mem_bytes), '#a78bfa');
   }
@@ -6572,14 +6635,14 @@ function renderProcs(snap) {
     stat: p.stat || p.status || '—',
     cmd: p.cmd || p.name || '—',
     name: p.name || '',
-    threads: p.threads || '',
-    cpu_ticks: p.cpu_ticks || 0,
+    threads: p.threads ?? '—',
+    cpu_ticks: p.cpu_ticks ?? '—',
   });
   // 调试：打印进程数据结构
   console.log('[renderProcs] processes data:', procs.slice(0, 2));
   el.innerHTML = `<div style="background:var(--bg2);border:1px solid var(--ln);border-radius:7px;overflow:hidden;margin-bottom:8px">
     <table class="ptbl"><thead><tr><th>PID</th><th>进程名</th><th>状态</th><th>线程</th><th>CPU ticks</th><th>命令</th></tr></thead>
-    <tbody>${procs.map(raw=>{ const p = normProc(raw); return `<tr><td class="ppid">${esc(p.pid)}</td><td style="color:var(--a)">${esc(p.name)}</td><td class="ps-${(p.stat||'S')[0]}">${esc(p.stat)}</td><td>${esc(p.threads)}</td><td>${esc(p.cpu_ticks)}</td><td style="max-width:300px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(p.cmd)}">${esc(p.cmd)}</td></tr>`; }).join('')}</tbody>
+    <tbody>${procs.map(raw=>{ const p = normProc(raw); return `<tr><td class="ppid">${esc(p.pid)}</td><td style="color:var(--a)">${esc(p.name)}</td><td class="ps-${(p.stat||'S')[0]}">${esc(p.stat)}</td><td>${esc(String(p.threads))}</td><td>${esc(String(p.cpu_ticks))}</td><td style="max-width:300px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(p.cmd)}">${esc(p.cmd)}</td></tr>`; }).join('')}</tbody>
     </table></div>
   <div style="font-size:10px;color:var(--tx3)">状态: <code>R</code>=运行中 <code>S</code>=睡眠 <code>D</code>=不可中断 <code>Z</code>=僵尸 <code>T</code>=停止</div>`;
 }

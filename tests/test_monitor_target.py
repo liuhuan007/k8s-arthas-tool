@@ -407,3 +407,14 @@ def test_sibling_restart_mid_sample_skips_ambiguous_point(monitor, monkeypatch):
     finally:
         release.set()
         pod_monitor.stop_metrics_polling(*args)
+
+
+def test_cached_monitor_snapshot_preserves_timezone_aware_collection_timestamp(monitor):
+    from datetime import datetime
+    first = monitor.call(server.pod_snapshot)
+    assert first.status_code == 200
+    stamp = first.json["timestamp"]
+    assert datetime.fromisoformat(stamp).utcoffset() is not None
+    second = monitor.call(server.pod_snapshot)
+    assert second.status_code == 200 and second.json["timestamp"] == stamp
+    assert monitor.runner.get_pod_metrics.call_count == 1

@@ -695,7 +695,8 @@ def collect_pod_snapshot(runner: KubectlRunner, ns: str, pod: str,
     优化：并发执行 kubectl 调用，合并容器内 exec 命令
     """
     import concurrent.futures
-    ts = datetime.now().isoformat()
+    # Keep the collection timestamp timezone-aware, including cached responses.
+    ts = datetime.now().astimezone().isoformat()
 
     # 1. Pod JSON（必须先获取，确定 target_container）
     if pod_json is None:

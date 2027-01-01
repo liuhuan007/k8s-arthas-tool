@@ -475,7 +475,7 @@ const ConnectionWorkspace = (function() {
       guide.replaceChildren();
       return;
     }
-    const {snap, task, failed} = window.workspaceMonitorState?.(vm.id) || {};
+    const {snap, task, failed, freshness} = window.workspaceMonitorState?.(vm.id) || {};
     const ready = vm.level === 'arthas';
     const target = snap?.target_container || vm.container;
     const changed = snap && ((vm.container && target !== vm.container) ||
@@ -487,7 +487,10 @@ const ConnectionWorkspace = (function() {
     const selected = pinned ? java.find(p => String(p.pid) === vm.pid) : java.length === 1 ? java[0] : null;
     let summary = failed ? '快照读取失败，请刷新监控' : '正在核对 JVM…';
     let next = failed ? '请检查 Pod 状态和读取权限。' : '等待当前容器进程信息。';
-    if (changed) {
+    if (freshness === 'stale' || freshness === 'unknown') {
+      summary = freshness === 'stale' ? '监控快照已过期' : '监控采集时间未知';
+      next = '请刷新监控后核对当前 JVM，不能依据旧进程信息启动诊断。';
+    } else if (changed) {
       summary = '实例信息不一致';
       next = '请重新连接并核对 Pod 和容器。';
     } else if (snap) {
@@ -513,7 +516,7 @@ const ConnectionWorkspace = (function() {
     detail.textContent = label;
     guide.querySelector('span').textContent = next;
     const actions = guide.querySelector('div:last-child');
-    const mode = changed ? 'changed' : selected ? (ready ? 'sampling' : 'upgrade') : 'processes';
+    const mode = freshness === 'stale' || freshness === 'unknown' ? 'refresh' : changed ? 'changed' : selected ? (ready ? 'sampling' : 'upgrade') : 'processes';
     if (actions.dataset.mode !== mode) {
       actions.dataset.mode = mode;
       actions.replaceChildren();
@@ -526,6 +529,7 @@ const ConnectionWorkspace = (function() {
         };
         actions.appendChild(button);
       };
+      if (mode === 'refresh') add('刷新监控', () => loadSnap());
       if (mode === 'processes') add('查看进程', () => window.switchPm('pr'));
       if (mode === 'upgrade') add('启动 Arthas', () => ConnectionPool.upgradeArthas(vm.id));
       if (mode === 'sampling') add('查看采样', () => switchTab('sampling'));

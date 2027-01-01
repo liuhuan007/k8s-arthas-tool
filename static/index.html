@@ -35,7 +35,7 @@ document.addEventListener('DOMContentLoaded', function() {
 </script>
 <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@300;400;500;600&family=Syne:wght@600;700;800&display=swap" rel="stylesheet">
 <script src="js/theme-init.js"></script>
-<link rel="stylesheet" href="css/app.css?v=20261231p">
+<link rel="stylesheet" href="css/app.css?v=20270102a">
 <link rel="stylesheet" href="css/components/diagnosis.css?v=20261231h">
 <link rel="stylesheet" href="css/components/diagnosis-overview.css?v=20261231b">
 <link rel="stylesheet" href="css/components/toolbox-lifecycle.css?v=20261130a">
@@ -63,7 +63,7 @@ document.addEventListener('DOMContentLoaded', function() {
 
 <!-- 应用入口 -->
 <script src="js/core/runtime-health.js?v=20261228b"></script>
-<script src="js/app-ui.js?v=20270101a"></script>
+<script src="js/app-ui.js?v=20270102a"></script>
 <script src="js/app.js?v=20261228b"></script>
 
 <!-- ✅ 新增: 统一状态管理 -->
@@ -1382,7 +1382,7 @@ document.addEventListener('DOMContentLoaded', function() {
           <div class="pm-st"    id="pms-cf" onclick="chooseMonitorPanel('cf')">🔧 配置</div>
           <div class="pm-st"    id="pms-fb" onclick="chooseMonitorPanel('fb')">📦 采集文件</div>
           <div style="margin-left:auto;display:flex;align-items:center;gap:6px;padding-right:10px;flex-shrink:0">
-            <span id="pmTs" style="font-size:10px;color:var(--tx3)"></span>
+            <span id="pmTs" role="status" aria-live="polite" style="font-size:10px;color:var(--tx3)"></span>
             <select id="pmAutoRefresh" style="font-size:10px;padding:2px 4px;background:var(--bg);border:1px solid var(--border);color:var(--fg);border-radius:3px" onchange="toggleAutoRefresh(this.value)">
               <option value="0" selected>手动刷新</option>
               <option value="5">5秒刷新</option>
@@ -2358,7 +2358,7 @@ document.addEventListener('DOMContentLoaded', function() {
 
 <!-- 连接池 + 工作区初始化 -->
 <script src="js/components/connection-pool.js?v=20261228a"></script>
-<script src="js/components/connection-workspace.js?v=20270101a"></script>
+<script src="js/components/connection-workspace.js?v=20270102a"></script>
 <script>
 document.addEventListener('DOMContentLoaded', function() {
   // 初始化连接池和工作区

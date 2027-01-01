@@ -640,6 +640,7 @@ pre.o-code{background:var(--bg2);padding:8px 10px;border-radius:4px;overflow-x:a
 .gauge-hd{padding:9px 13px;border-bottom:1px solid var(--ln);display:flex;align-items:center;gap:8px}
 .gauge-tt{font-size:11px;font-weight:600;color:var(--tx);flex:1}.gauge-bv{font-size:16px;font-weight:600}
 .gauge-live{width:6px;height:6px;border-radius:50%;background:var(--a3);animation:bk 2s infinite}
+#panel-monitor[data-snapshot-freshness="stale"] .gauge-live,#panel-monitor[data-snapshot-freshness="unknown"] .gauge-live{background:var(--tx3);animation:none}
 .gauge-in{display:flex;align-items:center;gap:16px;padding:12px 14px}
 .gauge-ring{position:relative;width:76px;height:76px;flex-shrink:0}
 .gauge-ring svg{width:76px;height:76px;transform:rotate(-90deg)}
