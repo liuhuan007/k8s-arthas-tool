@@ -140,7 +140,10 @@ function navigateToTaskCenter(panel) {
           <span>&#128202;</span><span>Pod 监控</span>
         </button>
         <button class="side-nav-item" data-nav-tab="filebrowser" onclick="navigateTo('filebrowser')">
-          <span>&#128194;</span><span>文件下载</span>
+          <span>&#128194;</span><span>Pod 文件</span>
+        </button>
+        <button class="side-nav-item" data-nav-tab="artifacts" onclick="navigateTo('artifacts')">
+          <span>📦</span><span>采集文件</span>
         </button>
         <button class="side-nav-item" data-nav-tab="toolchain-center" onclick="switchTasksTab('toolchain-center')">
           <span>&#129683;</span><span>工具箱</span>
@@ -589,7 +592,7 @@ PageLoader.loadScripts([
   'js/components/scheduler-wizard.js',
   'js/components/task-center.js',
   'js/core/runtime-health.js?v=20261228b',
-  'js/layout-loader.js?v=20261228a'
+  'js/layout-loader.js?v=20270101a'
 ]).then(function() {
   function hardenTaskSearchAutofill() {
     document.querySelectorAll('input[type=search][data-form-type="other"]').forEach(function(input) {

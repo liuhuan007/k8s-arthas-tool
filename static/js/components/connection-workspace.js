@@ -169,7 +169,7 @@ const ConnectionWorkspace = (function() {
   }
 
   function markLegacyTabActive(tabName) {
-    const allTabs = ['connections','console','profiler','hotfix','monitor','filebrowser','terminal','ai','model-config','mcp-center','task-center','toolchain-center','external-system','history','diag','diagnosis-cap','skill-management','user-management','audit-logs','alerts'];
+    const allTabs = ['connections','console','profiler','hotfix','monitor','filebrowser','artifacts','terminal','ai','model-config','mcp-center','task-center','toolchain-center','external-system','history','diag','diagnosis-cap','skill-management','user-management','audit-logs','alerts'];
     allTabs.forEach(name => {
       const tab = document.getElementById('tab-' + name);
       if (tab) tab.classList.toggle('on', name === tabName);
@@ -190,6 +190,7 @@ const ConnectionWorkspace = (function() {
 
   function render() {
     if (window.ConnectionPool && typeof ConnectionPool.isAddViewOpen === 'function' && ConnectionPool.isAddViewOpen()) {
+      if (typeof resetPodFileViews === 'function') resetPodFileViews();
       leaveMonitor();
       if (typeof window.clearWorkspaceHistoryHost === 'function') window.clearWorkspaceHistoryHost();
       const emptyEl = document.getElementById('wsEmpty');
@@ -203,6 +204,7 @@ const ConnectionWorkspace = (function() {
     const emptyEl = document.getElementById('wsEmpty');
     const contentEl = document.getElementById('wsContent');
     if (!focusId || !conn) {
+      if (typeof resetPodFileViews === 'function') resetPodFileViews();
       leaveMonitor();
       if (typeof window.clearWorkspaceHistoryHost === 'function') window.clearWorkspaceHistoryHost();
       if (emptyEl) emptyEl.style.display = 'flex';
@@ -285,7 +287,8 @@ const ConnectionWorkspace = (function() {
     if (podUsable) {
       tabs.push(
         { id: 'terminal', icon: '🖥️', label: '终端' },
-        { id: 'files', icon: '📂', label: '文件' },
+        { id: 'files', icon: '📂', label: 'Pod 文件' },
+        { id: 'artifacts', icon: '📦', label: '采集文件' },
       );
     }
 
@@ -302,7 +305,7 @@ const ConnectionWorkspace = (function() {
     const hasPodRuntime = !!(workspaceVm.runtimeRaw || workspaceVm.podConnId);
     const podUsable = workspaceVm.state === 'connected' || (workspaceVm.state === 'connecting' && (workspaceVm.level === 'pod' || hasPodRuntime));
     if (arthasOnlyTabs.includes(tab) && !(workspaceVm.level === 'arthas' && workspaceVm.state === 'connected')) return 'monitor';
-    if (['agent', 'terminal', 'files'].includes(tab) && !podUsable) return 'monitor';
+    if (['agent', 'terminal', 'files', 'artifacts'].includes(tab) && !podUsable) return 'monitor';
     const availableTabs = getWorkspaceTabs(workspaceVm).map(item => item.id);
     return availableTabs.includes(tab) ? tab : 'monitor';
   }
@@ -348,6 +351,7 @@ const ConnectionWorkspace = (function() {
     if (!el) return;
     const activeTab = resolvedTab || resolveWorkspaceTab(c, vm);
     if (activeTab !== 'monitor') leaveMonitor();
+    if (activeTab !== 'files' && typeof resetPodFileViews === 'function') resetPodFileViews();
     if (activeTab !== 'history' && typeof window.clearWorkspaceHistoryHost === 'function') {
       window.clearWorkspaceHistoryHost();
     }
@@ -363,7 +367,8 @@ const ConnectionWorkspace = (function() {
         }
       }); break;
       case 'terminal': renderLegacyFeature(el, 'panel-terminal', 'terminal'); break;
-      case 'files': renderLegacyFeature(el, 'panel-filebrowser', 'filebrowser', () => loadArtifacts('artifacts')); break;
+      case 'files': renderLegacyFeature(el, 'panel-filebrowser', 'filebrowser', () => { resetArtifactViews(); loadPodFiles('podFiles'); }); break;
+      case 'artifacts': renderLegacyFeature(el, 'panel-artifacts', 'artifacts', () => loadArtifacts('artifacts')); break;
       case 'history': renderWorkspaceHistory(el); break;
       case 'hotfix': renderLegacyFeature(el, 'panel-hotfix', 'hotfix'); break;
       case 'diag': renderLegacyFeature(el, 'panel-diag', 'diag'); break;

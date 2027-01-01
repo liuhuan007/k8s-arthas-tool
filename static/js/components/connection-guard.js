@@ -17,6 +17,7 @@ const ConnectionGuard = (function () {
     'hotfix':      'arthas',   // 🔧 热修复 (jad/mc/redefine)
     'diag.jvm':    'arthas',   // 🔬 JVM 深度诊断 (dashboard/threads/trace)
     'monitor':     'pod',      // 📊 Pod 监控
+    'artifacts':   'pod',
     'filebrowser': 'pod',      // 📂 文件下载
     'terminal':    'pod',      // 🖥️ 终端
     'diag.pod':    'pod',      // 🔬 系统诊断 (sys_cpu/mem/disk/net/proc/system_overview)

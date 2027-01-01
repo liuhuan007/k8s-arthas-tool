@@ -53,6 +53,7 @@ document.addEventListener('DOMContentLoaded', function() {
 <script src="js/components/profiler.js?v=20261229a"></script>
 <script src="js/components/sampling-history.js?v=20261230d"></script>
 <script src="js/components/filebrowser.js?v=20261228b"></script>
+<script src="js/components/pod-file-browser.js?v=20270101a"></script>
 <script src="js/components/clusters.js"></script>
 <script src="js/components/diagnose.js?v=20260411"></script>
 <script src="js/components/hotfix.js?v=20270101a"></script>
@@ -62,7 +63,7 @@ document.addEventListener('DOMContentLoaded', function() {
 
 <!-- 应用入口 -->
 <script src="js/core/runtime-health.js?v=20261228b"></script>
-<script src="js/app-ui.js?v=20261231p"></script>
+<script src="js/app-ui.js?v=20270101a"></script>
 <script src="js/app.js?v=20261228b"></script>
 
 <!-- ✅ 新增: 统一状态管理 -->
@@ -392,7 +393,8 @@ document.addEventListener('DOMContentLoaded', function() {
     <div class="tb-tab"    id="tab-terminal" onclick="switchTab('terminal')">🖥️ 终端</div>
     <div class="tb-tab-sep"></div>
     <div class="tb-tab"    id="tab-monitor"  onclick="switchTab('monitor')">📊 Pod 监控</div>
-    <div class="tb-tab"    id="tab-filebrowser" onclick="switchTab('filebrowser')">📂 文件下载</div>
+    <div class="tb-tab"    id="tab-filebrowser" onclick="switchTab('filebrowser')">📂 Pod 文件</div>
+    <div class="tb-tab" id="tab-artifacts" onclick="switchTab('artifacts')">📦 采集文件</div>
     <div class="tb-tab-sep"></div>
     <div class="tb-tab" id="tab-model-config" onclick="switchTab('model-config')">⚙️ 模型配置</div>
     <div class="tb-tab" id="tab-mcp-center" onclick="switchTab('mcp-center')">🔌 MCP 接入</div>
@@ -651,7 +653,8 @@ document.addEventListener('DOMContentLoaded', function() {
             <button class="cd-cap" onclick="cdOpenPanel('panel-monitor')">📊 Pod 监控</button>
             <button class="cd-cap" onclick="openDashboard()">📈 控制面板</button>
             <button class="cd-cap" onclick="cdOpenPanel('panel-terminal')">🖥 终端</button>
-            <button class="cd-cap" onclick="cdOpenPanel('panel-filebrowser')">📂 文件</button>
+            <button class="cd-cap" onclick="cdOpenPanel('filebrowser')">📂 Pod 文件</button>
+            <button class="cd-cap" onclick="cdOpenPanel('artifacts')">📦 采集文件</button>
             <button class="cd-cap" onclick="cdOpenPanel('panel-profiler')">📉 性能诊断</button>
             <button class="cd-cap" onclick="cdOpenPanel('panel-diag')">🔧 Arthas 命令</button>
             <button class="cd-cap" onclick="cdOpenPanel('panel-task-center')">🛠 采样工具</button>
@@ -1377,7 +1380,7 @@ document.addEventListener('DOMContentLoaded', function() {
           <div class="pm-st"    id="pms-ev" onclick="chooseMonitorPanel('ev')">🔔 事件 <span id="evBdg"></span></div>
           <div class="pm-st"    id="pms-lg" onclick="chooseMonitorPanel('lg')">📄 日志</div>
           <div class="pm-st"    id="pms-cf" onclick="chooseMonitorPanel('cf')">🔧 配置</div>
-          <div class="pm-st"    id="pms-fb" onclick="chooseMonitorPanel('fb')">📂 文件</div>
+          <div class="pm-st"    id="pms-fb" onclick="chooseMonitorPanel('fb')">📦 采集文件</div>
           <div style="margin-left:auto;display:flex;align-items:center;gap:6px;padding-right:10px;flex-shrink:0">
             <span id="pmTs" style="font-size:10px;color:var(--tx3)"></span>
             <select id="pmAutoRefresh" style="font-size:10px;padding:2px 4px;background:var(--bg);border:1px solid var(--border);color:var(--fg);border-radius:3px" onchange="toggleAutoRefresh(this.value)">
@@ -1421,6 +1424,9 @@ document.addEventListener('DOMContentLoaded', function() {
     </div>
 
     <div class="panel" id="panel-filebrowser" style="display:none">
+      <div class="fb-wrap" id="podFiles"></div>
+    </div>
+    <div class="panel" id="panel-artifacts" style="display:none">
       <div class="fb-wrap" id="artifacts"></div>
     </div>
 
@@ -2352,7 +2358,7 @@ document.addEventListener('DOMContentLoaded', function() {
 
 <!-- 连接池 + 工作区初始化 -->
 <script src="js/components/connection-pool.js?v=20261228a"></script>
-<script src="js/components/connection-workspace.js?v=20261231q"></script>
+<script src="js/components/connection-workspace.js?v=20270101a"></script>
 <script>
 document.addEventListener('DOMContentLoaded', function() {
   // 初始化连接池和工作区

@@ -79,7 +79,8 @@ def get_connection_detail(connection_id: str):
         diagnostic_capabilities = [
             {"id": "terminal",    "label": "终端",      "icon": "🖥️", "url": "/terminal"},
             {"id": "monitor",     "label": "监控",      "icon": "📊", "url": "/monitor"},
-            {"id": "filebrowser", "label": "文件下载",  "icon": "📂", "url": "/filebrowser"},
+            {"id": "filebrowser", "label": "Pod 文件", "icon": "📂", "url": "/filebrowser"},
+            {"id": "artifacts", "label": "采集文件", "icon": "📦", "url": "/#artifacts"},
             {"id": "diagnose",    "label": "性能诊断",  "icon": "🔬", "url": "/diagnose"},
             {"id": "arthas_cmd",  "label": "Arthas 命令","icon": "⚡", "url": "/terminal"},
             {"id": "profiler",    "label": "采样工具",  "icon": "🔥", "url": "/profiler"},

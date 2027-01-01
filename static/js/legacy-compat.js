@@ -12,6 +12,7 @@
     monitor: 'monitor',
     filebrowser: 'files',
     files: 'files',
+    artifacts: 'artifacts',
     hotfix: 'hotfix',
     history: 'history',
     diagnose: 'diag',

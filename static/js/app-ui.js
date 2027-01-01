@@ -65,6 +65,7 @@ var NAV_ROUTES = {
   'terminal':         '/#terminal',
   'monitor':          '/#monitor',
   'filebrowser':      '/#files',
+  'artifacts':        '/#artifacts',
   'model-config':     '/#model-config',
   'mcp-center':       '/mcp-config.html',
   'cluster-management': '/cluster-management.html',
@@ -88,6 +89,7 @@ const WORKSPACE_DEEP_LINK_ALIAS = {
   'diagnosis-agent': 'agent',
   filebrowser: 'files',
   files: 'files',
+  artifacts: 'artifacts',
   hotfix: 'hotfix',
   history: 'history',
   diagnose: 'diag',
@@ -99,7 +101,7 @@ const WORKSPACE_DEEP_LINK_ALIAS = {
   alerts: 'alerts',
 };
 
-const WORKSPACE_MANAGED_TABS = ['monitor', 'agent', 'sampling', 'console', 'terminal', 'files', 'history', 'hotfix', 'diag'];
+const WORKSPACE_MANAGED_TABS = ['monitor', 'agent', 'sampling', 'console', 'terminal', 'files', 'artifacts', 'history', 'hotfix', 'diag'];
 
 function normalizeWorkspaceDeepLinkTab(rawTab) {
   const key = String(rawTab || '').trim().replace(/^#/, '').toLowerCase();
@@ -378,6 +380,7 @@ const PAGE_SCENE_META = {
   terminal: { required: 'pod', showConnBar: true },
   monitor: { required: 'pod', showConnBar: true },
   filebrowser: { required: 'pod', showConnBar: true },
+  artifacts: { required: 'pod', showConnBar: true },
   diag: { required: 'pod', showConnBar: true },
   ai: { required: 'none', showConnBar: true },
   history: { required: 'none', showConnBar: true },
@@ -1528,7 +1531,8 @@ const WORKSPACE_META = {
   hotfix: { kicker: 'Hotfix Workbench', title: '热修复', sub: 'jad 查看源码 → 在线编辑/上传 → mc 编译 → redefine 热更新 → 验证报告' },
   terminal: { kicker: 'Pod Terminal', title: '终端', sub: '通过 kubectl exec 进入目标 Pod，不依赖 Arthas' },
   monitor: { kicker: 'Pod Monitor', title: 'Pod 监控', sub: '查看 CPU、内存、网络、磁盘和事件等 Pod 级指标' },
-  filebrowser: { kicker: 'Artifacts', title: '采样文件', sub: '查看当前连接的历史采样结果' },
+  filebrowser: { kicker: 'Pod Files', title: 'Pod 文件', sub: '当前授权容器的受控只读文件浏览' },
+  artifacts: { kicker: 'Artifacts', title: '采集文件', sub: '查看当前连接的历史采样结果' },
   ai: { kicker: 'Intelligent Diagnosis', title: '智能诊断', sub: '诊断入口会自动跳转到统一智能诊断工作台' },
   'model-config': { kicker: 'Model Config', title: '模型配置', sub: '配置大模型供应商、Base URL、模型名称和系统提示词' },
   'mcp-center': { kicker: 'MCP Access', title: 'MCP 接入', sub: '管理 MCP Token 和客户端接入配置，按需加载配置详情' },
@@ -3270,7 +3274,7 @@ function switchTab(n) {
   }
 
   // 先切 Tab（允许切换到任何 Tab）
-  const allTabs = ['connections','console','profiler','hotfix','monitor','filebrowser','terminal','ai','model-config','mcp-center','task-center','toolchain-center','external-system','history','diag','diagnosis-cap','skill-management','cluster-management','user-management','audit-logs','alerts'];
+  const allTabs = ['connections','console','profiler','hotfix','monitor','filebrowser','artifacts','terminal','ai','model-config','mcp-center','task-center','toolchain-center','external-system','history','diag','diagnosis-cap','skill-management','cluster-management','user-management','audit-logs','alerts'];
   
   allTabs.forEach(x => {
     document.getElementById('tab-'+x)?.classList.toggle('on', x===tab);
@@ -3359,7 +3363,7 @@ function switchTab(n) {
       if (hasPod) { toast('此功能需要启动 Arthas 诊断环境', 'warn'); }
       else { toast('请先建立 Pod 连接', 'warn'); }
     }
-    if (['monitor','filebrowser','terminal'].includes(tab) && !hasPod) {
+    if (['monitor','filebrowser','artifacts','terminal'].includes(tab) && !hasPod) {
       toast('请先建立 Pod 连接', 'warn');
     }
   }
@@ -3382,6 +3386,9 @@ function switchTab(n) {
     }
   }
 
+  if (tab === 'filebrowser' && typeof loadPodFiles === 'function') { resetArtifactViews(); loadPodFiles('podFiles'); }
+  if (tab === 'artifacts') loadArtifacts('artifacts');
+  if (tab !== 'filebrowser' && typeof resetPodFileViews === 'function') resetPodFileViews();
   if(tab==='history') loadHistory();
   // 刷新连接信息提示条
   if(typeof csbRefresh === 'function') csbRefresh();
@@ -3551,6 +3558,7 @@ function syncPodTargetFromConnection(conn) {
   }
   if (ptArthas && t.arthas_jar) ptArthas.value = t.arthas_jar;
   resetArtifactViews(true);
+  if (typeof resetPodFileViews === 'function') resetPodFileViews(true);
   if (monitorAddress && monitorAddress !== collectionTarget()) resetMonitor();
   if (logSource && logSource !== logSelection()) clearLogSnapshot();
   _ap = t;
@@ -3599,6 +3607,7 @@ function getCurrentPodTarget() {
 function resetConnectionFlowForTargetChange() {
   resetMonitor();
   resetArtifactViews();
+  if (typeof resetPodFileViews === 'function') resetPodFileViews();
   clearLogSnapshot();
   window._manualTargetDirty = true;
   _currentConnId = null;
@@ -6983,6 +6992,7 @@ function normalizeActiveNamespace(nsList) {
     ptNs.replaceChildren(unavailable, ...allowed.map(ns => new Option(ns, ns)));
     clearLogSnapshot();
     resetArtifactViews();
+  if (typeof resetPodFileViews === 'function') resetPodFileViews();
     return;
   }
   if (!allowed.length) {

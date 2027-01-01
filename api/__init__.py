@@ -100,6 +100,7 @@ def register_blueprints(app: Flask):
     from api.task_center import task_bp
     from api.task_batch import batch_bp  # [batch] 独立批次编排蓝图（零 DDL）
     from api.hotfix import hotfix_bp
+    from api.pod_files import pod_files_bp
     from api.skills import skills_bp
     from api.diagnosis import diagnosis_bp
     from api.connection_detail import connection_detail_bp
@@ -125,6 +126,7 @@ def register_blueprints(app: Flask):
     app.register_blueprint(task_bp)
     app.register_blueprint(batch_bp)  # [batch] 与 task_center 共享 /api/tasks 前缀，蓝图名不同
     app.register_blueprint(hotfix_bp)
+    app.register_blueprint(pod_files_bp)
     app.register_blueprint(skills_bp)
     app.register_blueprint(diagnosis_bp)
     app.register_blueprint(connection_detail_bp)

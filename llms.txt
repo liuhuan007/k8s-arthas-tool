@@ -93,6 +93,7 @@ python services/mcp_server.py     # 需先 pip install "mcp>=1.0,<2"（2.x 移�
 | `/api/tasks` | task_center + task_batch | **治理链终点**：任务定义、执行、run 记录；批量远程操作 |
 | `/api/toolbox` | toolbox | 能力目录与受治理执行：`GET /capabilities`、`POST /capabilities/<id>/execute`（委托 Task Center 治理链，客户端 `confirmed` 不参与授权；中/高风险返回 `409 needs_confirmation`）；`POST /api/toolbox/probe-pod` 探测目标 Pod 架构 / libc / `/tmp` 余量，`POST /api/toolbox/cleanup-pod` 受控清理已分发文件（拒绝系统敏感目录） |
 | `/api/skills` | skills | Skill 导入 / 校验 / 发布 / 版本 |
+| `/api/pod-file-browser` | pod_files | 人工登录会话专用受控 Pod 文件目录、文本预览、下载；不向 Agent/MCP 注册，旧任意文件接口保持 410 |
 | `/api/hotfix` | hotfix | 热更新：jad → 编辑/上传 → mc → redefine → 验证 |
 | `/api/knowledge` | knowledge | 知识与记忆候选 |
 | `/api/cli` | cli | 结构化 CLI 适配层 |

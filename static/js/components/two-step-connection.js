@@ -441,6 +441,7 @@ function updateFeatureTabs() {
   // 所有 Tab 及其所需层级
   const tabConfig = {
     'monitor':     'pod',       // 📊 Pod 监控
+    'artifacts':   'pod',
     'filebrowser': 'pod',       // 📂 文件下载
     'terminal':    'pod',       // 🖥️ 终端
     'diag':        'pod',       // 🔬 性能诊断（混合：Pod 可用部分，Arthas 解锁全部）

@@ -248,14 +248,14 @@ async function run() {
       delayed=null;
       await p.evaluate(()=>{window.qaLeave=loadSnap();});
       await expect.poll(()=>!!delayed).toBe(true);
-      await tab('文件');
+      await tab('采集文件');
       await delayed.fulfill({json:snap('departed','ctr3','777m')});
       await p.evaluate(()=>window.qaLeave);
       await expect(p.locator('#pmp-ov')).not.toContainText('777m');
       expect(starts.length).toBe(2);
     });
     await check('real-artifact',async()=>{
-      await tab('文件');
+      await tab('采集文件');
       const panel = p.locator('#artifacts');
       await expect(panel).toContainText('sample.txt');
       await panel.getByText('文本预览').click();

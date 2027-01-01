@@ -1,0 +1,98 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pod 文件与采集文件 · 交互预览</title>
+<link rel="stylesheet" href="../css/app.css">
+<style>
+body{margin:0;display:block;min-height:100vh;background:var(--bg);color:var(--tx);font-family:var(--sans)}
+.demo-shell{max-width:1180px;margin:32px auto;padding:0 20px}
+.demo-banner{border:1px solid var(--ln);border-radius:10px;background:var(--bg1);padding:20px;margin-bottom:14px}
+.demo-banner h1{margin:8px 0;font-size:22px}
+.demo-banner p{color:var(--tx2);line-height:1.6}
+.demo-tabs{display:flex;gap:8px;margin:12px 0}
+.demo-tabs .active{background:var(--a);color:var(--on-accent)}
+.demo-panel{min-height:440px;height:65vh;border:1px solid var(--ln);border-radius:8px;background:var(--bg1)}
+.demo-panel .fb-tb{flex-wrap:wrap;overflow-wrap:anywhere}
+.demo-panel .fb-item{min-height:44px}
+.demo-panel .fb-preview{min-height:140px}
+</style>
+<script>
+const API='/api'; let _currentConnId='demo/orders/orders-api-01';
+const getT=()=>({cluster_name:'demo',namespace:'orders',pod_name:'orders-api-01',container:'app'});
+const collectionTarget=()=>JSON.stringify([_currentConnId,getT()]);
+const validateSelectedNamespace=()=>true;
+const directories={
+ '/app/logs':[{name:'archive',directory:true},{name:'application.log',directory:false},{name:'gc.log',directory:false}],
+ '/app/logs/archive':[{name:'application-2026-12-31.log',directory:false}],
+ '/var/log':[{name:'startup.log',directory:false}]
+};
+const contents={
+ '/app/logs/application.log':'2027-01-01 12:30:02 INFO  OrdersApplication - Service started\n2027-01-01 12:30:03 INFO  GET /orders/health 200 12ms\n',
+ '/app/logs/gc.log':'[0.523s][info][gc] GC(0) Pause Young 32M->8M 3.1ms\n',
+ '/app/logs/archive/application-2026-12-31.log':'2026-12-31 23:59:59 INFO  Demo archive\n',
+ '/var/log/startup.log':'INFO  Demo container startup complete\n',
+};
+const samples=[{id:'demo-cpu',file_name:'cpu-demo.collapsed',status:'completed',has_file:true,
+ config:{cluster:'demo',namespace:'orders',pod:'orders-api-01',mode:'cpu'},created_at:'2027-01-01 12:30'},
+ {id:'demo-thread',file_name:'thread-demo.txt',status:'completed',has_file:true,
+ config:{cluster:'demo',namespace:'orders',pod:'orders-api-01',mode:'thread'},created_at:'2027-01-01 12:31'}];
+const originalFetch=window.fetch.bind(window);
+window.fetch=async function(url, options={}) {
+ const result=(data,code=200)=>new Response(JSON.stringify(data),{status:code,headers:{'Content-Type':'application/json'}});
+ const path=String(url); const input=options.body?JSON.parse(options.body):null;
+ await new Promise(r=>setTimeout(r,100));
+ if(path.endsWith('/pod-file-browser/roots')) return result({ok:true,token:'demo-only',roots:['/app/logs','/var/log'],
+  namespace:'orders',pod_name:'orders-api-01',container:'app',pod_uid:'demo-uid-01'});
+ if(path.endsWith('/pod-file-browser/list')) {
+  const entries=directories[input.path];
+  return entries?result({ok:true,path:input.path,truncated:false,entries:entries.map(i=>({...i,path:input.path+'/'+i.name}))}):result({error:'演示目录不存在'},409);
+ }
+ if(path.includes('/pod-file-browser/preview') || path.includes('/pod-file-browser/download')) {
+  const text=contents[input.path];
+  if(text===undefined) return result({error:'该路径不在演示允许范围内'},409);
+  if(path.endsWith('/preview')) return result({ok:true,text,size:text.length,truncated:false});
+  return new Response(text,{headers:{'Content-Disposition':'attachment; filename="sample.log"','Content-Type':'application/octet-stream'}});
+ }
+ if(path.includes('/profile/tasks?')) return result(samples);
+ if(path.includes('/profile/') && path.includes('/download')) {
+  const text=path.includes('demo-cpu')?'demo.OrdersService.query;demo.Repository.find 125\n':'Demo thread RUNNABLE\n';
+  return path.includes('preview=1')?result({text,truncated:false}):new Response(text,{headers:{'Content-Disposition':'attachment; filename="sample.txt"'}});
+ }
+ return originalFetch(url,options);
+};
+</script>
+<script src="../js/components/pod-file-browser.js?v=20270101a"></script>
+<script src="../js/components/filebrowser.js?v=20261228b"></script>
+</head>
+<body>
+<main class="demo-shell">
+<section class="demo-banner">
+ <span style="color:var(--warn)">交互预览 · 模拟数据（不连接真实 Kubernetes）</span>
+ <h1>K8s Arthas Tool · 文件工作台</h1>
+ <p>demo / orders / orders-api-01 / app · Pod 已连接</p>
+</section>
+<nav class="demo-tabs" aria-label="文件工作台">
+ <button class="btn btn-g active" id="podTab" type="button">📂 Pod 文件</button>
+ <button class="btn btn-g" id="artifactTab" type="button">📦 采集文件</button>
+</nav>
+<section class="demo-panel fb-wrap" id="podFiles"></section>
+<section class="demo-panel fb-wrap" id="artifacts" hidden style="display:none"></section>
+</main>
+<script>
+function selectTab(pod){
+ document.getElementById('podTab').classList.toggle('active',pod);
+ document.getElementById('artifactTab').classList.toggle('active',!pod);
+ document.getElementById('podFiles').style.display=pod?'flex':'none';
+ document.getElementById('artifacts').hidden=pod;
+ document.getElementById('artifacts').style.display=pod?'none':'flex';
+ if(pod){resetArtifactViews();loadPodFiles('podFiles');}
+ else{resetPodFileViews();loadArtifacts('artifacts');}
+}
+document.getElementById('podTab').onclick=()=>selectTab(true);
+document.getElementById('artifactTab').onclick=()=>selectTab(false);
+selectTab(true);
+</script>
+</body>
+</html>

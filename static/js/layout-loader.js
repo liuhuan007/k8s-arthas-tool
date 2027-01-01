@@ -16,6 +16,7 @@ var NAV_ROUTES = {
   'terminal':         '/#terminal',
   'monitor':          '/#monitor',
   'filebrowser':      '/#files',
+  'artifacts':        '/#artifacts',
   'model-config':     '/#model-config',
   'mcp-center':       '/mcp-config.html',
   'cluster-management': '/cluster-management.html',

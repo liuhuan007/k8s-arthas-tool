@@ -126,3 +126,6 @@ Pod CPU 或内存用量达到对应限额的 80% 时提示排查方向。单次�
 | 调查与文件 | [故障调查](../../static/js/components/incidents.js) · [文件管理](../../static/js/components/filebrowser.js) | 证据归属、筛选后选择、失效下载和复测缺项 |
 
 [浏览器回归](../../e2e-test/interaction-regression.js)检查页面交互和受控失败。[调查回归](../../e2e-test/incident-browser.js)覆盖调查流程。真实 JVM 的开销、停止时刻和远端清理按[CPU 演练](../release/cpu-e2e-runbook.md)单独验证。
+
+
+连接工作区内「Pod 文件」与「采集文件」为独立页签：前者只浏览当前已授权运行中容器的配置根目录、预览和下载；后者保留历史采样任务产物筛选、预览及下载。切换连接或离开 Pod 文件页取消未完成的读取并清空旧结果；刷新重新核对容器身份与签名浏览引用。两页不共享列表状态。

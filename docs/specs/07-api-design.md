@@ -248,3 +248,8 @@ P0 使用 SSE，事件至少包括：
 ---
 
 接入时核对[会话实现](../../api/agent.py)与[会话契约测试](../../tests/test_agent_harness_api_contract.py)。分步调用示例见[真实 CPU 演练](../release/cpu-e2e-runbook.md)。
+
+
+### 受控 Pod 文件浏览（人工工作台）
+
+`POST /api/pod-file-browser/roots` 仅接收当前自己的 `connection_id`，核对实时 Pod UID、明确的运行中容器和容器实例，返回允许根目录与 10 分钟有效的签名浏览引用。后续 `/list`、`/preview`、`/download` 只接受 `connection_id`、`token`、`path`。每次重新校验连接归属、命名空间权限、实例身份与挂载/目录策略，结果交付前再次校验。列表最多 200 项、文本预览最多 64 KiB（UTF-8）、下载最多 16 MiB（attachment）；记录路径、操作者和结果，不在审计中写入文件内容。部署管理员通过环境变量 `POD_FILE_BROWSER_ROOTS` 配置逗号分隔的绝对根目录，默认 `/app/logs,/logs,/var/log`；空值禁用。系统目录、敏感名称、非受管挂载、软链接、读取硬链接和越界路径拒绝。目标容器需具备 sh、timeout、readlink、stat、head、base64，缺工具时失败关闭，不退回任意 Shell。旧 `/api/pod/files*` 与自由命令接口仍返回 410，Agent/MCP 不注册此人工文件能力。
