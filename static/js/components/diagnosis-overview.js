@@ -414,6 +414,12 @@
     return ['报告未列出未决项', '不作自动判定'];
   }
 
+  function unresolvedCpuFrame(item) {
+    if (!item || !['cpu_profile', 'cpu_profile_facts'].includes(item.evidence_type)) return false;
+    var method = item.attributes && item.attributes.headline_top_self_method;
+    return typeof method === 'string' && (!method.trim() || method.trim().startsWith('[unknown'));
+  }
+
   function performanceFacts(item) {
     if (!['success', 'observed'].includes(item.status) || !isObject(item.attributes)) return '';
     var a = item.attributes;
@@ -430,6 +436,7 @@
       case 'cpu_profile':
       case 'cpu_profile_facts':
         name('top_self_method', '栈顶帧');
+        if (unresolvedCpuFrame(item)) result.push('栈顶帧未解析，不能确认或排除热点');
         measure('top_self_percent', '自身样本占比', '%');
         measure('total_samples', '总样本');
         measure('unresolved_percent', '未解析', '%');
@@ -768,10 +775,15 @@
             return issue && issue.code === 'claim_not_observed' && issue.field === 'headline_total_samples' &&
               Array.isArray(issue.evidence_ids) && issue.evidence_ids.includes(id);
           });
-          if (!usable || sparse) missing = true;
+          var unresolvedFrame = usable && (unresolvedCpuFrame(item) || issues.some(function (issue) {
+            return issue && issue.code === 'claim_not_observed' && issue.field === 'headline_top_self_method' &&
+              Array.isArray(issue.evidence_ids) && issue.evidence_ids.includes(id);
+          }));
+          if (!usable || sparse || unresolvedFrame) missing = true;
           var label = role + ' ' + id + ' · ' + (usable ? item.evidence_type || '未分类证据' : '无可核实的采集结果');
           return '<li>' + esc(label) + (usable ? performanceFacts(item) : '') +
-            (sparse ? '<small>样本不足或总数未知，不能确认或排除热点。</small>' : '') + '</li>';
+            (sparse ? '<small>样本不足或总数未知，不能确认或排除热点。</small>' : '') +
+            (unresolvedFrame ? '<small>栈顶帧未解析，不能确认或排除热点。</small>' : '') + '</li>';
         }).join('');
         var note = (missing ? ' · 部分证据待核实' : '') + (against.length ? ' · 有反证，需复核' : '');
         return '<p>' + esc(cause.text) + '</p>' + (facts ?

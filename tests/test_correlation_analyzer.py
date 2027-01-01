@@ -768,3 +768,20 @@ def test_gc_collection_status_is_neither_support_nor_refutation(status):
     assert not result.supported_hypotheses
     assert not result.contradicted_hypotheses
     assert result.inferences[0]["confidence"] == 0
+
+@pytest.mark.parametrize("claim", ["hypothesis-cpu", HOTSPOT])
+@pytest.mark.parametrize("frame", ["[unknown]", "[unknown_Java]", "[unknown_native]"])
+def test_unresolved_cpu_leaf_is_fact_but_never_business_hotspot(claim, frame):
+    from services.evidence_parsers.cpu_profile import cpu_summary_facts, cpu_profile_headline, parse_collapsed_stacks
+    raw = f"root;{frame} 80\nroot;orders.Service.execute 20\n"
+    assert cpu_summary_facts(raw.encode())["quality"] == "unresolved"
+    evidence = _evidence("unknown-profile", evidence_type="cpu_profile", hypothesis_id=claim,
+                         attributes=cpu_profile_headline(parse_collapsed_stacks(raw).to_dict()))
+    result = CorrelationAnalyzer().analyze("CPU is high", [
+        {"hypothesis_id": claim, "required_evidence": ["cpu_profile"]}], [evidence])
+    assert not result.supported_hypotheses and not result.contradicted_hypotheses
+    assert result.inferences[0]["confidence"] == 0
+    assert any(frame in fact.text for fact in result.facts)
+    issue, = result.unresolved_items
+    assert issue["code"] == "claim_not_observed" and issue["field"] == "headline_top_self_method"
+    assert list(issue["evidence_ids"]) == ["unknown-profile"]

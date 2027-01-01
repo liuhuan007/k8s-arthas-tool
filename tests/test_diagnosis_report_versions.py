@@ -216,7 +216,7 @@ def test_report_prompt_states_the_json_contract_and_forbids_identifiers(report_e
     assert user["output_schema"] == report_writer_module.MODEL_SCHEMA
 
 
-def _seed_idle_cpu_run(store, session):
+def _seed_idle_cpu_run(store, session, profile_attributes=None):
     """Mirror a real idle-pod cpu_high run: five steps collected successfully, none reaches the
     hotspot thresholds, so the analyzer yields claim_not_observed (never missing)."""
     steps = [
@@ -271,7 +271,7 @@ def _seed_idle_cpu_run(store, session):
             ("cpu.thread_top", "top_cpu_threads", {"headline_top_thread_cpu_percent": 0.32}),
             ("cpu.thread_stack", "thread_stacks", {"headline_top_thread_cpu_percent": 0.3}),
             ("cpu.jvm_info", "gc_summary", {"headline_gc_total_ms": 120.0}),
-            ("cpu.profiler", "cpu_profile", {"headline_top_self_percent": 17.9, "headline_top_self_method": "/lib/ld-musl-x86_64.so.1", "headline_total_samples": 39}),
+            ("cpu.profiler", "cpu_profile", profile_attributes or {"headline_top_self_percent": 17.9, "headline_top_self_method": "/lib/ld-musl-x86_64.so.1", "headline_total_samples": 39}),
         ]
     ):
         store.append_event(
@@ -1287,3 +1287,50 @@ def test_deterministic_inference_overflow_is_explicitly_marked(report_env, monke
         item["code"] == "report_inference_projection_limit" and item["field"] == "count=1"
         for item in report["report_json"]["unresolved_items"]
     )
+
+
+def test_unresolved_cpu_frame_cannot_be_promoted_to_model_root_cause(report_env, monkeypatch):
+    database, store, session = report_env
+    monkeypatch.setattr(report_writer_module, "load_default_model_config", lambda *a, **kw: {"id": 9})
+    gateway = _Gateway(content={
+        "summary": "Confirmed service hotspot", "root_cause": "Confirmed service hotspot",
+        "confidence": 99, "inferences": ["Confirmed service hotspot"],
+        "recommendations": ["Immediately restart all instances"], "next_actions": ["Run another CPU profile"],
+    })
+    _seed_idle_cpu_run(store, session, {"headline_top_self_percent": 80.0,
+                                       "headline_top_self_method": "[unknown_Java]",
+                                       "headline_total_samples": 100, "headline_unresolved_percent": 80.0})
+    report = _writer(database, store, gateway).generate(session["id"], 1001)["report_json"]
+    assert report["confidence"] == 0
+    assert "未解析" in report["summary"]
+    assert "Confirmed service hotspot" not in json.dumps(report)
+    assert "Immediately restart" not in json.dumps(report)
+    assert not report["root_causes"] and not report["supported_hypotheses"]
+    assert any(item.get("field") == "headline_top_self_method" for item in report["unresolved_items"])
+    request = json.loads(gateway.requests[0].messages[1]["content"])
+    assert any("unresolved" in explanation and "symbol" in explanation
+               for explanation in request["unresolved_explanations"])
+
+
+def test_unresolved_profile_revalidates_cached_support_without_duplicate_events(report_env):
+    database, store, session = report_env
+    _seed_idle_cpu_run(store, session, {"headline_top_self_percent": 80.0,
+                                       "headline_top_self_method": "[unknown_Java]",
+                                       "headline_total_samples": 100})
+    loader = ReportContextLoader(session_store=store)
+    context = loader.load(session["id"], 1001)
+    payload = {"plan_id": context.plan.plan_id, **context.correlation.to_dict()}
+    payload["unresolved_items"] = [item for item in payload["unresolved_items"]
+                                   if item.get("required_evidence") != ["cpu_profile"]]
+    payload["supported_hypotheses"] = ["business_thread_hotspot"]
+    inference = payload["inferences"][0]
+    inference["supporting_evidence_ids"] = ["ev-4"]
+    inference["confidence"] = 95
+    store.append_event(session["id"], AgentEvent("correlation", payload, status=payload["status"]), user_id=1001)
+    for _ in range(2):
+        current = loader.load(session["id"], 1001)
+        assert not current.correlation.supported_hypotheses
+        assert current.correlation.inferences[0].confidence == 0
+    rows = database.fetch_all("SELECT id FROM agent_events WHERE session_id=? AND event_type='correlation'",
+                              (session["id"],))
+    assert len(rows) == 3

@@ -17,7 +17,7 @@ from .contracts import (
     DiagnosisScope,
     Evidence,
 )
-from .correlation_analyzer import CorrelationAnalyzer, enough_cpu_samples
+from .correlation_analyzer import CorrelationAnalyzer, enough_cpu_samples, unresolved_cpu_top_frame
 from .evidence_collector import EvidenceCollector
 from .session_store import AgentSessionStore, get_agent_session_store
 from .scope_resolver import runtime_target_bound_to_scope
@@ -641,12 +641,13 @@ class ReportContextLoader:
         role_results = load_role_results(history_events + [plan_event], plan_event)
         external_analyses = load_external_analyses(events, plan_event, evidence)
         correlation = _persisted_correlation(events, plan_event, plan, evidence, hypotheses, scope=current_scope)
-        # A previously persisted analysis may predate the sample-count gate.
-        # Re-evaluate sparse profiles without changing historical reports or duplicating identical events.
-        sparse = any(item.evidence_type == "cpu_profile" and item.status == "success"
-                     and not enough_cpu_samples(item) for item in evidence)
+        # Persisted analyses may predate the sample-count or symbol-availability gate.
+        # Re-evaluate limited profiles without changing historical reports or duplicating identical events.
+        limited = any(item.evidence_type == "cpu_profile" and item.status in {"success", "observed"}
+                      and (not enough_cpu_samples(item) or unresolved_cpu_top_frame(item))
+                      for item in evidence)
         previous = correlation
-        if correlation is None or sparse:
+        if correlation is None or limited:
             correlation = self.correlation_analyzer.analyze(
                 {"scope_key": plan.scope_key},
                 hypotheses,

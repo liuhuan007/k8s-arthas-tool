@@ -857,3 +857,25 @@ def test_javascript_syntax():
     node = shutil.which("node")
     assert node
     subprocess.run([node, "--check", str(JS)], cwd=ROOT, check=True, capture_output=True)
+
+
+@pytest.mark.parametrize("legacy", [True, False])
+def test_unknown_top_cpu_frame_cannot_be_presented_as_verified_cause(legacy):
+    routes = session_detail_routes()
+    base = "/agent/sessions/session%2Fone"
+    bundle = routes[base + "/bundle"]["data"]["bundle"]
+    bundle.update(recovery=dict(sequence=3, state="history", plan_id="current"))
+    item = bundle["evidence_items"][1]
+    item.update(plan_id="current", status="success", evidence_type="cpu_profile",
+                attributes=dict(headline_top_self_method="[unknown_Java]",
+                                headline_top_self_percent=80, headline_total_samples=100))
+    row = routes[base + "/reports"]["data"]["reports"][-1]
+    issues = [dict(code="claim_not_observed", field="headline_top_self_method", evidence_ids=["ev-2"])]
+    row["report_json"].update(session_id="session/one", plan_id="current", report_id=row["report_id"],
+                              root_causes=[dict(text="历史热点候选", evidence_ids=["ev-2"])],
+                              unresolved_items=[] if legacy else issues)
+    html = open_session_detail(routes)["html"]
+    panel = html.split("核对依据 1 条", 1)[1].split("</details>", 1)[0]
+    assert "部分证据待核实" in panel
+    assert "[unknown_Java]" in panel and "栈顶帧未解析" in panel
+    assert "不能确认或排除热点" in panel

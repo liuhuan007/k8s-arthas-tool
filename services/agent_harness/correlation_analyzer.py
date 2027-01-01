@@ -5,7 +5,7 @@ from collections import defaultdict
 from types import MappingProxyType
 from typing import Any, Mapping
 
-from services.evidence_parsers.cpu_profile import MIN_HOTSPOT_SAMPLES, MIN_HOTSPOT_SELF_PERCENT
+from services.evidence_parsers.cpu_profile import MIN_HOTSPOT_SAMPLES, MIN_HOTSPOT_SELF_PERCENT, is_unresolved_frame
 
 from .contracts import (
     CorrelationResult,
@@ -305,6 +305,11 @@ def enough_cpu_samples(item: Evidence) -> bool:
     return type(count) is int and count >= MIN_HOTSPOT_SAMPLES
 
 
+def unresolved_cpu_top_frame(item: Evidence) -> bool:
+    method = item.attributes.get("headline_top_self_method")
+    return isinstance(method, str) and is_unresolved_frame(method)
+
+
 def _observes_claim(evidence: Evidence, hypothesis: Mapping[str, Any]) -> bool:
     rules = _OBSERVATION_THRESHOLDS.get(hypothesis["hypothesis_id"])
     if rules is None:
@@ -320,7 +325,9 @@ def _observes_claim(evidence: Evidence, hypothesis: Mapping[str, Any]) -> bool:
         return type(value) is int and value >= threshold
     if not threshold <= value <= 100:
         return False
-    if evidence.evidence_type == "cpu_profile" and not enough_cpu_samples(evidence):
+    if evidence.evidence_type == "cpu_profile" and (
+        not enough_cpu_samples(evidence) or unresolved_cpu_top_frame(evidence)
+    ):
         return False
     if len(rule) > 2:
         method = evidence.attributes.get(rule[2])
@@ -426,8 +433,12 @@ class CorrelationAnalyzer:
                     "required_evidence": [required_type],
                     "evidence_ids": [item.evidence_id for item in collected],
                 }
-                if required_type == "cpu_profile" and not any(enough_cpu_samples(item) for item in collected):
-                    issue["field"] = "headline_total_samples"
+                if required_type == "cpu_profile":
+                    adequate = [item for item in collected if enough_cpu_samples(item)]
+                    if not adequate:
+                        issue["field"] = "headline_total_samples"
+                    elif all(unresolved_cpu_top_frame(item) for item in adequate):
+                        issue["field"] = "headline_top_self_method"
                 unresolved.append(issue)
             if incompatible:
                 unresolved.append(

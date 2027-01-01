@@ -612,16 +612,25 @@ def _sparse_cpu_issue(issue: Mapping[str, Any]) -> bool:
     return issue.get("code") == "claim_not_observed" and issue.get("field") == "headline_total_samples"
 
 
+def _unresolved_cpu_symbol_issue(issue: Mapping[str, Any]) -> bool:
+    return issue.get("code") == "claim_not_observed" and issue.get("field") == "headline_top_self_method"
+
+
 def _apply_cpu_sample_limit(sections, context, unresolved, *, model):
     anchors = {key for issue in unresolved if _sparse_cpu_issue(issue) for key in issue.get("evidence_ids", [])}
-    if not anchors:
+    symbols = any(_unresolved_cpu_symbol_issue(issue) for issue in unresolved)
+    if not anchors and not symbols:
         return sections
-    counts = [item.attributes.get("headline_total_samples") for item in context.evidence
-              if item.evidence_type == "cpu_profile" and item.evidence_id in anchors]
-    if len(counts) == 1 and type(counts[0]) is int and counts[0] >= 0:
-        summary = f"本次 CPU 采样仅有 {counts[0]} 个样本。"
-    else:
-        summary = "相关 CPU 采样的样本量不足或总数未知。"
+    summary = ""
+    if anchors:
+        counts = [item.attributes.get("headline_total_samples") for item in context.evidence
+                  if item.evidence_type == "cpu_profile" and item.evidence_id in anchors]
+        if len(counts) == 1 and type(counts[0]) is int and counts[0] >= 0:
+            summary = f"本次 CPU 采样仅有 {counts[0]} 个样本。"
+        else:
+            summary = "相关 CPU 采样的样本量不足或总数未知。"
+    if symbols:
+        summary += "CPU 采样首位栈帧未解析，无法定位业务方法。"
     reason = "方法占比仅供参考，不能据此确认或排除热点。"
     if context.correlation.supported_hypotheses:
         # Other observations, e.g. top threads, may independently support a hypothesis.
@@ -651,6 +660,12 @@ def _unresolved_explanations(unresolved_items: list[dict[str, Any]]) -> list[str
                 f"{subject} was collected, but the sample count is too small or unavailable. "
                 "Describe the observed shares as preliminary. Do not infer a hotspot or rule one out. "
                 "Do not request automatic resampling."
+            )
+        elif _unresolved_cpu_symbol_issue(item):
+            explanations.append(
+                f"{subject} was collected but its leading frame has an unresolved symbol. "
+                "Treat the sample share as a fact, not a named business method. "
+                "Do not confirm or exclude a hotspot, or request automatic resampling."
             )
         elif code == "claim_not_observed":
             explanations.append(

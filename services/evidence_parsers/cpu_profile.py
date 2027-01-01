@@ -28,6 +28,11 @@ from typing import Any, Dict, List, Mapping, Sequence, Tuple
 # async-profiler emits bracketed placeholders for frames it could not symbolise.
 _UNRESOLVED_PREFIX = "[unknown"
 
+
+def is_unresolved_frame(frame: str) -> bool:
+    """Use the same symbol-availability rule in summaries and evidence correlation."""
+    return not frame.strip() or frame.strip().startswith(_UNRESOLVED_PREFIX)
+
 # Pilot thresholds shared by correlation and the release workload verifier.
 MIN_HOTSPOT_SAMPLES = 100
 MIN_HOTSPOT_SELF_PERCENT = 20.0
@@ -227,7 +232,7 @@ def parse_collapsed_stacks(
 
     # Unresolved frames are counted per stack occurrence, weighted by samples.
     for frames, samples in stacks:
-        if any(frame.startswith(_UNRESOLVED_PREFIX) for frame in frames):
+        if any(is_unresolved_frame(frame) for frame in frames):
             unresolved += samples
 
     def _rank(counter: Mapping[str, int]) -> Tuple[MethodShare, ...]:
@@ -303,7 +308,7 @@ def cpu_summary_facts(data: bytes, *, self_counts=None) -> Dict[str, Any]:
     lead = profile.top_self_methods[0]
     if profile.total_samples < MIN_HOTSPOT_SAMPLES:
         quality = "sparse"
-    elif lead.method.startswith(_UNRESOLVED_PREFIX):
+    elif is_unresolved_frame(lead.method):
         quality = "unresolved"
     elif lead.samples * 100 >= profile.total_samples * MIN_HOTSPOT_SELF_PERCENT:
         quality = "candidate"
@@ -336,7 +341,7 @@ def compare_cpu_samples(before, after):
         names = {}
         for counts in (left, right):
             for name in sorted(counts, key=lambda key: (-counts[key], key))[:3]:
-                if counts[name] and not name.startswith(_UNRESOLVED_PREFIX):
+                if counts[name] and not is_unresolved_frame(name):
                     names[name] = None
         for name in names:
             a = left.get(name, 0) * 100 / first["total_samples"]
