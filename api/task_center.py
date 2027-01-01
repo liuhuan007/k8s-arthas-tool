@@ -4707,7 +4707,7 @@ def _finish_run_record(run_id: str, result: Dict[str, Any]) -> Dict[str, Any]:
     payload = _task_result_payload(
         run_id,
         result,
-        include_output_preview=metadata.get('execution_source') not in {'mcp_tool', 'diagnosis_capability'},
+        include_output_preview=metadata.get('execution_source') not in {'mcp_tool', 'diagnosis_capability', 'platform_tool'},
     )
     record, transitioned = _commit_terminal_task_log(run_id, {
         'status': result['status'],

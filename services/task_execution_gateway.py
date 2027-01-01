@@ -50,6 +50,9 @@ def task_execution_metadata(task: Dict[str, Any]) -> Dict[str, Any]:
     params = _json_loads(task.get("params_json"))
     source_snapshot = params.get("source_snapshot") if isinstance(params.get("source_snapshot"), dict) else {}
     execution_source = normalize_execution_source(params.get("execution_source"))
+    if (params.get("execution_source") == "platform_tool"
+            and source_snapshot.get("source_id") == "hotfix_redefine"):
+        execution_source = "platform_tool"
     if not execution_source:
         execution_source = "script_template" if task.get("template_id") else "inline_script"
 
@@ -59,6 +62,8 @@ def task_execution_metadata(task: Dict[str, Any]) -> Dict[str, Any]:
         execution_type = "diagnosis_capability"
     elif execution_source == "mcp_tool":
         execution_type = "mcp_tool"
+    elif execution_source == "platform_tool":
+        execution_type = "hotfix"
     else:
         execution_type = "script"
 

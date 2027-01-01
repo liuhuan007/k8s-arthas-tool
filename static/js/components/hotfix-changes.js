@@ -8,7 +8,7 @@
   const labels = {submit:'提交审核', approve:'审核通过', reject:'驳回', withdraw:'撤回', restore:'恢复到工作台',
     sync:'核对执行结果', verify:'复测通过', regression:'记录异常', request_rollback:'申请回滚',
     approve_rollback:'同意回滚', reject_rollback:'驳回回滚', verify_rollback:'回滚复测通过', rollback_issue:'回滚仍异常',
-    pending:'查找待确认动作'};
+    pending:'准备执行并确认'};
   let generation = 0;
 
   function add(parent, tag, text) {
@@ -136,11 +136,11 @@
         try {
           if (action === 'pending') {
             const input = {connection_id:state.connectionId, backup_id:item.backup_id};
-            const lookup = await fetch('/api/hotfix/pending', {method:'POST', credentials:'include',
+            const lookup = await fetch('/api/hotfix/prepare', {method:'POST', credentials:'include',
               headers:{'Content-Type':'application/json'}, body:JSON.stringify(input)});
             const pending = await lookup.json();
             if (!current() || !hfCurrent(state, version)) return;
-            if (!lookup.ok || !pending.ok) throw new Error(pending.error || '无法查找待确认动作');
+            if (!lookup.ok || !pending.ok) throw new Error(pending.error || '无法准备待确认动作');
             const rollback = item.status === 'rollback_approved';
             const expected = rollback ? item.original_sha256 : item.candidate_sha256;
             if (pending.sha256 !== expected || pending.rollback !== rollback || pending.backup_id !== item.backup_id)
@@ -158,7 +158,14 @@
                 session_id:pending.session_id, action_id:pending.action_id, class_file_path:pending.class_file_path})});
             const reply = await result.json();
             if (!current()) return;
-            return load(result.ok && reply.success ? '已提交，请核对执行证据' : (reply.message || reply.error || '结果待核实，请勿重复执行'));
+            if (result.ok && reply.success && reply.event?.event_type === 'evidence' && reply.run_id) {
+              const synced = await fetch('/api/hotfix/changes', {method:'POST', credentials:'include',
+                headers:{'Content-Type':'application/json'}, body:JSON.stringify({...input, action:'sync'})});
+              const receipt = await synced.json();
+              if (!current()) return;
+              if (synced.ok && receipt.ok) return load('真实执行记录 ' + reply.run_id + ' · 请按计划复测业务');
+            }
+            return load(reply.message || reply.error || '执行结果待核实，请勿重复执行');
           }
           const resp = await fetch('/api/hotfix/changes', {method:'POST', credentials:'include',
             headers:{'Content-Type':'application/json'}, body:JSON.stringify(payload)});

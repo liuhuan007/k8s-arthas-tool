@@ -484,3 +484,119 @@ def test_reviewed_rollback_requires_verification_and_second_reviewer(change_case
     assert item["timeline"][-2]["comment"] == "restore version A"
     assert call("verify_rollback", comment="early").status_code == 409
     assert call("request_rollback", comment="duplicate").status_code == 409
+
+
+@pytest.mark.parametrize("fault", [None, "cancel", "wrong_digest", "jvm_changed", "arthas_failed", "expired", "missing_report"])
+def test_reviewed_hotfix_prepare_confirm_and_real_adapter(change_case, monkeypatch, tmp_path, fault):
+    from contextlib import nullcontext
+    import json
+    from flask import Flask
+    from api import agent as agent_api, task_center
+    from services.agent_harness.session_store import AgentSessionStore
+
+    case = change_case
+    assert case.call("submit", reason="fix", verification="test").status_code == 200
+    app = Flask(__name__)
+    store = AgentSessionStore(database=case.db)
+    monkeypatch.setattr(agent_api, "db", case.db)
+    monkeypatch.setattr(agent_api, "get_agent_session_store", lambda **kw: store)
+    monkeypatch.setattr(agent_api, "_agent_scope_resolver", lambda: SimpleNamespace(resolve=lambda scope, actor: scope))
+    monkeypatch.setattr(task_center, "db", case.db)
+    monkeypatch.setattr(task_center, "_RUN_LOG_ROOT", tmp_path / "logs")
+    monkeypatch.setattr(task_center, "_audit_task_run", lambda *args: None)
+    conn = case.conn
+    conn.pinned_sampling_transport.side_effect = lambda *_: nullcontext()
+    class_calls = []
+    expected_bytes = [BYTECODE]
+
+    def arthas(command, **kwargs):
+        if command.startswith("sc -d "):
+            return response({"classInfo": {"name": "qa.Demo", "classLoaderHash": "abc1"}})
+        assert command.startswith("redefine -c abc1 /tmp/arthas-redefine-")
+        class_calls.append(command)
+        status = {"type": "status", "statusCode": 1 if fault == "arthas_failed" else 0}
+        if fault == "missing_report":
+            return response(status)
+        return response({"type": "redefine", "redefinitionCount": 1, "redefinedClasses": ["qa.Demo"]}, status)
+    conn.http_client.exec_once.side_effect = arthas
+
+    def upload(ns, pod, container, local, remote):
+        assert (ns, pod, container) == ("orders", "orders-1", "app")
+        assert Path(local).read_bytes() == expected_bytes[0]
+        return 0, "", ""
+    conn.executor.cp_to_pod.side_effect = upload
+
+    def exec_pod(ns, pod, container, command, **kwargs):
+        if command.startswith("sha256sum"):
+            digest = hashlib.sha256(expected_bytes[0]).hexdigest()
+            return 0, ("a" * 64 if fault == "wrong_digest" else digest), ""
+        return 0, "", ""
+    conn.executor.exec_pod.side_effect = exec_pod
+    key = {"connection_id": CONN, "backup_id": "e" * 32}
+
+    def call(view, payload, actor=1):
+        monkeypatch.setattr(hotfix, "current_user", SimpleNamespace(id=actor, is_admin=True))
+        with app.test_request_context("/", method="POST", json=payload):
+            return app.make_response(view.__wrapped__())
+    assert call(hotfix.hotfix_prepare, key).status_code == 409
+    assert case.call("approve", actor=case.reviewer, comment="checked").status_code == 200
+    assert call(hotfix.hotfix_prepare, key, case.reviewer).status_code == 409
+    prepared = call(hotfix.hotfix_prepare, key)
+    assert prepared.status_code == 200, prepared.json
+    pending = prepared.json
+    assert pending["sha256"] == hashlib.sha256(BYTECODE).hexdigest()
+    assert case.db.count("task_logs") == 0 and not class_calls
+    payload = {**key, "session_id": pending["session_id"], "action_id": pending["action_id"],
+               "class_file_path": pending["class_file_path"], "confirmed": False}
+    assert call(hotfix.hotfix_redefine, payload).status_code == 409
+    if fault == "cancel":
+        assert not class_calls and case.db.count("task_logs") == 0
+        return
+    if fault == "jvm_changed":
+        conn.profiler_identity.return_value = dict(conn.profiler_identity.return_value, start_ticks=99)
+    if fault == "expired":
+        row = case.db.fetch_one("SELECT id,payload_json FROM agent_events WHERE event_type='confirmation'")
+        data = json.loads(row["payload_json"])
+        data["expires_at"] = "2000-01-01T00:00:00+00:00"
+        case.db.update("agent_events", {"payload_json": json.dumps(data)}, "id=?", (row["id"],))
+    payload["confirmed"] = True
+    result = call(hotfix.hotfix_redefine, payload)
+    if fault == "expired":
+        assert result.status_code == 409 and not class_calls and case.db.count("task_logs") == 0
+        assert case.call().json["changes"][0]["status"] == "approved"
+        assert call(hotfix.hotfix_prepare, key).status_code == 200
+        return
+    if fault == "jvm_changed":
+        assert result.status_code == 409 and not class_calls and case.db.count("task_logs") == 0
+        return
+    assert case.db.count("task_logs") == 1, result.json
+    run = case.db.fetch_one("SELECT * FROM task_logs")
+    assert run["execution_type"] == "hotfix"
+    assert json.loads(run["params_json"])["tool_params"]["artifact_sha256"] == pending["sha256"]
+    if fault:
+        assert run["status"] == "failed" and result.status_code == 409
+        assert case.call("sync").status_code == 409
+        assert len(class_calls) == (1 if fault in ("arthas_failed", "missing_report") else 0)
+    else:
+        assert result.status_code == 200, result.json
+        assert run["status"] == "success"
+        assert result.json["run_id"] == run["id"] and len(class_calls) == 1
+        assert case.call("sync").json["status"] == "applied"
+    assert call(hotfix.hotfix_redefine, payload).status_code == 409
+    assert case.db.count("task_logs") == 1
+    if fault is None:
+        assert case.call("regression", comment="test failed").json["status"] == "regressed"
+        assert case.call("request_rollback", comment="restore original").json["status"] == "rollback_requested"
+        assert case.call("approve_rollback", actor=case.reviewer, comment="checked").json["status"] == "rollback_approved"
+        expected_bytes[0] = demo_class(extra=b"Original")
+        rollback = call(hotfix.hotfix_prepare, key)
+        assert rollback.status_code == 200 and rollback.json["rollback"]
+        assert rollback.json["sha256"] == hashlib.sha256(expected_bytes[0]).hexdigest()
+        rolled = call(hotfix.hotfix_redefine, {
+            **key, "session_id": rollback.json["session_id"],
+            "action_id": rollback.json["action_id"],
+            "class_file_path": rollback.json["class_file_path"], "confirmed": True,
+        })
+        assert rolled.status_code == 200, rolled.json
+        assert case.call("sync").json["status"] == "rolled_back"
+        assert len(class_calls) == case.db.count("task_logs") == 2

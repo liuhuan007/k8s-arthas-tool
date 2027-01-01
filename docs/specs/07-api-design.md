@@ -75,7 +75,7 @@
 
 `GET /api/hotfix/changes` 对执行或回滚待核实的记录返回 `execution`，包含会话、动作、唯一可定位的任务编号（无唯一任务时为空）、提示及 `code`。状态包括 `missing_task`、`running`、`failed`、`missing_evidence`、`ambiguous`、`inconsistent` 和 `ready`。列表只读。提交 `sync` 时在事务中重查当前及归档任务和申请后的证据，仅 `ready` 可推进。
 
-变更单的 `POST /api/hotfix/pending` 只接受 `connection_id` 与 `backup_id`，不生成动作或确认令牌。命中唯一待确认动作后，`POST /api/hotfix/redefine` 需携带相同连接、备份编号、已持久化会话与动作编号、匹配的文件路径和明确的布尔确认。已有备份关联的文件不能省略变更单引用。未关联备份的旧诊断动作仍使用原有确认流程，不会写入变更单状态。
+已审核变更单的 `POST /api/hotfix/prepare` 仅接收 `connection_id` 和 `backup_id`，复核原 JVM、加载器和两份字节码，从服务端记录生成固定持久化高风险动作和待确认引用，不执行热更新。申请人在 `/redefine` 明确确认后，SafetyGate 消费确认、ActionExecutor 持久化认领，才原子记录执行申请；专用执行适配器校验 Pod 内文件 SHA256、固定类加载器并调用 Arthas，产生真实 Task Center run 和 Evidence。普通 Agent/MCP/定时任务不提供此手动能力。兼容查询 `POST /api/hotfix/pending` 只接受 `connection_id` 与 `backup_id`，不生成动作或确认令牌。命中唯一待确认动作后，`POST /api/hotfix/redefine` 需携带相同连接、备份编号、已持久化会话与动作编号、匹配的文件路径和明确的布尔确认。已有备份关联的文件不能省略变更单引用。未关联备份的旧诊断动作仍使用原有确认流程，不会写入变更单状态。
 
 热修复准备接口复用已连接的 Arthas 目标。保存源码后以响应的 `file_path` 发起编译，编译返回受管 `class_file` 和 `sha256`。上传字节码使用响应的 `file_path` 和 `sha256`。调用 `POST /api/hotfix/candidate` 时提交 `connection_id`、`class_file_path`、`artifact_sha256`。可追加 `original` 对象，包含同一连接下的原版 `class_file_path` 和 `artifact_sha256`。响应禁止缓存。结构检查返回 `structure.status` 和 `differences`。缺少原版为 `missing_original`，基础声明一致为 `declarations_match`，两者仅允许打开评估（`review_only`）。有差异或无需变更时顶层与结构状态均为 `blocked`，不打开诊断。无法解析或文件名不符返回 422。文件变化或 JVM 校验失败返回 409，授权失效返回 403。评估结果不具备执行权限。`/verification` 仅生成调用方提供的人工记录。
 

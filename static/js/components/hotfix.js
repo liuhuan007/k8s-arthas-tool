@@ -380,7 +380,7 @@ async function hotfixRedefine() {
     alert('无法获取当前 Pod 诊断范围，请先在连接工作台选择目标');
     return;
   }
-  if (typeof window.openDiagnosisAgent !== 'function') {
+  if (!_hfState.backupId && typeof window.openDiagnosisAgent !== 'function') {
     alert('诊断工作台尚未加载，请刷新页面后重试');
     return;
   }
@@ -428,8 +428,14 @@ async function hotfixRedefine() {
     if (state.original && !state.checked) {
       state.checked = true;
       if (state.backupId) hfEl('hfChanges').open = true;
-      btn.textContent = '打开诊断评估';
+      btn.textContent = state.backupId ? '查看变更单与审核' : '打开诊断评估';
       output.style.display = 'none';
+      return;
+    }
+    if (state.backupId) {
+      hfEl('hfChanges').open = true;
+      hfEl('hfReloadChanges').click();
+      output.textContent = '请在变更单中提交审核。审核通过后使用「准备执行并确认」，无需 AI 生成动作。';
       return;
     }
     output.textContent = '已打开诊断评估。尚未执行热更新，未获得确认动作时请勿继续。';

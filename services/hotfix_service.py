@@ -871,6 +871,64 @@ class HotfixService:
             except Exception:
                 log.warning("Could not verify temporary compilation cleanup", exc_info=True)
 
+    def _execute_reviewed_class(self, connection, artifact, identity, loader, class_name, authorization_check):
+        """Write only the approved snapshot to a uniquely scoped, pinned JVM."""
+        from services.hotfix_structure import inspect_class
+
+        if (not re.fullmatch(r"[0-9a-fA-F]{1,8}", loader or "")
+                or inspect_class(artifact.content).name != class_name.replace(".", "/")):
+            raise ValueError("已审核类名或加载器不匹配")
+        client = connection.http_client
+        executor, target = connection.executor, connection.target
+        pod = target.namespace, target.pod_name, target.container
+        remote = "/tmp/arthas-redefine-" + uuid.uuid4().hex
+        remote_file = remote + "/candidate.class"
+        created = False
+        with connection.pinned_sampling_transport(client, identity):
+            def check_target():
+                if (not authorization_check() or connection.http_client is not client
+                        or not connection.matches_profiler_identity(identity)
+                        or self.unique_loader(client, class_name) != loader):
+                    raise ValueError("JVM 或类加载器已变化，取消热更新")
+
+            try:
+                check_target()
+                if executor.exec_pod(*pod, f"mkdir -m 700 {remote}")[0]:
+                    raise ValueError("无法创建热更新临时目录")
+                created = True
+                with tempfile.TemporaryDirectory(dir=self.output_base) as directory:
+                    local = Path(directory) / "candidate.class"
+                    local.write_bytes(artifact.content)
+                    upload = os.path.relpath(local) if os.name == "nt" else str(local)
+                    if executor.cp_to_pod(*pod, upload, remote_file)[0]:
+                        raise ValueError("候选字节码上传失败")
+                rc, output, _ = executor.exec_pod(*pod, f"sha256sum < {remote_file}")
+                if rc or not output.strip() or output.split()[0] != artifact.sha256:
+                    raise ValueError("目标文件摘要不匹配，取消热更新")
+                check_target()
+                result = command_result(client.exec_once(
+                    f"redefine -c {loader} {remote_file}", timeout_ms=30000))
+                rows = (result.get("body") or {}).get("results", [])
+                # A transport SUCCEEDED envelope alone does not establish JVM success.
+                statuses = [row.get("statusCode") for row in rows
+                            if isinstance(row, dict) and row.get("type") == "status"]
+                affected = [row for row in rows if isinstance(row, dict) and row.get("type") == "redefine"]
+                if (result.get("state") != "SUCCEEDED" or not statuses
+                        or any(code not in (0, "0") or isinstance(code, bool) for code in statuses)
+                        or len(affected) != 1 or type(affected[0].get("redefinitionCount")) is not int
+                        or affected[0]["redefinitionCount"] != 1 or affected[0].get("redefinedClasses") != [class_name]):
+                    raise ValueError(str(result.get("message") or "Arthas 未确认 redefine 成功")[:1200])
+                if not connection.matches_profiler_identity(identity):
+                    raise ValueError("执行后 JVM 身份无法确认，请勿重复执行")
+                return {"ok": True, "sha256": artifact.sha256,
+                        "output": "Arthas redefine 成功；请复测同一业务请求，确认代码实际行为"}
+            finally:
+                if created and connection.matches_profiler_identity(identity):
+                    try:
+                        executor.exec_pod(*pod, f"rm -rf {remote}")
+                    except Exception:
+                        log.warning("清理热修复临时目录失败", exc_info=True)
+
     # ── redefine: 热更新 ────────────────────────────────────────────────────
 
     def execute_redefine(
@@ -878,7 +936,8 @@ class HotfixService:
         connection,
         class_file_path: str,
         connection_id: str,
-        user_id: int
+        user_id: int,
+        *, identity=None, loader=None, class_name=None, authorization_check=None
     ) -> Dict[str, Any]:
         """对 .class 执行 Arthas redefine
 
@@ -908,6 +967,13 @@ class HotfixService:
                 "error": "Class artifact is not a safe managed file",
                 "timestamp": timestamp,
             }
+
+        if identity is not None:
+            try:
+                return self._execute_reviewed_class(connection, artifact, identity, loader, class_name, authorization_check)
+            except Exception as exc:
+                log.warning("已审核热更新未确认: %s", exc)
+                return {"ok": False, "sha256": artifact.sha256, "error": str(exc)[:1200]}
 
         try:
             # Report the digest of the immutable bytes that are actually uploaded.

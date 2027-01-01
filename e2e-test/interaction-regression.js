@@ -443,7 +443,8 @@ async function run() {
       expect(backups[0].identity).toEqual(identity);
       expect(await p.evaluate(()=>window.qaReview)).toBeNull();
       await p.click('#btnRedefine');
-      await expect.poll(()=>p.evaluate(()=>window.qaReview?.problem)).toContain(backupId);
+      await expect(p.locator('#hfRedefineOutput')).toContainText('无需 AI 生成动作');
+      expect(await p.evaluate(()=>window.qaReview)).toBeNull();
       await p.evaluate(()=>{window.openDiagnosisAgent=window.qaAgent;});
       pending=null;
       await p.click('#btnCompile');
@@ -461,7 +462,7 @@ async function run() {
       await expect(p.locator('#hfStructure')).toContainText('运行中类备份 · 加载器 abc1');
       expect(decisions[1].action).toBe('restore');
       const attempts=[];
-      await route('hotfix/pending',{ok:true,rollback:false,backup_id:backupId,session_id:'qa-hf-session',
+      await route('hotfix/prepare',{ok:true,rollback:false,backup_id:backupId,session_id:'qa-hf-session',
         action_id:'qa-hf-action',class_file_path:candidate.class_file,sha256:candidate.sha256});
       await p.route('**/api/hotfix/redefine',r=>{
         attempts.push(r.request().postDataJSON());
@@ -472,7 +473,7 @@ async function run() {
       });
       Object.assign(record,{status:'approved',can_confirm:true,actions:[]});
       await p.click('#hfReloadChanges');
-      const pendingButton=journal.getByText('查找待确认动作',{exact:true});
+      const pendingButton=journal.getByText('准备执行并确认',{exact:true});
       p.once('dialog',d=>d.dismiss());
       await pendingButton.click();
       await expect(journal).toContainText('已取消，未提交执行');

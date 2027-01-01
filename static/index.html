@@ -55,8 +55,8 @@ document.addEventListener('DOMContentLoaded', function() {
 <script src="js/components/filebrowser.js?v=20261228b"></script>
 <script src="js/components/clusters.js"></script>
 <script src="js/components/diagnose.js?v=20260411"></script>
-<script src="js/components/hotfix.js?v=20261230e"></script>
-<script src="js/components/hotfix-changes.js?v=20261231a"></script>
+<script src="js/components/hotfix.js?v=20270101a"></script>
+<script src="js/components/hotfix-changes.js?v=20270101a"></script>
 <script src="js/components/multi-conn-selector.js?v=20260503"></script>
 <script>console.log('🔍 script-check: API=' + typeof API + ', safePost=' + typeof safePost + ', diagQuickTool=' + typeof window.diagQuickTool + ', diagSelectScene=' + typeof window.diagSelectScene + ', diagStart=' + typeof window.diagStart);</script>
 
@@ -1153,7 +1153,7 @@ document.addEventListener('DOMContentLoaded', function() {
             <summary style="cursor:pointer;color:var(--a)">变更单与运行中类备份</summary>
             <div style="display:flex;gap:10px;align-items:center;margin:10px 0;flex-wrap:wrap">
               <button type="button" class="ib" id="hfReloadChanges">刷新记录</button>
-              <span style="color:var(--tx2)">当前连接最近 30 条 · 审核不会执行热更新</span>
+              <span style="color:var(--tx2)">当前连接最近 30 条 · 审核通过后由申请人准备并确认执行</span>
             </div>
             <div role="status" id="hfChangeStatus"></div>
             <div id="hfChangeList" style="max-height:410px;overflow:auto;overflow-wrap:anywhere"></div>

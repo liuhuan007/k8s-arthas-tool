@@ -9,7 +9,7 @@ from flask import Blueprint, request, jsonify
 from flask_login import login_required, current_user
 
 from models.db import db
-from services import hotfix_changes
+from services import hotfix_changes, hotfix_execution
 from services.hotfix_service import HotfixService
 from services.hotfix_structure import compare_classes
 from services.audit_service import AuditService
@@ -472,6 +472,45 @@ def hotfix_changes_api():
     return response
 
 
+def _approved_hotfix(store, record, conn):
+    from api import agent as agent_api
+
+    return hotfix_execution.ApprovedHotfix(
+        store, record, _hotfix_service, conn,
+        lambda: _preparation_connection(record["receipt"]["connection_id"])[0] is conn,
+        agent_api.get_default_capability_registry(), agent_api._agent_scope_resolver(),
+    )
+
+
+@hotfix_bp.route('/prepare', methods=['POST'])
+@login_required
+def hotfix_prepare():
+    """Build a fixed pending action from an independently approved change only."""
+    from api import agent as agent_api
+
+    data = request.get_json(silent=True)
+    if (not isinstance(data, dict) or set(data) != {"connection_id", "backup_id"}
+            or not isinstance(data["backup_id"], str) or not re.fullmatch("[0-9a-f]{32}", data["backup_id"])):
+        return jsonify(error="请指定连接与已审核变更单"), 400
+    key, reference, actor = data["connection_id"], data["backup_id"], current_user.id
+    conn, error = _preparation_connection(key)
+    if error:
+        return jsonify(error=error), 403
+    store = agent_api.get_agent_session_store(database=agent_api.db)
+    records = hotfix_changes.changes(getattr(store, "_db", agent_api.db), key, actor, False, reference)
+    if not records or records[0]["status"] not in ("approved", "rollback_approved"):
+        return jsonify(error="仅已通过独立审核的变更单可准备执行"), 409
+    try:
+        prepared = _approved_hotfix(store, records[0], conn).prepare()
+    except PermissionError as exc:
+        return jsonify(error=str(exc)), 403
+    except ValueError as exc:
+        return jsonify(error=str(exc)), 409
+    result = jsonify(ok=True, **prepared)
+    result.headers["Cache-Control"] = "private, no-store"
+    return result
+
+
 @hotfix_bp.route('/pending', methods=['POST'])
 @login_required
 def hotfix_pending():
@@ -657,6 +696,9 @@ def hotfix_redefine():
 
         # A managed backup binds the governed action to an independently reviewed change.
         reference = d.get("backup_id")
+        managed = hotfix_execution.is_managed_step(step)
+        if managed and (not reference or params.get("backup_id") != reference):
+            return jsonify(success=False, reason_code="review_required", message="请指定与动作绑定的已审核变更单"), 409
         database = getattr(store, "_db", agent_api.db)
         linked = database.fetch_one(
             """SELECT resource_id FROM audit_logs WHERE action='hotfix_backup_saved'
@@ -687,12 +729,15 @@ def hotfix_redefine():
             if (artifact.class_file_path != _hotfix_service._absolute_path(expected_path)
                     or _preparation_connection(conn_id.strip())[0] is not conn):
                 return jsonify(success=False, reason_code="hotfix_action_mismatch"), 409
+            if managed:
+                executor = _approved_hotfix(store, record, conn).executor()
             dispatch = dict(session_id=session_id.strip(), action_id=step.action_id,
                             plan_id=plan.plan_id, plan_step_id=step.plan_step_id,
                             artifact_id=artifact.artifact_id, artifact_sha256=artifact.sha256,
                             target={k: scope.get(k) for k in ("cluster_name", "namespace", "pod_name", "container_name")})
-            hotfix_changes.append_decision(database, record, current_user.id, "_dispatch",
-                                           dispatch, AuditService._get_client_info())
+            if not managed:
+                hotfix_changes.append_decision(database, record, current_user.id, "_dispatch",
+                                               dispatch, AuditService._get_client_info())
 
         # The ref is process-local and scoped to this exact executor call; it
         # cannot be supplied by the client or persisted as an execution bypass.
