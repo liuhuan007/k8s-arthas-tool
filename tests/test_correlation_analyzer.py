@@ -785,3 +785,30 @@ def test_unresolved_cpu_leaf_is_fact_but_never_business_hotspot(claim, frame):
     issue, = result.unresolved_items
     assert issue["code"] == "claim_not_observed" and issue["field"] == "headline_top_self_method"
     assert list(issue["evidence_ids"]) == ["unknown-profile"]
+
+@pytest.mark.parametrize("claim", ["hypothesis-cpu", HOTSPOT])
+@pytest.mark.parametrize("top_count, expected", [(19999, False), (20000, True)])
+def test_cpu_decision_uses_exact_sample_count_not_rounded_percent(claim, top_count, expected):
+    from services.evidence_parsers.cpu_profile import cpu_profile_headline, cpu_summary_facts, parse_collapsed_stacks
+    raw = f"a.Hot.run {top_count}\n" + "b 19999\nc 19999\nd 19999\ne 19999\n" + f"f {20004-top_count}\n"
+    summary = cpu_summary_facts(raw.encode())
+    assert summary["methods"][0]["percent"] == 20.0
+    assert (summary["quality"] == "candidate") is expected
+    evidence = _evidence("boundary", evidence_type="cpu_profile", hypothesis_id=claim,
+                         attributes=cpu_profile_headline(parse_collapsed_stacks(raw).to_dict()))
+    result = CorrelationAnalyzer().analyze("CPU high", [
+        {"hypothesis_id": claim, "required_evidence": ["cpu_profile"]}], [evidence])
+    assert bool(result.supported_hypotheses) is expected
+    assert evidence.attributes["headline_top_self_samples"] == top_count
+    if not expected:
+        assert any(i.get("field") == "headline_top_self_samples" for i in result.unresolved_items)
+
+
+@pytest.mark.parametrize("total, expected", [(100, True), (100000, False)])
+def test_legacy_rounded_boundary_is_only_accepted_when_unambiguous(total, expected):
+    evidence = _evidence("legacy-boundary", evidence_type="cpu_profile", hypothesis_id=HOTSPOT,
+                         attributes={"headline_total_samples": total, "headline_top_self_method": "app.Work.run",
+                                     "headline_top_self_percent": 20.0})
+    result = CorrelationAnalyzer().analyze("CPU high", [
+        {"hypothesis_id": HOTSPOT, "required_evidence": ["cpu_profile"]}], [evidence])
+    assert bool(result.supported_hypotheses) is expected

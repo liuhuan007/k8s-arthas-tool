@@ -195,6 +195,7 @@ def test_headline_facts_ride_on_the_artifact_for_correlation(service):
     assert entry["headline_total_samples"] == 900
     assert entry["headline_stack_count"] == 3
     assert entry["headline_top_self_method"] == "com/seeyon/udc/util/Money.round"
+    assert entry["headline_top_self_samples"] == 620
     assert entry["headline_top_self_percent"] == 68.89
     assert entry["headline_unresolved_percent"] == 4.44
 
@@ -218,6 +219,7 @@ def test_headline_attribute_keys_are_registered_and_not_misjudged_as_non_fact():
         "headline_total_samples",
         "headline_stack_count",
         "headline_top_self_method",
+        "headline_top_self_samples",
         "headline_top_self_percent",
         "headline_unresolved_percent",
     )

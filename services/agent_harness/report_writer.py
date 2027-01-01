@@ -616,10 +616,15 @@ def _unresolved_cpu_symbol_issue(issue: Mapping[str, Any]) -> bool:
     return issue.get("code") == "claim_not_observed" and issue.get("field") == "headline_top_self_method"
 
 
+def _unverified_cpu_share_issue(issue: Mapping[str, Any]) -> bool:
+    return issue.get("code") == "claim_not_observed" and issue.get("field") == "headline_top_self_samples"
+
+
 def _apply_cpu_sample_limit(sections, context, unresolved, *, model):
     anchors = {key for issue in unresolved if _sparse_cpu_issue(issue) for key in issue.get("evidence_ids", [])}
     symbols = any(_unresolved_cpu_symbol_issue(issue) for issue in unresolved)
-    if not anchors and not symbols:
+    share = any(_unverified_cpu_share_issue(issue) for issue in unresolved)
+    if not anchors and not symbols and not share:
         return sections
     summary = ""
     if anchors:
@@ -631,6 +636,8 @@ def _apply_cpu_sample_limit(sections, context, unresolved, *, model):
             summary = "相关 CPU 采样的样本量不足或总数未知。"
     if symbols:
         summary += "CPU 采样首位栈帧未解析，无法定位业务方法。"
+    if share:
+        summary += "显示占比可能受四舍五入影响，原始样本数未达到或无法证实热点阈值。"
     reason = "方法占比仅供参考，不能据此确认或排除热点。"
     if context.correlation.supported_hypotheses:
         # Other observations, e.g. top threads, may independently support a hypothesis.
@@ -666,6 +673,12 @@ def _unresolved_explanations(unresolved_items: list[dict[str, Any]]) -> list[str
                 f"{subject} was collected but its leading frame has an unresolved symbol. "
                 "Treat the sample share as a fact, not a named business method. "
                 "Do not confirm or exclude a hotspot, or request automatic resampling."
+            )
+        elif _unverified_cpu_share_issue(item):
+            explanations.append(
+                f"{subject} has a rounded or inconsistent leading share. "
+                "The original sample counts do not establish the configured hotspot threshold. "
+                "Do not infer a hotspot or rule one out from the displayed percentage alone."
             )
         elif code == "claim_not_observed":
             explanations.append(

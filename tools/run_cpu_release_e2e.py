@@ -849,9 +849,12 @@ def _matches_headline(evidence: dict[str, Any], facts: dict[str, Any]) -> bool:
     attributes = evidence.get("attributes")
     if not isinstance(attributes, dict) or evidence.get("status") != "success":
         return False
+    expected = cpu_profile_headline(facts)
+    if "headline_top_self_samples" in expected and type(attributes.get("headline_top_self_samples")) is not int:
+        return False
     return all(
         not isinstance(attributes.get(key), bool) and attributes.get(key) == value
-        for key, value in cpu_profile_headline(facts).items()
+        for key, value in expected.items()
     )
 
 
@@ -871,7 +874,7 @@ def _parse_collapsed_artifact(path: Any) -> Optional[dict[str, Any]]:
 
 def _hot_method_in_facts(facts: dict[str, Any], regex: str) -> bool:
     """Require the expected method to lead a sufficiently populated CPU recording."""
-    from services.evidence_parsers.cpu_profile import MIN_HOTSPOT_SAMPLES, MIN_HOTSPOT_SELF_PERCENT
+    from services.evidence_parsers.cpu_profile import MIN_HOTSPOT_SAMPLES, headline_hotspot_share, is_unresolved_frame
 
     count = facts.get("total_samples")
     ranked = facts.get("top_self_methods")
@@ -880,9 +883,13 @@ def _hot_method_in_facts(facts: dict[str, Any], regex: str) -> bool:
     top = ranked[0]
     if not isinstance(top, dict) or not isinstance(top.get("method"), str):
         return False
-    percent = top.get("percent")
-    return (type(percent) in (int, float) and MIN_HOTSPOT_SELF_PERCENT <= percent <= 100
-            and _matches_method(top["method"], regex))
+    # Release acceptance always has the raw parser output; no legacy rounded fallback.
+    return ("samples" in top and not is_unresolved_frame(top["method"])
+            and headline_hotspot_share({
+                "headline_total_samples": count,
+                "headline_top_self_samples": top["samples"],
+                "headline_top_self_percent": top.get("percent"),
+            }) and _matches_method(top["method"], regex))
 
 
 def _supports_profile_hotspot(report, profile_id, evidence_ids):

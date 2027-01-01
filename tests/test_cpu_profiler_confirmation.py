@@ -1302,6 +1302,7 @@ def test_sparse_completed_profile_stays_unresolved_through_report_and_memory(
     evidence, = [item for item in context.evidence if item.evidence_type == "cpu_profile"]
     assert evidence.run_id == payload["run_id"]
     assert evidence.attributes["headline_total_samples"] == 19
+    assert evidence.attributes["headline_top_self_samples"] == 19
     assert evidence.attributes["headline_top_self_percent"] == 100
     monkeypatch.setattr(report_writer_module, "REPORT_ROOT", tmp_path / "reports")
     monkeypatch.setattr(report_writer_module, "load_default_model_config", lambda *a, **kw: None)

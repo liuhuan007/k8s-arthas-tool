@@ -572,7 +572,7 @@ def _artifact_metadata(artifact: Mapping[str, Any]) -> dict[str, Any]:
                 (str,)
                 if key in {"headline_top_self_method", "headline_top_blocked_lock"}
                 else (int,)
-                if key in {"headline_total_samples", "headline_stack_count"}
+                if key in {"headline_total_samples", "headline_stack_count", "headline_top_self_samples"}
                 else (int, float)
             )
             value = _resolve_alias(

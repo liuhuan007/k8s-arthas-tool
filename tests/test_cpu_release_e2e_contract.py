@@ -131,6 +131,7 @@ class FakeApi:
                             "headline_stack_count": 1,
                             "headline_top_self_method": "com/example/HotCpuApplication.spinCpu",
                             "headline_top_self_percent": 100.0,
+                            "headline_top_self_samples": 100,
                             "headline_unresolved_percent": 0.0,
                             "artifact_refs": [
                                 {
@@ -235,9 +236,9 @@ class FakeApi:
 ])
 def test_release_requires_a_supported_leading_hotspot(count, share, leading, passes):
     from tools.run_cpu_release_e2e import _hot_method_in_facts
-    ranking = [{"method": "orders/Service.spin", "percent": share}]
+    ranking = [{"method": "orders/Service.spin", "percent": share, "samples": count * share // 100}]
     if not leading:
-        ranking.insert(0, {"method": "orders/Service.other", "percent": 60})
+        ranking.insert(0, {"method": "orders/Service.other", "percent": 60, "samples": count * 60 // 100})
     facts = {"total_samples": count, "top_self_methods": ranking}
     assert _hot_method_in_facts(facts, r"orders[.]Service[.]spin") is passes
 
@@ -648,3 +649,13 @@ def test_has_enabled_model_config_helper_shapes() -> None:
     assert _has_enabled_model_config({"configs": "not-a-list"}) is False
     assert _has_enabled_model_config({}) is False
     assert _has_enabled_model_config(None) is False
+
+
+@pytest.mark.parametrize("count, expected", [(19999, False), (20000, True), (None, False)])
+def test_release_hotspot_rejects_rounded_or_missing_raw_sample_count(count, expected):
+    from tools.run_cpu_release_e2e import _hot_method_in_facts
+    top = {"method": "orders/Service.spin", "percent": 20.0}
+    if count is not None:
+        top["samples"] = count
+    assert _hot_method_in_facts({"total_samples": 100000, "top_self_methods": [top]},
+                                r"orders[.]Service[.]spin") is expected

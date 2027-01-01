@@ -438,6 +438,7 @@
         name('top_self_method', '栈顶帧');
         if (unresolvedCpuFrame(item)) result.push('栈顶帧未解析，不能确认或排除热点');
         measure('top_self_percent', '自身样本占比', '%');
+        measure('top_self_samples', '自身样本');
         measure('total_samples', '总样本');
         measure('unresolved_percent', '未解析', '%');
         break;
@@ -779,11 +780,16 @@
             return issue && issue.code === 'claim_not_observed' && issue.field === 'headline_top_self_method' &&
               Array.isArray(issue.evidence_ids) && issue.evidence_ids.includes(id);
           }));
-          if (!usable || sparse || unresolvedFrame) missing = true;
+          var unverifiedShare = usable && issues.some(function (issue) {
+            return issue && issue.code === 'claim_not_observed' && issue.field === 'headline_top_self_samples' &&
+              Array.isArray(issue.evidence_ids) && issue.evidence_ids.includes(id);
+          });
+          if (!usable || sparse || unresolvedFrame || unverifiedShare) missing = true;
           var label = role + ' ' + id + ' · ' + (usable ? item.evidence_type || '未分类证据' : '无可核实的采集结果');
           return '<li>' + esc(label) + (usable ? performanceFacts(item) : '') +
             (sparse ? '<small>样本不足或总数未知，不能确认或排除热点。</small>' : '') +
-            (unresolvedFrame ? '<small>栈顶帧未解析，不能确认或排除热点。</small>' : '') + '</li>';
+            (unresolvedFrame ? '<small>栈顶帧未解析，不能确认或排除热点。</small>' : '') +
+            (unverifiedShare ? '<small>原始样本数未达到或无法证实热点阈值，不能凭显示占比确认热点。</small>' : '') + '</li>';
         }).join('');
         var note = (missing ? ' · 部分证据待核实' : '') + (against.length ? ' · 有反证，需复核' : '');
         return '<p>' + esc(cause.text) + '</p>' + (facts ?

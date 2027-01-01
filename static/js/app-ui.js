@@ -5660,7 +5660,7 @@ async function showCpuSummary(host, taskId) {
       sparse: ['样本不足', '先核实请求量和异常时段，当前样本无法确认或排除热点。'],
       unresolved: ['首位栈帧未解析', '请检查符号解析结果，再判断热点。'],
       candidate: ['热点候选', '对照同期线程、GC 和请求量，单凭占比无法确定根因。'],
-      distributed: ['样本分散', '首位方法自身占比低于 ' + data.minimum_percent + '%，请结合 CPU 用量检查调用链。']
+      distributed: ['样本分散', '按原始样本数计算，首位方法自身占比低于 ' + data.minimum_percent + '%（显示占比可能四舍五入），请结合 CPU 用量检查调用链。']
     };
     const [title, hint] = labels[data.quality];
     const details = document.createElement('details');

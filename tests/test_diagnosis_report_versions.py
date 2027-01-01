@@ -1334,3 +1334,45 @@ def test_unresolved_profile_revalidates_cached_support_without_duplicate_events(
     rows = database.fetch_all("SELECT id FROM agent_events WHERE session_id=? AND event_type='correlation'",
                               (session["id"],))
     assert len(rows) == 3
+
+
+def test_rounded_cpu_threshold_cannot_produce_model_root_cause(report_env, monkeypatch):
+    database, store, session = report_env
+    monkeypatch.setattr(report_writer_module, "load_default_model_config", lambda *a, **kw: {"id": 9})
+    gateway = _Gateway(content={
+        "summary": "Confirmed service hotspot", "root_cause": "Confirmed service hotspot",
+        "confidence": 99, "inferences": ["Confirmed service hotspot"],
+        "recommendations": ["Immediately restart all instances"], "next_actions": ["Run another CPU profile"],
+    })
+    _seed_idle_cpu_run(store, session, {"headline_top_self_percent": 20.0,
+                                       "headline_top_self_method": "app.Work.run",
+                                       "headline_total_samples": 100000, "headline_top_self_samples": 19999})
+    report = _writer(database, store, gateway).generate(session["id"], 1001)["report_json"]
+    assert report["confidence"] == 0 and "原始样本数" in report["summary"]
+    assert "Confirmed service hotspot" not in json.dumps(report)
+    assert not report["root_causes"] and not report["supported_hypotheses"]
+    assert any(item.get("field") == "headline_top_self_samples" for item in report["unresolved_items"])
+
+
+def test_legacy_ambiguous_hotspot_boundary_revalidates_cached_correlation(report_env):
+    database, store, session = report_env
+    _seed_idle_cpu_run(store, session, {"headline_top_self_percent": 20.0,
+                                       "headline_top_self_method": "app.Work.run",
+                                       "headline_total_samples": 100000})
+    loader = ReportContextLoader(session_store=store)
+    context = loader.load(session["id"], 1001)
+    payload = {"plan_id": context.plan.plan_id, **context.correlation.to_dict()}
+    payload["unresolved_items"] = [item for item in payload["unresolved_items"]
+                                   if item.get("required_evidence") != ["cpu_profile"]]
+    payload["supported_hypotheses"] = ["business_thread_hotspot"]
+    inference = payload["inferences"][0]
+    inference["supporting_evidence_ids"] = ["ev-4"]
+    inference["confidence"] = 95
+    store.append_event(session["id"], AgentEvent("correlation", payload, status=payload["status"]), user_id=1001)
+    for _ in range(2):
+        current = loader.load(session["id"], 1001)
+        assert not current.correlation.supported_hypotheses
+        assert current.correlation.inferences[0].confidence == 0
+    rows = database.fetch_all("SELECT id FROM agent_events WHERE session_id=? AND event_type='correlation'",
+                              (session["id"],))
+    assert len(rows) == 3

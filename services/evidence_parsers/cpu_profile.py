@@ -35,7 +35,7 @@ def is_unresolved_frame(frame: str) -> bool:
 
 # Pilot thresholds shared by correlation and the release workload verifier.
 MIN_HOTSPOT_SAMPLES = 100
-MIN_HOTSPOT_SELF_PERCENT = 20.0
+MIN_HOTSPOT_SELF_PERCENT = 20
 
 DEFAULT_TOP_N = 10
 MAX_TOP_N = 100
@@ -113,13 +113,42 @@ def cpu_profile_headline(facts: Mapping[str, Any]) -> Dict[str, Any]:
     """Stable Evidence fields shared by publication, recovery and release verification."""
     methods = facts.get("top_self_methods")
     top = methods[0] if isinstance(methods, list) and methods and isinstance(methods[0], dict) else {}
-    return {
+    headline = {
         "headline_total_samples": facts.get("total_samples") or 0,
         "headline_stack_count": facts.get("stack_count") or 0,
         "headline_top_self_method": top.get("method") or "",
         "headline_top_self_percent": top.get("percent") or 0.0,
         "headline_unresolved_percent": facts.get("unresolved_percent") or 0.0,
     }
+    # Older sidecars may omit the numerator. Never manufacture it from a rounded percent.
+    if "samples" in top:
+        headline["headline_top_self_samples"] = top["samples"]
+    return headline
+
+
+def meets_hotspot_share(samples: Any, total: Any) -> bool:
+    """Compare the integer ratio without rounding the displayed percentage."""
+    return (type(samples) is int and type(total) is int and 0 <= samples <= total
+            and total > 0 and samples * 100 >= total * MIN_HOTSPOT_SELF_PERCENT)
+
+
+def headline_hotspot_share(attributes: Mapping[str, Any]) -> bool:
+    """Verify current exact counts; allow legacy percentages only when unambiguous."""
+    total = attributes.get("headline_total_samples")
+    percent = attributes.get("headline_top_self_percent")
+    if type(total) is not int or total <= 0 or type(percent) not in (int, float):
+        return False
+    if not MIN_HOTSPOT_SELF_PERCENT <= percent <= 100:
+        return False
+    if "headline_top_self_samples" in attributes:
+        samples = attributes["headline_top_self_samples"]
+        return meets_hotspot_share(samples, total) and _percent(samples, total) == percent
+    if percent > MIN_HOTSPOT_SELF_PERCENT:
+        return True
+    # The largest integer count strictly below the boundary may round up to it.
+    # If so, a legacy 20.00% alone cannot establish that the threshold was met.
+    below = (total * MIN_HOTSPOT_SELF_PERCENT - 1) // 100
+    return _percent(below, total) < MIN_HOTSPOT_SELF_PERCENT
 
 
 def _percent(part: int, whole: int) -> float:
@@ -310,7 +339,7 @@ def cpu_summary_facts(data: bytes, *, self_counts=None) -> Dict[str, Any]:
         quality = "sparse"
     elif is_unresolved_frame(lead.method):
         quality = "unresolved"
-    elif lead.samples * 100 >= profile.total_samples * MIN_HOTSPOT_SELF_PERCENT:
+    elif meets_hotspot_share(lead.samples, profile.total_samples):
         quality = "candidate"
     else:
         quality = "distributed"

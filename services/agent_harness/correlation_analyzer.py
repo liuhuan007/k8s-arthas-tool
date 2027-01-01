@@ -5,7 +5,9 @@ from collections import defaultdict
 from types import MappingProxyType
 from typing import Any, Mapping
 
-from services.evidence_parsers.cpu_profile import MIN_HOTSPOT_SAMPLES, MIN_HOTSPOT_SELF_PERCENT, is_unresolved_frame
+from services.evidence_parsers.cpu_profile import (
+    MIN_HOTSPOT_SAMPLES, MIN_HOTSPOT_SELF_PERCENT, headline_hotspot_share, is_unresolved_frame,
+)
 
 from .contracts import (
     CorrelationResult,
@@ -310,6 +312,12 @@ def unresolved_cpu_top_frame(item: Evidence) -> bool:
     return isinstance(method, str) and is_unresolved_frame(method)
 
 
+def unverified_cpu_hotspot_share(item: Evidence) -> bool:
+    percent = item.attributes.get("headline_top_self_percent")
+    return (type(percent) in (int, float) and percent >= MIN_HOTSPOT_SELF_PERCENT
+            and not headline_hotspot_share(item.attributes))
+
+
 def _observes_claim(evidence: Evidence, hypothesis: Mapping[str, Any]) -> bool:
     rules = _OBSERVATION_THRESHOLDS.get(hypothesis["hypothesis_id"])
     if rules is None:
@@ -327,6 +335,7 @@ def _observes_claim(evidence: Evidence, hypothesis: Mapping[str, Any]) -> bool:
         return False
     if evidence.evidence_type == "cpu_profile" and (
         not enough_cpu_samples(evidence) or unresolved_cpu_top_frame(evidence)
+        or not headline_hotspot_share(evidence.attributes)
     ):
         return False
     if len(rule) > 2:
@@ -439,6 +448,8 @@ class CorrelationAnalyzer:
                         issue["field"] = "headline_total_samples"
                     elif all(unresolved_cpu_top_frame(item) for item in adequate):
                         issue["field"] = "headline_top_self_method"
+                    elif any(unverified_cpu_hotspot_share(item) for item in adequate):
+                        issue["field"] = "headline_top_self_samples"
                 unresolved.append(issue)
             if incompatible:
                 unresolved.append(

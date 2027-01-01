@@ -3897,6 +3897,7 @@ _PROFILER_FACT_HEADLINE_FIELDS = frozenset({
     'headline_stack_count',
     'headline_top_self_method',
     'headline_top_self_percent',
+    'headline_top_self_samples',
     'headline_unresolved_percent',
     'headline_thread_count',
     'headline_blocked_count',

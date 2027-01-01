@@ -168,6 +168,7 @@ _CPU_PROFILE_HEADLINE_FIELDS = frozenset({
     "headline_stack_count",
     "headline_top_self_method",
     "headline_top_self_percent",
+    "headline_top_self_samples",
     "headline_unresolved_percent",
 })
 _TOP_CPU_THREADS_HEADLINE_FIELDS = frozenset({

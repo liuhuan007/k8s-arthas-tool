@@ -17,7 +17,9 @@ from .contracts import (
     DiagnosisScope,
     Evidence,
 )
-from .correlation_analyzer import CorrelationAnalyzer, enough_cpu_samples, unresolved_cpu_top_frame
+from .correlation_analyzer import (
+    CorrelationAnalyzer, enough_cpu_samples, unresolved_cpu_top_frame, unverified_cpu_hotspot_share,
+)
 from .evidence_collector import EvidenceCollector
 from .session_store import AgentSessionStore, get_agent_session_store
 from .scope_resolver import runtime_target_bound_to_scope
@@ -644,7 +646,8 @@ class ReportContextLoader:
         # Persisted analyses may predate the sample-count or symbol-availability gate.
         # Re-evaluate limited profiles without changing historical reports or duplicating identical events.
         limited = any(item.evidence_type == "cpu_profile" and item.status in {"success", "observed"}
-                      and (not enough_cpu_samples(item) or unresolved_cpu_top_frame(item))
+                      and (not enough_cpu_samples(item) or unresolved_cpu_top_frame(item)
+                           or unverified_cpu_hotspot_share(item))
                       for item in evidence)
         previous = correlation
         if correlation is None or limited:

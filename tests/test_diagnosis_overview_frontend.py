@@ -879,3 +879,23 @@ def test_unknown_top_cpu_frame_cannot_be_presented_as_verified_cause(legacy):
     assert "部分证据待核实" in panel
     assert "[unknown_Java]" in panel and "栈顶帧未解析" in panel
     assert "不能确认或排除热点" in panel
+
+
+def test_rounded_hotspot_share_displays_original_count_and_unverified_warning():
+    routes = session_detail_routes()
+    base = "/agent/sessions/session%2Fone"
+    bundle = routes[base + "/bundle"]["data"]["bundle"]
+    bundle.update(recovery=dict(sequence=3, state="history", plan_id="current"))
+    item = bundle["evidence_items"][1]
+    item.update(plan_id="current", status="success", evidence_type="cpu_profile",
+                attributes=dict(headline_top_self_method="app.Work.run",
+                                headline_top_self_percent=20.0, headline_top_self_samples=19999,
+                                headline_total_samples=100000))
+    row = routes[base + "/reports"]["data"]["reports"][-1]
+    row["report_json"].update(session_id="session/one", plan_id="current", report_id=row["report_id"],
+                              root_causes=[dict(text="热点候选", evidence_ids=["ev-2"])],
+                              unresolved_items=[dict(code="claim_not_observed", field="headline_top_self_samples",
+                                                     evidence_ids=["ev-2"])])
+    panel = open_session_detail(routes)["html"].split("核对依据 1 条", 1)[1].split("</details>", 1)[0]
+    assert "自身样本 19999" in panel and "总样本 100000" in panel
+    assert "部分证据待核实" in panel and "原始样本数未达到" in panel

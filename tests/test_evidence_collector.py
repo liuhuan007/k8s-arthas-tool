@@ -179,6 +179,8 @@ def test_task_evidence_rejects_unsafe_or_unbounded_payloads(payload):
     [
         ("headline_total_samples", "900"),
         ("headline_total_samples", True),
+        ("headline_top_self_samples", True),
+        ("headline_top_self_samples", 3.5),
         ("headline_stack_count", 3.5),
         ("headline_top_self_method", 99),
         ("headline_top_self_percent", "68.89"),
