@@ -1,5 +1,16 @@
 // @ts-check
 const { test, expect, login, expectNoRuntimeProblems } = require('./helpers');
+const { readFileSync } = require('node:fs');
+const { resolve } = require('node:path');
+
+test('shell stylesheet has no remote font dependency', () => {
+  const html = readFileSync(resolve(__dirname, '../../static/index.html'), 'utf8');
+  const css = readFileSync(resolve(__dirname, '../../static/css/app.css'), 'utf8');
+  expect(html).not.toMatch(/fonts\.(?:googleapis|gstatic)\.com/i);
+  expect(css).not.toMatch(/fonts\.(?:googleapis|gstatic)\.com/i);
+  expect(css).toMatch(/--mono:[^;]*,\s*monospace\s*;/);
+  expect(css).toMatch(/--sans:[^;]*,\s*sans-serif\s*;/);
+});
 
 test.describe('authentication', () => {
   test('login reaches the main shell', async ({ page }) => {
